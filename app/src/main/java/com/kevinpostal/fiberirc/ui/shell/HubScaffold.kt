@@ -67,6 +67,11 @@ import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
 import com.kevinpostal.fiberirc.data.prefs.ShareTargetsStore
 import com.kevinpostal.fiberirc.data.push.PendingCounts
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
+import com.kevinpostal.fiberirc.ui.voice.LiveKitVideoRenderer
+import com.kevinpostal.fiberirc.ui.voice.VoiceMiniPlayer
+import com.kevinpostal.fiberirc.ui.voice.VoiceRoomScreen
+import com.kevinpostal.fiberirc.ui.voice.VoiceRoomsScreen
+import com.kevinpostal.fiberirc.ui.voice.fiberVoiceClient
 import com.kevinpostal.fiberirc.ui.actions.ModerationDialogs
 import com.kevinpostal.fiberirc.ui.actions.rememberModerationController
 import com.kevinpostal.fiberirc.ui.activity.ActivityScreen
@@ -262,10 +267,13 @@ fun HubScaffold(
                         controller.current?.let { membersFor = it.client to it.buffer }
                     },
                 )
-                top is HubRoute.Room && tab == HubTab.VOICE -> VoiceAudioScreen(
+                top is HubRoute.Room && tab == HubTab.VOICE -> VoiceRoomScreen(
                     owner = voice,
                     baseUrl = apiBaseUrl,
-                    initialRoom = top.roomId,
+                    roomId = top.roomId,
+                    fiberClient = fiberVoiceClient(manager),
+                    calls = calls,
+                    onOpenThread = { client, buffer -> openThread(client, buffer) },
                     onBack = { router.pop() },
                 )
                 else -> when (tab) {
@@ -308,7 +316,10 @@ fun HubScaffold(
                         }
                     }
                     HubTab.ACTIVITY -> ActivityScreen(controller, stores, people, router)
-                    HubTab.VOICE -> HubVoiceTab(owner = voice, router = router)
+                    HubTab.VOICE -> VoiceRoomsScreen(
+                        owner = voice,
+                        onOpenRoom = { roomId -> router.push(HubRoute.Room(roomId)) },
+                    )
                 }
             }
             membersFor?.let { (client, buffer) ->
@@ -356,6 +367,26 @@ fun HubScaffold(
         // retitle it and swap Leave for End call.
         if (voiceLive) {
             VoiceLivePill(owner = voice, onOpen = { router.select(HubTab.VOICE) }, calls = calls)
+        // Remote video subscribes while joined: the Room route shows the room screen, everywhere else the
+        // mini player overlay covers the tab, so one of the two always shows video while a session lives.
+        // Autosubscribe stays off; screen share is view-only.
+        LaunchedEffect(voiceLive) { voice.setVideoVisible(voiceLive) }
+        // The mini player: joined, not on the room screen, ≥1 live remote video track, not dismissed.
+        if (voiceLive && top !is HubRoute.Room && voiceState.videoTracks.any { it.live && !it.local }) {
+            VoiceMiniPlayer(
+                visible = true,
+                tracks = voiceState.videoTracks,
+                speaking = voiceState.speakers.toList(),
+                video = { key ->
+                    LiveKitVideoRenderer(voice, key.sessionId, key.source, mirror = false)
+                },
+                onOpen = {
+                    val roomId = voiceState.session?.roomId
+                    router.select(HubTab.VOICE)
+                    if (roomId != null) router.push(HubRoute.Room(roomId))
+                },
+            )
+        }
         }
         NavigationBar {
             for (t in HubTab.values()) {

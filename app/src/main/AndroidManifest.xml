@@ -13,9 +13,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" tools:replace="android:maxSdkVersion" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <!-- Voice never captures video or screen; retain the application's existing camera-upload flow. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" tools:node="remove" />
-    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
+    <!-- Voice rooms and calls publish the front camera when the room allows it; screen share is view-only. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- Image viewer Save to Photos / Save to Camera Roll on API 26-28 only; API 29+ MediaStore needs none. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"

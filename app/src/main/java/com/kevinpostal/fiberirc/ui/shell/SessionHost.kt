@@ -46,6 +46,9 @@ import com.kevinpostal.fiberirc.ui.management.ReorderScreen
 import com.kevinpostal.fiberirc.ui.management.WhoisScreen
 import com.kevinpostal.fiberirc.ui.media.ImageViewerScreen
 import com.kevinpostal.fiberirc.ui.media.InlineMediaCard
+import com.kevinpostal.fiberirc.ui.voice.VoiceRoomScreen
+import com.kevinpostal.fiberirc.ui.voice.VoiceRoomsScreen
+import com.kevinpostal.fiberirc.ui.voice.fiberVoiceClient
 import com.kevinpostal.fiberirc.ui.media.MediaTap
 import com.kevinpostal.fiberirc.ui.media.mediaTap
 import com.kevinpostal.fiberirc.ui.settings.BlockedUsersScreen
@@ -115,7 +118,9 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
         if (voiceState.openAudio) { routes += SessionRoute.Audio(); deps.voice.audioOpened() }
     }
     VoicePermissionHost(deps.voice)
-    CompositionLocalProvider(LocalVoiceOverlay provides { VoiceDock(deps.voice, open = { routes += SessionRoute.Audio() }) }) {
+    CompositionLocalProvider(LocalVoiceOverlay provides { VoiceDock(deps.voice, open = { routes += SessionRoute.Audio() }, onCameraToggle = {
+        deps.voice.perform { deps.voice.setCameraEnabled(!(deps.voice.state.value.session?.camera == true)) }
+    }) }) {
     // Pushes for the buffer on screen stay quiet; each resume (the first included) registers this install's token.
     val activity = context as? ComponentActivity
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -192,11 +197,13 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
             val pop: () -> Unit = { routes.remove(route) }
             BackHandler(onBack = pop)
             key(route) {
-                Surface(Modifier.fillMaxSize()) { RouteScreen(route, deps, controller, sessionActions, pop) }
+                Surface(Modifier.fillMaxSize()) { RouteScreen(route, deps, controller, sessionActions, pop, openVoiceRoom = { routes += SessionRoute.Audio(it) }) }
             }
         }
     }
-    VoiceDock(deps.voice, open = { routes += SessionRoute.Audio() })
+    VoiceDock(deps.voice, open = { routes += SessionRoute.Audio() }, onCameraToggle = {
+        deps.voice.perform { deps.voice.setCameraEnabled(!(deps.voice.state.value.session?.camera == true)) }
+    })
     }
     viewer?.let { v -> ImageViewerScreen(v.url, v.source, deps.media, onClose = { viewer = null }) }
     EncryptionSessionHost(
@@ -217,10 +224,25 @@ private fun RouteScreen(
     controller: ShellController,
     sessionActions: SessionActions,
     pop: () -> Unit,
+    openVoiceRoom: (String) -> Unit,
 ) {
     val context = LocalContext.current
     when (route) {
-        is SessionRoute.Audio -> VoiceAudioScreen(deps.voice, deps.apiBaseUrl, route.roomId, pop)
+        is SessionRoute.Audio -> {
+            val roomId = route.roomId ?: deps.voice.state.value.session?.roomId
+                ?: deps.voice.state.value.snapshot?.defaultRoomId
+            controller.manager.clients.collectAsState().value
+            controller.manager.networkInfos.collectAsState().value
+            if (roomId == null) {
+                VoiceRoomsScreen(deps.voice, onOpenRoom = openVoiceRoom)
+            } else {
+                VoiceRoomScreen(
+                    deps.voice, deps.apiBaseUrl, roomId, fiberVoiceClient(controller.manager), deps.callCenter,
+                    onOpenThread = { client, buffer -> controller.show(buffer, client); pop() },
+                    onBack = pop,
+                )
+            }
+        }
         is SessionRoute.Settings -> SettingsFlow(
             api = deps.api,
             baseUrl = deps.apiBaseUrl,

@@ -1,10 +1,6 @@
 package com.kevinpostal.fiberirc.ui.shell
 
 import android.Manifest
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -13,12 +9,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -29,7 +22,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.voice.*
-import com.kevinpostal.fiberirc.data.irc.LinkOpener
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
@@ -37,18 +29,22 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 val LocalVoiceOverlay = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
 
-/** The only permission bridge. Join and room selection never invoke this launcher. */
+/** The permission bridge. Join and room selection never invoke these launchers. */
 @Composable
 fun VoicePermissionHost(owner: VoiceRoomOwner) {
-    var pending by remember(owner) { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        pending?.complete(allowed); pending = null
+    var pendingMic by remember(owner) { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    var pendingCamera by remember(owner) { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        pendingMic?.complete(allowed); pendingMic = null
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        pendingCamera?.complete(allowed); pendingCamera = null
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(owner, lifecycle) {
         owner.requestMicrophone = {
-            val answer = CompletableDeferred<Boolean>(); pending = answer
-            launcher.launch(Manifest.permission.RECORD_AUDIO)
+            val answer = CompletableDeferred<Boolean>(); pendingMic = answer
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
             try {
                 val allowed = answer.await()
                 // The OS result can precede ON_RESUME. Never qualify a microphone while still backgrounded.
@@ -56,7 +52,14 @@ fun VoicePermissionHost(owner: VoiceRoomOwner) {
                     lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
                 }
                 allowed
-            } finally { if (pending === answer) pending = null }
+            } finally { if (pendingMic === answer) pendingMic = null }
+        }
+        owner.requestCamera = {
+            val answer = CompletableDeferred<Boolean>(); pendingCamera = answer
+            cameraLauncher.launch(Manifest.permission.CAMERA)
+            try {
+                answer.await()
+            } finally { if (pendingCamera === answer) pendingCamera = null }
         }
         owner.setVisible(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         val observer = LifecycleEventObserver { _, event ->
@@ -64,7 +67,14 @@ fun VoicePermissionHost(owner: VoiceRoomOwner) {
             if (event == Lifecycle.Event.ON_PAUSE) owner.setVisible(false)
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); owner.setVisible(false); owner.requestMicrophone = null; pending?.cancel(); pending = null }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            owner.setVisible(false)
+            owner.requestMicrophone = null
+            owner.requestCamera = null
+            pendingMic?.cancel(); pendingMic = null
+            pendingCamera?.cancel(); pendingCamera = null
+        }
     }
 }
 
@@ -129,7 +139,7 @@ fun voiceUnmuteAllowed(muted: Boolean, connected: Boolean, deafened: Boolean, se
  * The pitch's persistent Live pill, rendered above the hub tab bar on every tab while connected: the
  * theme success dot ([com.kevinpostal.fiberirc.ui.theme.FiberIrcColors.online]), the room name plus mute
  * state, and Mute/Unmute plus Leave from any tab. Tapping the pill (outside the buttons) opens the
- * Voice tab.
+ * Voice tab. Call rooms retitle it and swap Leave for End call.
  */
 @Composable
 fun VoiceLivePill(
@@ -182,124 +192,4 @@ fun VoiceLivePill(
             }
         }
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun VoiceAudioScreen(owner: VoiceRoomOwner, baseUrl: String, initialRoom: String? = null, onBack: () -> Unit) {
-    val state by owner.state.collectAsState()
-    var selected by remember(initialRoom) { mutableStateOf(initialRoom) }
-    var confirm by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var manage by remember { mutableStateOf(false) }
-    var volumeParticipant by remember(state.session?.id) { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
-    val c = LocalFiberIrcColors.current
-    val bluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) owner.refreshAudioRoutes() }
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(owner) { owner.refresh() }
-    if (manage) {
-        VoiceAdministration(owner, selected, onBack = { manage = false })
-        return
-    }
-    Column(Modifier.fillMaxSize().statusBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        FlowRow {
-            TextButton(onClick = onBack) { Text(stringResource(R.string.voice_back)) }
-            TextButton(onClick = owner::refresh) { Text(stringResource(R.string.voice_refresh)) }
-            if (state.snapshot?.canManage == true) TextButton(onClick = { manage = true }) { Text(stringResource(R.string.voice_manage)) }
-        }
-        Text(stringResource(R.string.voice_audio), style = MaterialTheme.typography.headlineMedium)
-        Text(stringResource(R.string.voice_privacy), color = c.textSecondary)
-        Text(stringResource(R.string.voice_join_privacy), color = c.textSecondary)
-        if (state.snapshot?.available == false) Text(stringResource(R.string.voice_unavailable), color = c.error)
-        if (state.snapshot?.enabled == false) Text(stringResource(R.string.voice_disabled))
-        state.error?.let { error ->
-            Text(error, color = c.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
-            if (error.contains("permission", true)) TextButton(onClick = {
-                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
-            }) { Text(stringResource(R.string.voice_allow_microphone)) }
-        }
-        if (state.pending) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(stringResource(R.string.voice_pending)) }
-    for (room in listedVoiceRooms(state.snapshot?.rooms.orEmpty())) {
-            Card(Modifier.fillMaxWidth().clickable { selected = room.id }) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(room.name + (room.participantCount?.let { " · $it/${room.capacity}" } ?: " · ${stringResource(R.string.voice_locked)}"), style = MaterialTheme.typography.titleMedium)
-                    Text(room.description)
-                    if (room.closed) Text(stringResource(R.string.voice_closed))
-                    if (selected == room.id) {
-                        room.participants?.forEach { p ->
-                            val speaking = p.sessionId in state.speakers && state.session?.roomId == room.id
-                            val mayAdjust = state.session?.ownedByThisClient == true && state.session?.roomId == room.id &&
-                                state.phase == "connected" && p.sessionId != state.session?.id
-                            Text("${p.username} · ${if (p.serverMuted) stringResource(R.string.voice_server_muted) else if (speaking) stringResource(R.string.voice_speaking) else if (p.deafened) stringResource(R.string.voice_deafen) else if (p.muted) stringResource(R.string.voice_muted) else ""}",
-                                modifier = if (mayAdjust) Modifier.clickable { volumeParticipant = if (volumeParticipant == p.accountId) null else p.accountId } else Modifier)
-                            if (mayAdjust && volumeParticipant == p.accountId) {
-                                val gain = state.participantVolumes[p.accountId] ?: 1f
-                                Text(stringResource(R.string.voice_participant_volume, p.username, (gain * 100).toInt()))
-                                Slider(value = gain, onValueChange = { owner.setParticipantVolume(p.accountId, it) }, valueRange = 0f..2f)
-                                TextButton(onClick = { owner.resetParticipantVolume(p.accountId) }) { Text(stringResource(R.string.voice_reset_volume)) }
-                            }
-                            if (room.canModerate) VoiceModeration(owner, room.id, p.accountId)
-                        }
-                        if (state.session?.roomId != room.id || state.session?.ownedByThisClient != true || state.phase == "disconnected") {
-                            Button(enabled = room.canJoin && !room.closed && state.snapshot?.available == true && !state.pending, onClick = {
-                                val old = state.session
-                                if (old != null) confirm = room.id to old.id else owner.perform { owner.join(room.id) }
-                            }) { Text(stringResource(if (state.session != null) R.string.voice_move else R.string.voice_join)) }
-                        }
-                        if (room.canManage) TextButton(onClick = { manage = true }) { Text(stringResource(R.string.voice_edit_room)) }
-                    }
-                }
-            }
-        }
-        HorizontalDivider()
-        Text(stringResource(R.string.voice_settings), style = MaterialTheme.typography.titleMedium)
-        Text(stringResource(R.string.voice_volume))
-        Slider(value = state.volume, onValueChange = owner::setVolume)
-        Text(stringResource(R.string.voice_profile))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            VoiceAudioProfile.entries.forEach { profile ->
-                FilterChip(selected = state.profile == profile, onClick = { owner.perform { owner.setProfile(profile) } },
-                    label = { Text(stringResource(when (profile) {
-                        VoiceAudioProfile.SPEECH -> R.string.voice_profile_speech
-                        VoiceAudioProfile.NATURAL -> R.string.voice_profile_natural
-                        VoiceAudioProfile.MUSIC -> R.string.voice_profile_music
-                    })) })
-            }
-        }
-        Text(stringResource(R.string.voice_profile_explanation), color = c.textSecondary)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(stringResource(R.string.voice_membership_sounds), modifier = Modifier.weight(1f))
-            Switch(checked = state.membershipSounds, onCheckedChange = owner::setMembershipSounds)
-        }
-        Text(stringResource(R.string.voice_route, state.route ?: "Android default"))
-        FlowRow { state.devices.forEach { name -> TextButton(onClick = { owner.selectOutput(name) }) { Text(name) } } }
-        Text(stringResource(R.string.voice_microphone_route, state.route ?: stringResource(R.string.voice_android_default)))
-        Text(stringResource(R.string.voice_microphone_follows_route), color = c.textSecondary)
-        val micReason = when {
-            state.session?.ownedByThisClient != true || state.phase != "connected" -> R.string.voice_test_join
-            !state.muted -> R.string.voice_test_mute
-            state.deafened -> R.string.voice_test_undeafen
-            !owner.hasMicrophonePermission -> R.string.voice_test_permission
-            else -> null
-        }
-        if (state.micLevel != null) {
-            LinearProgressIndicator(progress = { state.micLevel ?: 0f }, modifier = Modifier.fillMaxWidth())
-            Text(stringResource(R.string.voice_test_duration))
-            TextButton(onClick = owner::stopMicrophoneTest) { Text(stringResource(R.string.voice_test_stop)) }
-        } else Button(onClick = owner::testMicrophone, enabled = micReason == null && owner.canTestMicrophone) {
-            Text(stringResource(R.string.voice_test_microphone))
-        }
-        micReason?.let { Text(stringResource(it), color = c.textSecondary) }
-        if (!owner.hasMicrophonePermission) TextButton(onClick = {
-            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
-        }) { Text(stringResource(R.string.voice_allow_microphone)) }
-        if (Build.VERSION.SDK_INT >= 31) TextButton(onClick = { bluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT) }) { Text(stringResource(R.string.voice_bluetooth)) }
-        if (Build.VERSION.SDK_INT >= 33) TextButton(onClick = { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text(stringResource(R.string.voice_notifications)) }
-        Text(stringResource(R.string.voice_notification_privacy), color = c.textSecondary)
-        TextButton(onClick = { LinkOpener.open(context, "${baseUrl.trimEnd('/')}/support", true) }) { Text(stringResource(R.string.voice_report)) }
-    }
-    confirm?.let { (room, previous) -> AlertDialog(onDismissRequest = { confirm = null },
-        title = { Text(stringResource(R.string.voice_replace)) }, text = { Text(stringResource(R.string.voice_replace_warning)) },
-        confirmButton = { TextButton(onClick = { confirm = null; owner.perform { owner.join(room, previous) } }) { Text(stringResource(R.string.voice_confirm)) } },
-        dismissButton = { TextButton(onClick = { confirm = null }) { Text(stringResource(R.string.voice_cancel)) } }) }
 }

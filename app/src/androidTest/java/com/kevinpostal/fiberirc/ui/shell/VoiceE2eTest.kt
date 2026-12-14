@@ -8,6 +8,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kevinpostal.fiberirc.data.Deps
 import com.kevinpostal.fiberirc.support.FakeSiteServer
+import com.kevinpostal.fiberirc.ui.voice.VoiceRoomScreen
+import com.kevinpostal.fiberirc.ui.voice.VoiceRoomsScreen
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -19,26 +21,44 @@ class VoiceE2eTest {
     private lateinit var server: FakeSiteServer
     private lateinit var deps: Deps
     private var microphoneRequests = 0
+    private var openedRoom: String? = null
     private fun snapshot(session: String = "null") = """{
       "version":1,"enabled":true,"available":true,"canManage":false,"revision":"1",
       "limits":{"maxRoomCapacity":12,"maxParticipants":24},"defaultRoomId":"lobby",
       "rooms":[{"id":"lobby","slug":"lobby","name":"Lobby","description":"Community room",
         "visibility":"public","joinPolicy":"members","speakPolicy":"members","capacity":12,"revision":"1",
+        "cameraAllowed":true,"screenShareAllowed":true,"textChannel":"","joinTextChannel":true,
         "closed":false,"isDefault":true,"canJoin":true,"canSpeak":true,"canModerate":false,"canManage":false,
         "participantCount":0,"participants":[]},
        {"id":"restricted","slug":"restricted","name":"Restricted","description":"Access required",
-        "visibility":"public","joinPolicy":"restricted","speakPolicy":"speakers","capacity":4,"revision":"1",
+        "visibility":"public","joinPolicy":"members","speakPolicy":"members","capacity":4,"revision":"1",
         "closed":false,"isDefault":false,"canJoin":false,"canSpeak":false,"canModerate":false,"canManage":false,
         "participantCount":null,"participants":null}],"session":$session}
     """.trimIndent()
-    private fun host(session: String = "null") {
+    private fun hostRooms(session: String = "null") {
+        openedRoom = null
         server.on("GET", "/api/voice", body = snapshot(session))
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             deps.voice.bind("real-website-account-id")
             deps.voice.setVisible(true)
             deps.voice.requestMicrophone = { microphoneRequests++; false }
         }
-        compose.setContent { VoiceAudioScreen(deps.voice, server.baseUrl, initialRoom = "lobby", onBack = {}) }
+        compose.setContent { VoiceRoomsScreen(deps.voice, onOpenRoom = { openedRoom = it }) }
+        compose.waitUntil(5_000) { deps.voice.state.value.snapshot != null }
+    }
+    private fun hostRoom(roomId: String, session: String = "null") {
+        server.on("GET", "/api/voice", body = snapshot(session))
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            deps.voice.bind("real-website-account-id")
+            deps.voice.setVisible(true)
+            deps.voice.requestMicrophone = { microphoneRequests++; false }
+        }
+        compose.setContent {
+            VoiceRoomScreen(
+                deps.voice, server.baseUrl, roomId, fiberClient = null, calls = null,
+                onOpenThread = { _, _ -> }, onBack = {},
+            )
+        }
         compose.waitUntil(5_000) { deps.voice.state.value.snapshot != null }
     }
     @Before fun setup() {
@@ -50,31 +70,40 @@ class VoiceE2eTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync { deps.voice.unbind() }
         server.shutdown()
     }
-    @Test fun directoryAndPreviewNeverJoinOrRequestMicrophone() {
-        host()
-        compose.onNodeWithText("Lobby · 0/12").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Join muted").assertExists()
+    @Test fun directoryRowTapOpensPreviewWithoutJoinOrMicrophone() {
+        hostRooms()
+        compose.onNodeWithTag("hubVoiceRoom.lobby").assertIsDisplayed().performClick()
+        assertEquals("lobby", openedRoom)
         assertEquals(0, microphoneRequests)
         assertEquals(0, server.count("POST", "/api/voice/sessions"))
         assertNull(deps.voice.state.value.session)
     }
-    @Test fun lockedDirectoryDoesNotInventPresenceAndCannotJoin() {
-        host()
-        compose.onNodeWithText("Restricted · Restricted room").performScrollTo().performClick()
-        compose.onNodeWithText("Join muted").assertIsNotEnabled()
+    @Test fun previewNeverJoinsOrRequestsMicrophone() {
+        hostRoom("lobby")
+        compose.onNodeWithTag("voiceJoinButton").assertExists().assertIsEnabled()
+        compose.onNodeWithText("Camera allowed").assertExists()
+        assertEquals(0, microphoneRequests)
+        assertEquals(0, server.count("POST", "/api/voice/sessions"))
+        assertNull(deps.voice.state.value.session)
+    }
+    @Test fun lockedRowDoesNotInventPresenceAndCannotJoin() {
+        hostRooms()
+        compose.onNodeWithTag("hubVoiceRoom.restricted").performScrollTo().assertIsDisplayed()
+        compose.onNode(
+            hasText("Join muted") and hasAnyAncestor(hasTestTag("hubVoiceRoom.restricted")),
+        ).assertIsNotEnabled()
         assertNull(deps.voice.state.value.snapshot!!.rooms.last().participants)
         assertNull(deps.voice.state.value.snapshot!!.rooms.last().participantCount)
         assertEquals(0, microphoneRequests)
     }
     @Test fun cancelledReplacementLeavesTheExistingSessionUntouched() {
         val active = """{"id":"old-session","roomId":"other-room","status":"connected","muted":true,
-          "deafened":false,"serverMuted":false,"canSpeak":true,"controlRevision":4,"ownedByThisClient":false}"""
-        host(active)
-        compose.onNodeWithText("Move to this room").performScrollTo().performClick()
+          "deafened":false,"serverMuted":false,"canSpeak":true,"controlRevision":4,"ownedByThisClient":true}"""
+        hostRoom("lobby", active)
+        compose.onNodeWithTag("voiceJoinButton").performScrollTo().performClick()
         compose.onNodeWithText("Replace active session").assertIsDisplayed()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals("old-session", deps.voice.state.value.session!!.id)
-        assertFalse(deps.voice.state.value.session!!.ownedByThisClient)
         assertEquals(0, server.count("POST", "/api/voice/sessions"))
         assertEquals(0, server.count("DELETE", "/api/voice/sessions/old-session"))
         assertEquals(0, microphoneRequests)

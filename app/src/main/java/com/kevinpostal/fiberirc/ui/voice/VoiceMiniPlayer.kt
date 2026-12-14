@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -17,11 +18,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.kevinpostal.fiberirc.data.voice.VideoTileKey
+import com.kevinpostal.fiberirc.data.voice.VoiceVideoTrackInfo
+import com.kevinpostal.fiberirc.data.voice.miniPlayerTrack
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlin.math.roundToInt
 
@@ -29,22 +35,29 @@ private enum class Corner { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
 
 /**
  * The voice mini player (web `VoiceMiniPlayer`): 168 dp wide, 16:9, starting bottom-right above the
- * dock; drags and snaps to the 4 corners. Tap opens the room screen; the ✕ hides it until a new video
- * track starts (`videoKey`). Shown when joined, not on the room screen, and at least one remote
- * camera/screen track is live — Phase 7 supplies the video; the visibility hook is ready.
+ * dock; drags and snaps to the 4 corners. Tap opens the room screen; the ✕ hides it until a new
+ * video track starts. Shown when joined, not on the room screen, and at least one live remote
+ * camera/screen track is showing the speaking participant's video, else the first live track.
  */
 @Composable
 fun VoiceMiniPlayer(
     visible: Boolean,
-    videoKey: Any?,
+    tracks: List<VoiceVideoTrackInfo>,
+    speaking: List<String>,
+    video: @Composable BoxScope.(VideoTileKey) -> Unit,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (!visible) return
+    // Remote video only: the local preview lives on the room screen.
+    if (tracks.none { it.live && !it.local }) return
+    val focus = miniPlayerTrack(tracks, speaking) ?: return
+    val videoKey: Any = "${focus.sessionId}:${focus.source}"
     var dismissedKey by remember { mutableStateOf<Any?>(null) }
     LaunchedEffect(videoKey) {
-        if (videoKey != null) dismissedKey = null
+        if (videoKey != dismissedKey) dismissedKey = null
     }
-    if (!visible || (videoKey != null && dismissedKey == videoKey)) return
+    if (dismissedKey == videoKey) return
     val c = LocalFiberIrcColors.current
     val density = LocalDensity.current
     var corner by remember { mutableStateOf(Corner.BOTTOM_RIGHT) }
@@ -59,13 +72,17 @@ fun VoiceMiniPlayer(
             Corner.TOP_LEFT -> IntOffset(margin.roundToInt(), margin.roundToInt())
             Corner.TOP_RIGHT -> IntOffset((maxW - tileW - margin).roundToInt(), margin.roundToInt())
             Corner.BOTTOM_LEFT -> IntOffset(margin.roundToInt(), (maxH - tileH - margin).roundToInt())
-            Corner.BOTTOM_RIGHT -> IntOffset((maxW - tileW - margin).roundToInt(), (maxH - tileH - margin).roundToInt())
+            Corner.BOTTOM_RIGHT -> IntOffset(
+                (maxW - tileW - margin).roundToInt(),
+                (maxH - tileH - margin).roundToInt(),
+            )
         }
         val base = snap(corner)
         Box(
             Modifier
                 .offset { IntOffset(base.x + drag.x, base.y + drag.y) }
                 .size(168.dp, 94.5.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .pointerInput(maxW, maxH) {
                     detectDragGestures(
                         onDrag = { change, amount ->
@@ -76,10 +93,10 @@ fun VoiceMiniPlayer(
                             val cx = base.x + drag.x + tileW / 2
                             val cy = base.y + drag.y + tileH / 2
                             corner = when {
-                                cx >= maxW / 2 && cy >= maxH / 2 -> Corner.BOTTOM_RIGHT
-                                cx < maxW / 2 && cy >= maxH / 2 -> Corner.BOTTOM_LEFT
-                                cx >= maxW / 2 -> Corner.TOP_RIGHT
-                                else -> Corner.TOP_LEFT
+                                cx < maxW / 2 && cy < maxH / 2 -> Corner.TOP_LEFT
+                                cx >= maxW / 2 && cy < maxH / 2 -> Corner.TOP_RIGHT
+                                cx < maxW / 2 -> Corner.BOTTOM_LEFT
+                                else -> Corner.BOTTOM_RIGHT
                             }
                             drag = IntOffset.Zero
                         },
@@ -90,18 +107,16 @@ fun VoiceMiniPlayer(
                 .testTag("voiceMiniPlayer"),
             contentAlignment = Alignment.Center,
         ) {
-            Text("●", color = c.online)
+            video(VideoTileKey(focus.sessionId, focus.source))
         }
-        if (videoKey != null) {
-            val closeAt = snap(corner)
-            Text(
-                "✕",
-                color = c.textSecondary,
-                modifier = Modifier
-                    .offset { IntOffset(closeAt.x + tileW.roundToInt() - 48, closeAt.y) }
-                    .clickable { dismissedKey = videoKey }
-                    .testTag("voiceMiniPlayerClose"),
-            )
-        }
+        val closeAt = snap(corner)
+        Text(
+            "✕",
+            color = c.textSecondary,
+            modifier = Modifier
+                .offset { IntOffset(closeAt.x + tileW.roundToInt() - 48, closeAt.y) }
+                .clickable { dismissedKey = videoKey }
+                .testTag("voiceMiniPlayerClose"),
+        )
     }
 }
