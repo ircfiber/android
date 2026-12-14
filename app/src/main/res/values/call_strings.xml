@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="call_title">Call</string>
     <string name="call_ringing">Ringing…</string>
     <string name="call_active">On a call</string>
+    <string name="call_incoming_from">Incoming call from %1$s</string>
+    <string name="call_is_calling">is calling you…</string>
+    <string name="call_accept_will_leave">Accepting will leave %1$s</string>
+    <string name="call_decline">Decline</string>
+    <string name="call_accept">Accept</string>
+    <string name="call_quick_busy">Can’t talk now, message me</string>
+    <string name="call_quick_later">Call you back in 5</string>
+    <string name="call_missed_from">Missed call from %1$s</string>
 </resources>

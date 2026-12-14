@@ -100,6 +100,30 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
                 )
             }
         }
+        // Incoming/missed call notifications (socket frames and FCM alike): the ringing notification
+        // posts while `incoming` is set and cancels when it clears (ended, answered, another device).
+        sessionScope.launch {
+            var shownId: String? = null
+            callCenter.incoming.collect { call ->
+                if (call?.id != shownId) {
+                    shownId?.let { com.kevinpostal.fiberirc.data.calls.CallNotifications.cancel(app, it) }
+                    shownId = call?.id
+                }
+                if (call != null) {
+                    val snapshot = voice.state.value
+                    val roomId = snapshot.session?.roomId
+                    val roomName = roomId?.let { rid ->
+                        snapshot.snapshot?.rooms?.firstOrNull { it.id == rid }?.name
+                    }
+                    com.kevinpostal.fiberirc.data.calls.CallNotifications.postRinging(app, call, roomName)
+                }
+            }
+        }
+        sessionScope.launch {
+            callCenter.missedCalls.collect { call ->
+                com.kevinpostal.fiberirc.data.calls.CallNotifications.postMissed(app, call)
+            }
+        }
     }
 
     val push = PushRegistrar(app, api)

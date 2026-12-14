@@ -64,6 +64,7 @@ class PushRegistrar(context: Context, private val api: SiteApi) {
     /** App launch (main thread): registers the notification channels; each foregrounding resets the badge count. */
     fun start() {
         PushNotifications.registerChannels(context)
+        com.kevinpostal.fiberirc.data.calls.CallNotifications.registerChannels(context)
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
                 when (event) {

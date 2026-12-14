@@ -84,8 +84,14 @@ class CallCenter(
     val joinedCallRoom: StateFlow<Boolean> = _joinedCallRoom.asStateFlow()
     private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toasts: SharedFlow<String> = _toasts.asSharedFlow()
+    /** Incoming calls that ended missed (socket frames and `call_missed` pushes): the missed notification. */
+    private val _missedCalls = MutableSharedFlow<CallView>(extraBufferCapacity = 8)
+    val missedCalls: SharedFlow<CallView> = _missedCalls.asSharedFlow()
 
     private var accountId: String? = null
+
+    /** The account whose pushes this center accepts (null: none bound yet, e.g. a fresh FCM process). */
+    fun boundAccount(): String? = accountId
 
     /** The voice owner, set by the session owner (join/leave/current room for the drop watcher). */
     var voice: CallVoice? = null
@@ -199,10 +205,12 @@ class CallCenter(
     }
 
     fun onCallEvent(event: String, call: CallView) {
+        // A ringing frame past its expiry is a stale push redelivery: dropped entirely, never shown
+        // and never tracked (an FCM push past expiry never reaches here either).
+        if (event == "ringing" && call.expiresAt != null && call.expiresAt <= clock()) return
         upsertRecent(call)
         when (event) {
             "ringing" -> {
-                // A ringing frame past its expiry is a stale push redelivery, never shown.
                 _incoming.value = call
                 ringback.startIncoming()
             }
@@ -244,6 +252,9 @@ class CallCenter(
                 call.endReason == "busy" || call.endReason == "failed")
         ) {
             toast(callLabel(call, call.nick, clock()).text)
+        }
+        if (call.direction == CallDirection.INCOMING && call.endReason == "missed") {
+            _missedCalls.tryEmit(call)
         }
     }
 
@@ -370,6 +381,7 @@ class CallCenter(
         return CallView(
             id = id, direction = CallDirection.INCOMING, networkId = networkId, nick = nick,
             state = CallState.RINGING, createdAt = data["createdAt"]?.toLongOrNull() ?: clock(),
+            expiresAt = expiresAt,
         )
     }
 }

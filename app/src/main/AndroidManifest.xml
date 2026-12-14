@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Incoming 1:1 calls ring over the lock screen (CallStyle full-screen intent). -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -138,6 +140,18 @@
         <!-- A notification's Reply, sent without opening the app (M12). -->
         <receiver
             android:name=".data.push.PushReplyReceiver"
+            android:exported="false" />
+        <!-- Incoming 1:1 calls: the full-screen activity (lock screen, heads-up ring) and the
+             background answer/decline/quick-reply actions on its notification. -->
+        <activity
+            android:name=".ui.calls.IncomingCallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+        <receiver
+            android:name=".data.calls.CallActionReceiver"
             android:exported="false" />
     </application>
 </manifest>

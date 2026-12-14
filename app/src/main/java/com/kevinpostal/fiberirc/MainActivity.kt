@@ -49,8 +49,28 @@ class MainActivity : ComponentActivity() {
         deps.playUpdateFlow.attach(this)
         // A recreated activity's launch intent was already handled.
         if (savedInstanceState == null) AppRouter.handle(intent)
+        handleCallExtras(intent)
         if (intent.getBooleanExtra(com.kevinpostal.fiberirc.data.voice.VoiceConnectionService.OPEN_AUDIO, false)) deps.voice.openAudio()
         setContent { FiberIrcRoot(deps) }
+    }
+
+    /**
+     * Call handoffs: `fiberirc.answerCall` answers through `CallCenter` (HubScaffold shows the call
+     * room once the join lands); a missed-call tap routes to that person screen once the session is up.
+     */
+    private fun handleCallExtras(intent: Intent?) {
+        if (intent == null) return
+        intent.getStringExtra(com.kevinpostal.fiberirc.data.calls.CallIntents.EXTRA_ANSWER_CALL)?.let { id ->
+            intent.removeExtra(com.kevinpostal.fiberirc.data.calls.CallIntents.EXTRA_ANSWER_CALL)
+            lifecycleScope.launch { runCatching { deps.callCenter.answer(id) } }
+        }
+        val networkId = intent.getStringExtra(com.kevinpostal.fiberirc.data.calls.CallIntents.EXTRA_PERSON_NETWORK)
+        val nick = intent.getStringExtra(com.kevinpostal.fiberirc.data.calls.CallIntents.EXTRA_PERSON_NICK)
+        if (networkId != null && nick != null) {
+            intent.removeExtra(com.kevinpostal.fiberirc.data.calls.CallIntents.EXTRA_PERSON_NETWORK)
+            intent.removeExtra(com.kevinpostal.fiberirc.data.calls.CallIntents.EXTRA_PERSON_NICK)
+            AppRouter.openPerson(networkId, nick)
+        }
     }
 
     override fun onResume() {
@@ -64,6 +84,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         AppRouter.handle(intent)
+        handleCallExtras(intent)
         if (intent.getBooleanExtra(com.kevinpostal.fiberirc.data.voice.VoiceConnectionService.OPEN_AUDIO, false)) deps.voice.openAudio()
     }
 }

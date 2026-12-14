@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -61,6 +62,7 @@ import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcEncryptionConfig
 import com.kevinpostal.fiberirc.data.irc.IrcSessionManager
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import com.kevinpostal.fiberirc.data.prefs.AccountStores
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
 import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
@@ -146,6 +148,27 @@ fun HubScaffold(
         val link = pending ?: return@LaunchedEffect
         controller.open(link)
         AppRouter.consume(link)
+    }
+
+    // Missed-call taps: the person screen once the session is up.
+    val pendingPerson by AppRouter.pendingPerson.collectAsState()
+    LaunchedEffect(pendingPerson) {
+        val person = pendingPerson ?: return@LaunchedEffect
+        AppRouter.consumePerson(person)
+        router.select(HubTab.PEOPLE)
+        router.push(HubRoute.Person(com.kevinpostal.fiberirc.data.people.contactKey(person.first, person.second)))
+    }
+
+    // Answering here (or from the notification/activity) lands the call room: show it once joined.
+    val answeredCall by calls.active.collectAsState()
+    val callIntent by calls.localIntent.collectAsState()
+    val callScope = rememberCoroutineScope()
+    LaunchedEffect(answeredCall?.id) {
+        val call = answeredCall
+        if (call?.roomId != null && callIntent == call.id) {
+            router.select(HubTab.VOICE)
+            router.push(HubRoute.Room(call.roomId))
+        }
     }
 
     // Back in the foreground (not the launch itself): account, networks and members.
@@ -359,6 +382,46 @@ fun HubScaffold(
                             }),
                         )
                     }
+                }
+            }
+            // Foreground ringing: the in-app incoming card over the current tab (the notification covers
+            // the background; the full-screen activity covers the lock screen).
+            val incomingCall by calls.incoming.collectAsState()
+            val ringing = incomingCall
+            if (ringing != null) {
+                val roomName = voiceState.session?.roomId?.let { rid ->
+                    voiceState.snapshot?.rooms?.firstOrNull { it.id == rid }?.name
+                }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    com.kevinpostal.fiberirc.ui.calls.IncomingCallCard(
+                        call = ringing,
+                        currentRoomName = roomName,
+                        onAccept = {
+                            callScope.launch { runCatching { calls.answer(ringing.id) } }
+                        },
+                        onDecline = {
+                            callScope.launch { runCatching { calls.decline(ringing.id) } }
+                        },
+                        onQuickReply = { text ->
+                            callScope.launch {
+                                com.kevinpostal.fiberirc.data.calls.CallQuickReplies.declineAndReply(
+                                    calls,
+                                    send = { net, target, body ->
+                                        val client = clients.firstOrNull { it.settings.networkId == net }
+                                        val buffer = client?.let {
+                                            it.buffer(target) ?: it.queryBuffer(target)
+                                        }
+                                        if (client != null && buffer != null) client.sendInput(body, buffer)
+                                    },
+                                    callId = ringing.id,
+                                    networkId = ringing.networkId,
+                                    nick = ringing.nick,
+                                    text = text,
+                                )
+                            }
+                        },
+                        modifier = Modifier.padding(top = 12.dp).padding(horizontal = 16.dp),
+                    )
                 }
             }
         }

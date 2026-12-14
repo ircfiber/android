@@ -34,6 +34,8 @@ data class CallView(
     val answeredAt: Long? = null,
     val endedAt: Long? = null,
     val seen: Boolean = false,
+    /** Ring deadline (unix ms) from `call_ringing` pushes; absent on socket frames. */
+    val expiresAt: Long? = null,
 )
 
 /** Parses a `CallView` frame; null when `state`/`direction` is unknown or the shape is wrong. */
@@ -63,6 +65,7 @@ fun parseCallView(value: kotlinx.serialization.json.JsonElement): CallView? {
         answeredAt = time("answeredAt"),
         endedAt = time("endedAt"),
         seen = (raw["seen"] as? JsonPrimitive)?.booleanOrNull ?: false,
+        expiresAt = time("expiresAt"),
     )
 }
 

@@ -46,6 +46,21 @@ object AppRouter {
         _pending.compareAndSet(link, null)
     }
 
+    private val _pendingPerson = MutableStateFlow<Pair<String, String>?>(null)
+
+    /** A missed-call tap waiting for the session: the `(networkId, nick)` whose person screen opens. */
+    val pendingPerson: StateFlow<Pair<String, String>?> = _pendingPerson.asStateFlow()
+
+    /** Opens [nick]'s person screen on [networkId] once the session is up (a newer tap replaces this one). */
+    fun openPerson(networkId: String, nick: String) {
+        _pendingPerson.value = networkId to nick
+    }
+
+    /** The session took person link [link]; a different, newer tap stays pending. */
+    fun consumePerson(link: Pair<String, String>) {
+        _pendingPerson.compareAndSet(link, null)
+    }
+
     private val _pendingAuthRedirect = MutableStateFlow<String?>(null)
 
     /**
