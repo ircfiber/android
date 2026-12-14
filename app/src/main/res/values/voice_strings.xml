@@ -74,4 +74,8 @@
     <string name="voice_test_mute">Mute your microphone before testing.</string>
     <string name="voice_test_undeafen">Undeafen before testing the microphone.</string>
     <string name="voice_test_permission">Allow microphone access in Android app settings before testing. The test never requests permission.</string>
+    <string name="voice_end_call">End call</string>
+    <string name="voice_on_call_with">On a call with %1$s</string>
+    <string name="voice_camera">Camera on</string>
+    <string name="voice_camera_off">Camera off</string>
 </resources>

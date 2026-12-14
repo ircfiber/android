@@ -157,8 +157,8 @@ class HubShellTest {
         waitFor("home list") { hubRows("#general").fetchSemanticsNodes().isNotEmpty() }
         for (tab in HubTab.values()) compose.onNodeWithTag(tab.testTag).assertExists()
 
-        openTab(HubTab.DMS)
-        compose.onNodeWithText("No direct messages").assertExists()
+        openTab(HubTab.PEOPLE)
+        compose.onNodeWithText("No people yet").assertExists()
         openTab(HubTab.ACTIVITY)
         compose.onNodeWithText("You're all caught up").assertExists()
         openTab(HubTab.VOICE)
@@ -200,19 +200,19 @@ class HubShellTest {
         waitFor("preview") { compose.onAllNodesWithTag("bufferPreview").fetchSemanticsNodes().isNotEmpty() }
         hubRows("#general").onFirst().performClick()
         waitForTitle("#general")
-        openTab(HubTab.DMS)
-        compose.onNodeWithText("No direct messages").assertExists()
+        openTab(HubTab.PEOPLE)
+        compose.onNodeWithText("No people yet").assertExists()
         openTab(HubTab.HOME)
         waitForTitle("#general")
         compose.onNodeWithTag("hubBack").performClick()
         waitFor("home list") { compose.onAllNodesWithTag("serverStrip").fetchSemanticsNodes().isNotEmpty() }
 
-        // A DM badges the DMs tab and opens from it.
+        // A DM badges the People tab and opens from it.
         session.transports.getValue(settings).feed(":alice!u@h PRIVMSG tester :hey there")
-        waitFor("DMs badge") {
-            compose.onAllNodes(hasText("1") and hasAnyAncestor(hasTestTag(HubTab.DMS.testTag)), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        waitFor("People badge") {
+            compose.onAllNodes(hasText("1") and hasAnyAncestor(hasTestTag(HubTab.PEOPLE.testTag)), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
-        openTab(HubTab.DMS)
+        openTab(HubTab.PEOPLE)
         openThread("alice")
 
         // A mention badges the strip tile and the Activity tab (the read DM no longer does).

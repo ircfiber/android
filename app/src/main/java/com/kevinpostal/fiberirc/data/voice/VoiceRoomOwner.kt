@@ -81,6 +81,28 @@ class VoiceRoomOwner(
      * `IrcSessionManager`: IRC reconnects must not disturb audio; only account loss ([unbind],
      * [stopBeforeCredentialLoss]) ends it.
      */
+    /** The call layer's handle on this owner: join the call room (muted when mic permission is denied),
+     * leave it, refresh the snapshot, and read the owned session's room for the drop watcher. */
+    fun callVoice(): com.kevinpostal.fiberirc.data.calls.CallVoice =
+        object : com.kevinpostal.fiberirc.data.calls.CallVoice {
+            override suspend fun join(roomId: String) {
+                this@VoiceRoomOwner.join(roomId)
+                runCatching { setMuted(false) }
+            }
+            override suspend fun leave(roomId: String) {
+                leave()
+            }
+            override suspend fun refresh() {
+                refreshNow()
+            }
+            override fun currentRoomId(): String? =
+                state.value.session?.takeIf { it.ownedByThisClient }?.roomId
+        }
+
+    /** Call-layer hooks (set by the call owner): raw `call_event` frames and socket opens. Null until bound. */
+    var onCallFrame: ((event: String, call: kotlinx.serialization.json.JsonObject) -> Unit)? = null
+    var onSocketOpen: (() -> Unit)? = null
+
     fun bind(accountId: String?) {
         if (account == accountId) return
         unbind()
@@ -101,7 +123,8 @@ class VoiceRoomOwner(
         )
         events = VoiceEvents(http, baseUrl, deviceId, { if (epoch == generation) refresh() }, {
             if (epoch == generation) { unbind(); _state.update { it.copy(error = "Session expired — sign in again") } }
-        }).also { it.start() }
+        }, onCallEvent = { event, call -> onCallFrame?.invoke(event, call) },
+            onOpen = { onSocketOpen?.invoke() }).also { it.start() }
         reconcile = scope.launch { while (account == accountId) { refreshNow(); delay(5_000) } }
     }
     /** Immediate local hardware/output stop precedes every account/cookie teardown await. */

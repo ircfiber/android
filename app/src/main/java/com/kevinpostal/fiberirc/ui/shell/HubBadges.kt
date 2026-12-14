@@ -71,16 +71,21 @@ object HubBadges {
         }
 
     /**
-     * The Activity tab badge (ports `activityBadge` via `scanUnread`): channel mentions plus every visible
-     * conversation's badge (plain channel unreads are not activity; archived rows stay quiet).
+     * The People tab badge (web `hubCounts.ts` parity): the DM badge plus unseen missed incoming calls.
      */
-    fun activityBadge(buffers: List<HubBuffer>): Int {
+    fun peopleBadge(buffers: List<HubBuffer>, unseenMissedCalls: Int): Int =
+        dmBadge(buffers) + unseenMissedCalls
+
+    /**
+     * The Activity tab badge (ports `activityBadge`): channel mentions only, for non-muted buffers. Mute
+     * rides on [KeyedHubBuffer.muted] (muted buffers never count highlights), not on `showsUnread` (the
+     * show-unread pref can hide plain unreads while mentions still badge, as on the web).
+     */
+    fun activityBadge(flags: List<KeyedHubBuffer>): Int {
         var count = 0
-        for (b in buffers) {
-            if (b.archived || b.isServer) continue
-            val mention = !b.isQuery && b.highlights > 0
-            if (!mention && !b.isQuery) continue
-            count += bufferBadge(b.unread, b.highlights, b.showsUnread)
+        for ((_, buffer, muted) in flags) {
+            if (buffer.archived || buffer.isServer || buffer.isQuery || muted) continue
+            if (buffer.highlights > 0) count += buffer.highlights
         }
         return count
     }
@@ -91,33 +96,42 @@ object HubBadges {
     /**
      * Folds background-push counts ([pending]) into live [base] flags for the roll-ups above: a noted buffer
      * with a live row adds to it (muted and server rows stay quiet, as live), while a noted buffer with no
-     * live row yet (a new conversation before the sync lands) joins as a visible conversation. Muted notes
-     * are dropped, never synthesized. The gateway recount replaces all of this on the next sync.
+     * live row yet (a new channel mention before the sync lands) joins when it carries highlights. Query
+     * notes are dropped (DMs badge from the live conversation once the sync lands) and muted notes never
+     * synthesize. The gateway recount replaces all of this on the next sync.
      */
-    fun withPending(base: List<KeyedHubBuffer>, pending: Map<BufferKey, PendingCounts>): List<HubBuffer> {
-        if (pending.isEmpty()) return base.map { it.buffer }
+    fun withPending(base: List<KeyedHubBuffer>, pending: Map<BufferKey, PendingCounts>): List<KeyedHubBuffer> {
+        if (pending.isEmpty()) return base
+        val mentions = pending.filter { (key, p) ->
+            !key.buffer.startsWith("#") && !key.buffer.startsWith("&") || p.highlights <= 0
+        }.keys.let { pending - it }
+        if (mentions.isEmpty()) return base
         val used = HashSet<BufferKey>()
         val out = base.map { (key, flag, muted) ->
-            val p = pending.entries.firstOrNull { it.key.matches(key) }
-            if (p == null || muted || flag.isServer) flag
+            val p = mentions.entries.firstOrNull { it.key.matches(key) }
+            if (p == null || muted || flag.isServer) KeyedHubBuffer(key, flag, muted)
             else {
                 used += p.key
-                flag.copy(unread = flag.unread + p.value.unread, highlights = flag.highlights + p.value.highlights)
+                KeyedHubBuffer(key, flag.copy(unread = flag.unread + p.value.unread, highlights = flag.highlights + p.value.highlights), muted)
             }
         }
         // Muted and server notes never synthesize rows either.
         val liveMutedOrServer = { key: BufferKey ->
             base.any { (k, flag, muted) -> muted && key.matches(k) || flag.isServer && key.matches(k) }
         }
-        return out + pending.filterKeys { it !in used && !liveMutedOrServer(it) }.map { (key, p) ->
-            HubBuffer(
-                isServer = false,
-                isQuery = !key.buffer.startsWith("#") && !key.buffer.startsWith("&"),
-                unread = p.unread,
-                highlights = p.highlights,
-                // The show-unread pref is unknown off-sync; the recount honors it within seconds.
-                showsUnread = true,
-                archived = false,
+        return out + mentions.filterKeys { it !in used && !liveMutedOrServer(it) }.map { (key, p) ->
+            KeyedHubBuffer(
+                key,
+                HubBuffer(
+                    isServer = false,
+                    isQuery = false,
+                    unread = p.unread,
+                    highlights = p.highlights,
+                    // The show-unread pref is unknown off-sync; the recount honors it within seconds.
+                    showsUnread = true,
+                    archived = false,
+                ),
+                false,
             )
         }
     }

@@ -32,6 +32,21 @@ import kotlinx.serialization.json.put
 enum class IrcState { DISCONNECTED, CONNECTING, REGISTERING, CONNECTED }
 
 /** Observer of one [IrcClient]'s events (ports `IRCClientDelegate`). Every method defaults to a no-op. */
+/** RFC 1459 case folding (`A-Z[]\~` → `a-z{}|^`), for nick-keyed maps like MONITOR presence. */
+fun ircFold(s: String): String {
+    val out = StringBuilder(s.length)
+    for (c in s) out.append(when (c) {
+        in 'A'..'Z' -> (c.code + 32).toChar()
+        '[' -> '{'
+        ']' -> '}'
+        '\\' -> '|'
+        '~' -> '^'
+        else -> c
+    })
+    return out.toString()
+}
+
+/** Observer of one [IrcClient]'s events (ports `IRCClientDelegate`). Every method defaults to a no-op. */
 interface IrcClientListener {
     fun onStateChanged(client: IrcClient, state: IrcState, error: Throwable?) {}
     fun onBufferAdded(client: IrcClient, buffer: IrcBuffer) {}
@@ -60,6 +75,9 @@ interface IrcClientListener {
 
     /** Held lines of `buffer` changed in place or went away (REDACT, `+draft/edit`, `/clear`). */
     fun onLinesChanged(client: IrcClient, buffer: IrcBuffer) {}
+
+    /** MONITOR presence or an away message changed ([presence]/[IrcClient.away]). */
+    fun presenceChanged(client: IrcClient) {}
 }
 
 /** `+typing` states (IRCv3 typing client tag). */
@@ -155,6 +173,15 @@ class IrcClient(
     private val pendingMarkRead = HashMap<String, Instant>()
     private var markReadTimer: Job? = null
     private val pendingNames = HashMap<String, MutableList<IrcMember>>()
+    /** MONITOR presence by folded nick: true = online, false = offline; unknown nicks are absent. */
+    private val presenceMap = HashMap<String, Boolean>()
+    /** Away messages by folded nick (AWAY/away-notify); absent = not away. */
+    private val awayByNick = HashMap<String, String>()
+    /** Friend nicks to watch, in send order (truncated to [monitorLimit] in [setMonitored]). */
+    private var desiredMonitored = LinkedHashSet<String>()
+    /** Folded nicks the server is currently watching for us. */
+    private var sentMonitored = HashSet<String>()
+
 
     /**
      * Bouncer mode: lower-cased channels whose next self-JOIN must print "You joined" — the user asked for it
@@ -394,6 +421,9 @@ class IrcClient(
         capsAdvertised.clear()
         _capsAcked.clear()
         pendingNames.clear()
+        presenceMap.clear()
+        awayByNick.clear()
+        sentMonitored = HashSet()
         attachSynced = false
         attachSyncTimer?.cancel(); attachSyncTimer = null
         prefixModes = DEFAULT_PREFIX_MODES
@@ -1891,6 +1921,8 @@ class IrcClient(
                     notifyMembers(b)
                 }
             }
+            cmd == "730" || cmd == "731" || cmd == "734" -> handleMonitor(m)
+            cmd == "732" || cmd == "733" -> Unit // MONITOR list contents and its end: no presence signal
             cmd == "903" -> {
                 appendEvent("SASL authentication successful", serverBuffer)
                 send("CAP", listOf("END"))
@@ -2124,6 +2156,8 @@ class IrcClient(
         nickTries = 0
         appendEvent(m.params.lastOrNull() ?: "Connected", serverBuffer)
         setState(IrcState.CONNECTED, null)
+        // A new registration re-arms the server-side watch list (005 with MONITOR arrived pre-001).
+        resyncMonitor()
         // Attached to the bouncer: the engine session owns channel membership and replays JOIN/NAMES/history itself;
         // never JOIN on its behalf. The PING is answered after that replay (see `attachSynced`).
         if (settings.viaBouncer) {
@@ -2304,6 +2338,11 @@ class IrcClient(
             "AWAY" -> {
                 val away = (p.firstOrNull() ?: "").isNotEmpty()
                 change = { it.copy(away = away) }
+                // The per-member update above only reaches shared channels; the away map is global.
+                val folded = ircFold(who)
+                val message = p.firstOrNull().orEmpty()
+                if (message.isEmpty()) awayByNick.remove(folded) else awayByNick[folded] = message
+                notify { it.presenceChanged(this) }
             }
             "ACCOUNT" -> {
                 val account = p.firstOrNull() ?: return
@@ -2453,6 +2492,8 @@ class IrcClient(
                 }
             }
         }
+        // A late 005 (or a changed MONITOR cap) with a pending watch set flushes it now.
+        if (state == IrcState.CONNECTED) syncMonitor()
     }
 
     /**
@@ -2734,6 +2775,106 @@ class IrcClient(
         return b
     }
 
+    // region Presence (MONITOR)
+
+    /**
+     * The server's MONITOR cap: null without `MONITOR` (no presence dots, nothing sent); 100 for a bare
+     * token; else the announced value capped at 100.
+     */
+    val monitorLimit: Int?
+        get() {
+            if (!_isupport.containsKey("MONITOR")) return null
+            val raw = _isupport.getValue("MONITOR")
+            if (raw.isEmpty()) return 100
+            return minOf(raw.toIntOrNull() ?: 100, 100).coerceAtLeast(0)
+        }
+
+    /** MONITOR presence: true online, false offline, null unknown. */
+    fun presence(nick: String): Boolean? = presenceMap[ircFold(nick)]
+
+
+    /** Folded nick → online for every nick MONITOR has reported (a copy; unknown nicks are absent). */
+    fun presenceSnapshot(): Map<String, Boolean> = HashMap(presenceMap)
+
+    /** Folded nick → away message for every nick with one set (a copy). */
+    fun awaySnapshot(): Map<String, String> = HashMap(awayByNick)
+    /** The away message for `nick` (AWAY/away-notify), or null when not away. */
+    fun away(nick: String): String? = awayByNick[ircFold(nick)]
+
+    /**
+     * Watches `nicks` for presence. Keeps the desired set; when registered and [monitorLimit] is known,
+     * diffs against the sent set and sends `MONITOR +`/`MONITOR -` lines of at most 400 bytes each.
+     * Truncates to [monitorLimit], keeping the first N in sorted order.
+     */
+    fun setMonitored(nicks: Set<String>) {
+        val sorted = nicks.sortedWith(compareBy({ it.lowercase() }, { it }))
+        desiredMonitored = LinkedHashSet(monitorLimit?.let { sorted.take(it) } ?: sorted)
+        syncMonitor()
+    }
+
+    private fun syncMonitor() {
+        val limit = monitorLimit ?: return
+        if (state != IrcState.CONNECTED || limit <= 0) return
+        val desired = desiredMonitored.map { ircFold(it) }.toSet()
+        val added = desiredMonitored.filter { ircFold(it) !in sentMonitored }
+        val removed = sentMonitored.filter { it !in desired }.sorted()
+        if (added.isNotEmpty()) sendMonitorChunks("+", added)
+        if (removed.isNotEmpty()) sendMonitorChunks("-", removed)
+        sentMonitored = desired.toHashSet()
+    }
+
+    /** A new registration re-arms the server-side list: `MONITOR C`, then `+` of the full set. */
+    private fun resyncMonitor() {
+        if (state != IrcState.CONNECTED || monitorLimit == null) return
+        send("MONITOR", listOf("C"))
+        sentMonitored = HashSet()
+        syncMonitor()
+    }
+
+    private fun sendMonitorChunks(sign: String, nicks: List<String>) {
+        var chunk = ArrayList<String>()
+        var bytes = 0
+        fun flush() {
+            if (chunk.isNotEmpty()) send("MONITOR", listOf(sign, chunk.joinToString(",")))
+            chunk = ArrayList()
+            bytes = 0
+        }
+        val prefix = "MONITOR $sign ".toByteArray(Charsets.UTF_8).size
+        for (nick in nicks.sortedWith(compareBy({ it.lowercase() }, { it }))) {
+            val size = nick.toByteArray(Charsets.UTF_8).size + 1
+            if (chunk.isNotEmpty() && prefix + bytes + size > 400) flush()
+            chunk.add(nick)
+            bytes += size
+        }
+        flush()
+    }
+
+    /**
+     * `730` online (`nick!user@host`, nick before `!`), `731` offline (also clears away), `734` unmonitored
+     * (presence back to unknown). `732`/`733` carry no presence signal and never reach here.
+     */
+    private fun handleMonitor(m: IrcMessage) {
+        val targets = m.params.drop(1).flatMap { it.split(',', ' ') }
+            .map { it.substringBefore('!').substringBefore('@') }
+            .filter { it.isNotEmpty() }.map { ircFold(it) }
+        var changed = false
+        when (m.command) {
+            "730" -> for (folded in targets) {
+                if (presenceMap[folded] != true) { presenceMap[folded] = true; changed = true }
+            }
+            "731" -> for (folded in targets) {
+                if (presenceMap[folded] != false) { presenceMap[folded] = false; changed = true }
+                if (awayByNick.remove(folded) != null) changed = true
+            }
+            "734" -> for (folded in targets) {
+                if (presenceMap.remove(folded) != null) changed = true
+            }
+        }
+        if (changed) notify { it.presenceChanged(this) }
+    }
+
+    // endregion
+
     private fun appendEvent(text: String, b: IrcBuffer, event: IrcEvent? = null, serverLogTag: String? = null) {
         append(IrcLine(clock(), null, text, IrcLineKind.EVENT, event = event, serverLogTag = serverLogTag), b)
     }
@@ -2903,7 +3044,7 @@ class IrcClient(
         private val WANTED_CAPS = listOf(
             "server-time", "message-tags", "echo-message", "multi-prefix", "draft/read-marker", "batch",
             "away-notify", "account-notify", "extended-join", "userhost-in-names", "chghost", "setname",
-            "invite-notify", "account-tag", "draft/message-redaction", "standard-replies",
+            "invite-notify", "account-tag", "draft/message-redaction", "standard-replies", "extended-monitor",
         )
 
         /** An invite's ERR_NOSUCHNICK counts for this long (s); later ones are someone else's. */

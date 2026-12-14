@@ -17,10 +17,28 @@ internal fun voiceEventsOf(text: String): List<VoiceEvent> {
     }
 }
 
-/** Account lifetime, including ongoing background calls; unrelated to the MLS foreground socket. */
+/**
+ * One `call_event` frame (shared with the voice socket): the event name and the raw call object. Unknown
+ * `state`/`direction` values are dropped by the call layer, never crashing the socket.
+ */
+internal fun callEventsOf(text: String): List<Pair<String, JsonObject>> {
+    if (!text.contains("\"call_event\"")) return emptyList()
+    val value = runCatching { Json.parseToJsonElement(text) }.getOrNull() ?: return emptyList()
+    return (if (value is JsonArray) value.toList() else listOf(value)).mapNotNull { item ->
+        val obj = item as? JsonObject ?: return@mapNotNull null
+        if ((obj["type"] as? JsonPrimitive)?.content != "call_event") return@mapNotNull null
+        val event = (obj["event"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+        val call = obj["call"] as? JsonObject ?: return@mapNotNull null
+        event to call
+    }
+}
+
+
 internal class VoiceEvents(
     http: OkHttpClient, private val base: String, private val device: () -> String,
     private val changed: () -> Unit, private val unauthorized: () -> Unit,
+    private val onCallEvent: (event: String, call: JsonObject) -> Unit = { _, _ -> },
+    private val onOpen: () -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val client = http.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(25, TimeUnit.SECONDS).build()
@@ -35,10 +53,16 @@ internal class VoiceEvents(
         val request = Request.Builder().url(baseUrl.newBuilder().addPathSegment("ws").addQueryParameter("device", device()).build())
             .header("Origin", originOf(baseUrl)).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) = onMain(webSocket) { retries = 0; changed() }
+            override fun onOpen(webSocket: WebSocket, response: Response) = onMain(webSocket) { retries = 0; changed(); onOpen() }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (text.length > 1_048_576) { webSocket.close(1009, null); return }
-                if (voiceEventsOf(text).isNotEmpty()) onMain(webSocket) { changed() }
+                val calls = callEventsOf(text)
+                val voice = voiceEventsOf(text)
+                if (calls.isEmpty() && voice.isEmpty()) return
+                onMain(webSocket) {
+                    for ((event, call) in calls) onCallEvent(event, call)
+                    if (voice.isNotEmpty()) changed()
+                }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = onMain(webSocket) { reconnect() }

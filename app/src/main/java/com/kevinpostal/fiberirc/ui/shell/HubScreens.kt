@@ -1,7 +1,11 @@
 package com.kevinpostal.fiberirc.ui.shell
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -72,26 +76,93 @@ fun HubHomeTab(
     }
 }
 
+/**
+ * The People tab (Phase 4 minimal): one row per [DirectoryRow] with a presence dot and the last line.
+ * Phase 5 expands it to filters, the person screen and add-friend.
+ */
 @Composable
-fun HubDMsTab(
-    controller: ShellController,
-    stores: AccountStores,
-    preview: BufferKey?,
-    shown: BufferKey?,
-    onRowTap: (IrcClient, IrcBuffer) -> Unit,
+fun HubPeopleTab(
+    people: com.kevinpostal.fiberirc.data.people.PeopleStore,
+    calls: com.kevinpostal.fiberirc.data.calls.CallCenter,
+    clients: List<IrcClient>,
+    queryBadges: Map<String, Int>,
+    onOpenQuery: (IrcClient, IrcBuffer) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val conversations = rememberConversations(controller, stores)
-    HubBufferRows(
-        controller = controller,
-        stores = stores,
-        rows = conversations,
-        preview = preview,
-        shown = shown,
-        onRowTap = onRowTap,
-        emptyLabel = "No direct messages",
-        modifier = modifier,
-    )
+    val c = LocalFiberIrcColors.current
+    val friends by people.friends.collectAsState()
+    val recentCalls by calls.recent.collectAsState()
+
+    val rows = remember(friends, recentCalls, clients, queryBadges) {
+        com.kevinpostal.fiberirc.data.people.buildDirectory(
+            people.directoryInput(calls = recentCalls, queryBadges = queryBadges),
+        )
+    }
+    // Reachability for every directory member: on appear, every 60 s while visible, and the store
+    // debounces member-set churn to 1 s.
+    LaunchedEffect(rows) {
+        people.refreshAvailability(rows.flatMap { row ->
+            row.members.map {
+                com.kevinpostal.fiberirc.data.people.ContactRef(it.net.networkId, it.nick)
+            }
+        })
+    }
+    LaunchedEffect(people) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000)
+            people.refreshAvailability(rows.flatMap { row ->
+                row.members.map {
+                    com.kevinpostal.fiberirc.data.people.ContactRef(it.net.networkId, it.nick)
+                }
+            })
+        }
+    }
+    if (rows.isEmpty()) {
+        Box(modifier.fillMaxSize().testTag("peopleList"), contentAlignment = Alignment.Center) {
+            Text(stringResource(com.kevinpostal.fiberirc.R.string.people_empty), color = c.textSecondary)
+        }
+        return
+    }
+    LazyColumn(modifier.fillMaxSize().testTag("peopleList")) {
+        items(rows, key = { it.key }) { row ->
+            val status = row.status
+            Row(
+                Modifier.fillMaxWidth().height(Grid.tapTarget)
+                    .clickable {
+                        val net = row.primary.net
+                        clients.firstOrNull { it.settings.networkId == net.networkId }?.let { client ->
+                            onOpenQuery(client, client.queryBuffer(row.primary.nick))
+                        }
+                    }
+                    .padding(horizontal = Grid.margin)
+                    .semantics { contentDescription = "${row.displayName} ${row.last?.let { last -> (last as? com.kevinpostal.fiberirc.data.people.DirectoryLast.Message)?.text.orEmpty() }.orEmpty()}" }
+                    .testTag("person.${row.primary.net.networkId}.${row.primary.nick}"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (status != null) {
+                    val dot = when (status.kind) {
+                        com.kevinpostal.fiberirc.data.people.PresenceKind.ONLINE -> c.online
+                        com.kevinpostal.fiberirc.data.people.PresenceKind.AWAY -> c.accent
+                        com.kevinpostal.fiberirc.data.people.PresenceKind.OFFLINE -> c.textSecondary
+                    }
+                    Box(Modifier.padding(end = 8.dp).size(10.dp).background(dot, CircleShape))
+                }
+                Text(
+                    row.displayName,
+                    color = c.textPrimary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                )
+                if (row.badge > 0) {
+                    Text(
+                        if (row.badge > 99) "99+" else row.badge.toString(),
+                        color = c.error,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -126,7 +197,7 @@ fun HubVoiceTab(
     val state by owner.state.collectAsState()
     // Rooms are account-scoped (the wire carries no per-server affinity), so every entry refreshes.
     LaunchedEffect(owner) { owner.refresh() }
-    val rooms = state.snapshot?.rooms.orEmpty()
+    val rooms = com.kevinpostal.fiberirc.data.voice.listedVoiceRooms(state.snapshot?.rooms.orEmpty())
     val liveRoomId = state.session?.takeIf { it.ownedByThisClient }?.roomId
     Column(modifier.fillMaxSize()) {
         if (state.snapshot?.available == false) {

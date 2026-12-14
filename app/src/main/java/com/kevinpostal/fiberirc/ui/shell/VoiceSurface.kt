@@ -70,16 +70,24 @@ fun VoicePermissionHost(owner: VoiceRoomOwner) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun VoiceDock(owner: VoiceRoomOwner, open: () -> Unit) {
+fun VoiceDock(
+    owner: VoiceRoomOwner,
+    open: () -> Unit,
+    calls: com.kevinpostal.fiberirc.data.calls.CallCenter? = null,
+    /** Phase 7 wires publishing; the button hides when the room forbids camera. */
+    onCameraToggle: (() -> Unit)? = null,
+) {
     val state by owner.state.collectAsState()
     val session = state.session?.takeIf { it.ownedByThisClient }
     if (session == null && !state.pending) return
     val room = state.snapshot?.rooms?.firstOrNull { it.id == session?.roomId }
+    val inCallRoom = room?.kind == VoiceRoomKind.CALL
+    val callNick = if (inCallRoom) calls?.active?.value?.takeIf { it.roomId == session?.roomId }?.nick else null
     val c = LocalFiberIrcColors.current
     Surface(color = c.groupedCell, tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
             TextButton(onClick = open, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-                Text(if (session == null) stringResource(R.string.voice_pending) else "${room?.name ?: stringResource(R.string.voice_audio)} · ${state.phase} · ${stringResource(if (state.muted) R.string.voice_muted else R.string.voice_speaking)}")
+                Text(if (session == null) stringResource(R.string.voice_pending) else "${callNick?.let { stringResource(R.string.voice_on_call_with, it) } ?: (room?.name ?: stringResource(R.string.voice_audio))} · ${state.phase} · ${stringResource(if (state.muted) R.string.voice_muted else R.string.voice_speaking)}")
             }
             if (session?.serverMuted == true) Text(stringResource(R.string.voice_server_muted), color = c.textSecondary)
             state.error?.let { Text(it, color = c.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
@@ -87,8 +95,15 @@ fun VoiceDock(owner: VoiceRoomOwner, open: () -> Unit) {
                 TextButton(onClick = { owner.perform { owner.setMuted(!state.muted) } }, enabled = voiceUnmuteAllowed(state.muted, state.phase == "connected", state.deafened, session.serverMuted, session.canSpeak)) {
                     Text(stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute))
                 }
+                if (room?.cameraAllowed == true) {
+                    TextButton(onClick = { onCameraToggle?.invoke() }, modifier = Modifier.testTag("voiceDockCamera")) {
+                        Text(stringResource(if (session.camera) R.string.voice_camera_off else R.string.voice_camera))
+                    }
+                }
                 TextButton(onClick = { owner.perform { owner.setDeafened(!state.deafened) } }) { Text(stringResource(if (state.deafened) R.string.voice_undeafen else R.string.voice_deafen)) }
-                TextButton(onClick = { owner.perform { owner.leave() } }) { Text(stringResource(R.string.voice_leave), color = c.error) }
+                TextButton(onClick = { if (inCallRoom) calls?.hangUp() else owner.perform { owner.leave() } }) {
+                    Text(stringResource(if (inCallRoom) R.string.voice_end_call else R.string.voice_leave), color = c.error)
+                }
             }
             if (state.pending && session != null) Text(stringResource(R.string.voice_pending), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
@@ -117,12 +132,19 @@ fun voiceUnmuteAllowed(muted: Boolean, connected: Boolean, deafened: Boolean, se
  * Voice tab.
  */
 @Composable
-fun VoiceLivePill(owner: VoiceRoomOwner, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+fun VoiceLivePill(
+    owner: VoiceRoomOwner,
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+    calls: com.kevinpostal.fiberirc.data.calls.CallCenter? = null,
+) {
     val state by owner.state.collectAsState()
     val session = state.session?.takeIf { it.ownedByThisClient }
     if (!voicePillVisible(session != null, state.pending)) return
     val c = LocalFiberIrcColors.current
     val room = state.snapshot?.rooms?.firstOrNull { it.id == session?.roomId }
+    val inCallRoom = room?.kind == VoiceRoomKind.CALL
+    val callNick = if (inCallRoom) calls?.active?.value?.takeIf { it.roomId == session?.roomId }?.nick else null
     Surface(color = c.groupedCell, tonalElevation = 4.dp, modifier = modifier.fillMaxWidth().testTag("voiceLivePill")) {
         Row(
             Modifier.clickable(onClick = onOpen).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -131,7 +153,8 @@ fun VoiceLivePill(owner: VoiceRoomOwner, onOpen: () -> Unit, modifier: Modifier 
             Box(Modifier.size(10.dp).background(c.online, CircleShape))
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(
-                    room?.name ?: stringResource(R.string.voice_audio),
+                    callNick?.let { stringResource(R.string.voice_on_call_with, it) }
+                        ?: (room?.name ?: stringResource(R.string.voice_audio)),
                     style = MaterialTheme.typography.titleSmall,
                     color = c.textPrimary,
                 )
@@ -153,9 +176,9 @@ fun VoiceLivePill(owner: VoiceRoomOwner, onOpen: () -> Unit, modifier: Modifier 
                     modifier = Modifier.testTag("voicePillMute"),
                 ) { Text(stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute)) }
                 TextButton(
-                    onClick = { owner.perform { owner.leave() } },
+                    onClick = { if (inCallRoom) calls?.hangUp() else owner.perform { owner.leave() } },
                     modifier = Modifier.testTag("voicePillLeave"),
-                ) { Text(stringResource(R.string.voice_leave), color = c.error) }
+                ) { Text(stringResource(if (inCallRoom) R.string.voice_end_call else R.string.voice_leave), color = c.error) }
             }
         }
     }
@@ -196,7 +219,7 @@ fun VoiceAudioScreen(owner: VoiceRoomOwner, baseUrl: String, initialRoom: String
             }) { Text(stringResource(R.string.voice_allow_microphone)) }
         }
         if (state.pending) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(stringResource(R.string.voice_pending)) }
-        for (room in state.snapshot?.rooms.orEmpty()) {
+    for (room in listedVoiceRooms(state.snapshot?.rooms.orEmpty())) {
             Card(Modifier.fillMaxWidth().clickable { selected = room.id }) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(room.name + (room.participantCount?.let { " · $it/${room.capacity}" } ?: " · ${stringResource(R.string.voice_locked)}"), style = MaterialTheme.typography.titleMedium)

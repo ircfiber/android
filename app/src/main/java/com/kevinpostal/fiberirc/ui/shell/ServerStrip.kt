@@ -115,7 +115,7 @@ fun ServerStrip(
                 label = client.settings.networkName,
                 selected = selectedNetwork == key,
                 offline = client.state == IrcState.DISCONNECTED,
-                badge = HubBadges.format(HubBadges.networkBadge(flags)),
+                badge = HubBadges.format(HubBadges.networkBadge(flags.map { it.buffer })),
                 dimmed = client.settings.networkId in collapsed,
                 onTap = { onSelectNetwork(if (selectedNetwork == key) null else key) },
                 onLongPress = { controller.toggleCollapsed(client) },

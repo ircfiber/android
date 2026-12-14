@@ -114,7 +114,7 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
         if (voiceState.openAudio) { routes += SessionRoute.Audio(); deps.voice.audioOpened() }
     }
     VoicePermissionHost(deps.voice)
-    CompositionLocalProvider(LocalVoiceOverlay provides { VoiceDock(deps.voice) { routes += SessionRoute.Audio() } }) {
+    CompositionLocalProvider(LocalVoiceOverlay provides { VoiceDock(deps.voice, open = { routes += SessionRoute.Audio() }) }) {
     // Pushes for the buffer on screen stay quiet; each resume (the first included) registers this install's token.
     val activity = context as? ComponentActivity
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -185,7 +185,7 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
 
     Column(Modifier.fillMaxSize()) {
     Box(Modifier.weight(1f)) {
-        HubScaffold(controller, deps.api, deps.accountStores, deps.deviceSettings, slots, deps.voice, siteBase, deps.push.pendingBadges)
+        HubScaffold(controller, deps.api, deps.accountStores, deps.deviceSettings, slots, deps.voice, siteBase, deps.push.pendingBadges, deps.people, deps.callCenter)
         val route = routes.lastOrNull()
         if (route != null) {
             val pop: () -> Unit = { routes.remove(route) }
@@ -195,7 +195,7 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
             }
         }
     }
-    VoiceDock(deps.voice) { routes += SessionRoute.Audio() }
+    VoiceDock(deps.voice, open = { routes += SessionRoute.Audio() })
     }
     viewer?.let { v -> ImageViewerScreen(v.url, v.source, deps.media, onClose = { viewer = null }) }
     EncryptionSessionHost(

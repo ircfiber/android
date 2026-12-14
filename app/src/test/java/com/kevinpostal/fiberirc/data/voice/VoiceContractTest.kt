@@ -7,6 +7,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -127,5 +128,55 @@ class VoiceContractTest {
             }.isFailure
             assertTrue("${vector["name"]}: ${vector["why"]}", rejected)
         }
+    }
+
+    @Test
+    fun roomsDecodeKindAndMediaFlagsWithLegacyDefaults() {
+        val snapshots = rows(fixture(), "snapshots").map { VoiceContract.decodeSnapshot(it.getValue("value")) }
+        val lobby = snapshots[0].rooms.first { it.slug == "lobby" }
+        // The canonical fixture predates the media flags: kind is present, the rest fall back.
+        assertEquals(VoiceRoomKind.ROOM, lobby.kind)
+        assertEquals(lobby.visibility == VoiceVisibility.PUBLIC, lobby.cameraAllowed)
+        assertEquals(lobby.visibility == VoiceVisibility.PUBLIC, lobby.screenShareAllowed)
+        assertEquals("", lobby.textChannel)
+        assertTrue(lobby.joinTextChannel)
+        assertTrue(lobby.chatBubbles)
+        assertFalse(lobby.announceVoiceActivity)
+        // Legacy participants and sessions read camera/screenShare as off.
+        assertFalse(lobby.participants?.all { !it.camera && !it.screenShare } == false)
+        assertFalse(snapshots[1].session?.camera == true)
+        // Present values decode; unknown kinds and mistyped flags fail closed.
+        val roomJson = (rows(fixture(), "snapshots")[0].getValue("value").jsonObject.getValue("rooms") as JsonArray)[0].jsonObject
+        val withMedia = JsonObject(
+            roomJson + mapOf(
+                "kind" to JsonPrimitive("call"),
+                "cameraAllowed" to JsonPrimitive(true),
+                "screenShareAllowed" to JsonPrimitive(false),
+                "textChannel" to JsonPrimitive("#lobby-chat"),
+                "joinTextChannel" to JsonPrimitive(false),
+                "chatBubbles" to JsonPrimitive(false),
+                "announceVoiceActivity" to JsonPrimitive(true),
+            ),
+        )
+        val snapshotJson = fixture().let { root ->
+            val first = rows(root, "snapshots")[0].jsonObject
+            JsonObject(first + ("value" to JsonObject(first.getValue("value").jsonObject + ("rooms" to JsonArray(listOf(withMedia))))))
+        }
+        val callRoom = VoiceContract.decodeSnapshot(snapshotJson.getValue("value")).rooms.single()
+        assertEquals(VoiceRoomKind.CALL, callRoom.kind)
+        assertTrue(callRoom.cameraAllowed)
+        assertEquals("#lobby-chat", callRoom.textChannel)
+        assertTrue(callRoom.announceVoiceActivity)
+        assertTrue(runCatching { VoiceContract.decodeSnapshot(JsonObject(snapshotJson.getValue("value").jsonObject + ("rooms" to JsonArray(listOf(JsonObject(withMedia + ("kind" to JsonPrimitive("arena")))))))) }.isFailure)
+        assertTrue(runCatching { VoiceContract.decodeSnapshot(JsonObject(snapshotJson.getValue("value").jsonObject + ("rooms" to JsonArray(listOf(JsonObject(withMedia + ("cameraAllowed" to JsonPrimitive("yes")))))))) }.isFailure)
+    }
+
+    @Test
+    fun callRoomsAreNeverListed() {
+        val snapshots = rows(fixture(), "snapshots").map { VoiceContract.decodeSnapshot(it.getValue("value")) }
+        val lobby = snapshots[0].rooms.first { it.slug == "lobby" }
+        val callRoom = lobby.copy(id = "call-1", slug = "call-1", kind = VoiceRoomKind.CALL)
+        assertEquals(listOf(lobby), listedVoiceRooms(listOf(lobby, callRoom)))
+        assertTrue(listedVoiceRooms(listOf(callRoom)).isEmpty())
     }
 }

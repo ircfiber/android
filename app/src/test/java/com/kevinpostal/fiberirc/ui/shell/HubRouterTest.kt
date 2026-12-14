@@ -61,7 +61,7 @@ class HubRouterTest {
     fun eachTabKeepsItsOwnStack() {
         val router = HubRouter()
         router.openThread(general)
-        router.select(HubTab.DMS)
+        router.select(HubTab.PEOPLE)
         assertNull(router.top())
         router.openThread(bob)
         assertEquals(HubRoute.Thread(bob), router.top())
@@ -89,11 +89,12 @@ class HubRouterTest {
         assertEquals(HubRoute.Thread(general), router.top())
     }
 
+
     @Test
-    fun railOrderIsHomeDMsActivityVoice() {
+    fun railOrderIsHomePeopleActivityVoice() {
         assertEquals(
-            listOf(HubTab.HOME, HubTab.DMS, HubTab.ACTIVITY, HubTab.VOICE),
+            listOf(HubTab.HOME, HubTab.PEOPLE, HubTab.ACTIVITY, HubTab.VOICE),
             HubTab.values().toList(),
         )
-    }
+}
 }

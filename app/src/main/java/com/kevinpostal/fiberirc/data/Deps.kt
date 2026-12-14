@@ -84,6 +84,24 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
         bufferPrefs = bufferPrefs,
     )
 
+    /** People directory state (friends, contacts, call reachability) for the signed-in account. */
+    val people = com.kevinpostal.fiberirc.data.people.PeopleStore(app, api)
+    /** 1:1 call state for the signed-in account (rings from FCM and the account socket). */
+    val callCenter = com.kevinpostal.fiberirc.data.calls.CallCenter(com.kevinpostal.fiberirc.data.calls.CallsApi(api))
+    init {
+        people.setIgnored { nick -> blockList.isBlocked(nick) }
+        voice.onCallFrame = { event, call -> callCenter.onCallFrame(event, call) }
+        voice.onSocketOpen = { callCenter.onSocketOpen() }
+        callCenter.voice = voice.callVoice()
+        sessionScope.launch {
+            voice.state.collect { state ->
+                callCenter.onVoiceSessionChanged(
+                    state.session?.takeIf { it.ownedByThisClient }?.roomId,
+                )
+            }
+        }
+    }
+
     val push = PushRegistrar(app, api)
     val conversationShortcuts = ConversationShortcuts(app)
     val shareTargets = ShareTargetsStore(app, MainScope()) { pinList.keys.value }.also {
@@ -123,6 +141,9 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
             )
         }
         voice.bind(start.account?.id)
+        people.bind(start.account?.id)
+        callCenter.bind(start.account?.id)
+        people.trackClients(manager.clients)
         _session.value = IrcSessionState.Session(manager, start.account)
         try {
             IrcConnectionService.start(app)
@@ -182,6 +203,8 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
 
     private fun endSession(notice: String, resumeStoredSession: Boolean) {
         voice.unbind()
+        people.bind(null)
+        callCenter.bind(null)
         (_session.value as? IrcSessionState.Session)?.manager?.stop()
         _session.value = IrcSessionState.Login(notice.ifEmpty { null }, ++loginGeneration, resumeStoredSession)
     }

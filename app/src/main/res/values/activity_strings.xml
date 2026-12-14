@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="activity_title">Activity</string>
+    <string name="activity_empty">No mentions yet</string>
+    <string name="activity_history_note">Mentions stay here for 30 days on this device.</string>
+</resources>

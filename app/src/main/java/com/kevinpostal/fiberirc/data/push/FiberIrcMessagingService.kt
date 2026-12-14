@@ -15,6 +15,13 @@ class FiberIrcMessagingService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
+        // Call pushes ride the account socket's state machine, not the conversation notifications: a userId
+        // mismatch with the signed-in account is ignored inside [handlePush].
+        val category = message.data["category"]
+        if (category == "call_ringing" || category == "call_ended" || category == "call_missed") {
+            runCatching { (application as? com.kevinpostal.fiberirc.FiberIrcApp)?.deps?.callCenter?.handlePush(message.data) }
+            return
+        }
         val p = PushPayload.parse(message.data) ?: return
         val registrar = PushRegistrarHolder.instance
         if (registrar?.isShowing(p) == true) return

@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 
 @Serializable
@@ -15,9 +16,13 @@ data class VoiceAccount(val accountId: String, val username: String, val avatarU
 @Serializable
 enum class VoiceRole { @SerialName("member") MEMBER, @SerialName("moderator") MODERATOR }
 @Serializable
+enum class VoiceRoomKind { @SerialName("room") ROOM, @SerialName("call") CALL }
+
+@Serializable
 data class VoiceParticipant(
     val accountId: String, val sessionId: String, val username: String, val avatarUrl: String?,
     val role: VoiceRole, val muted: Boolean, val deafened: Boolean, val serverMuted: Boolean,
+    val camera: Boolean = false, val screenShare: Boolean = false,
 )
 @Serializable
 enum class VoiceSessionStatus {
@@ -29,6 +34,7 @@ data class VoiceSession(
     val id: String, val roomId: String, val status: VoiceSessionStatus,
     val muted: Boolean, val deafened: Boolean, val serverMuted: Boolean, val canSpeak: Boolean,
     val controlRevision: Long, val ownedByThisClient: Boolean, val reason: String? = null,
+    val camera: Boolean = false, val screenShare: Boolean = false,
 )
 @Serializable
 enum class VoiceVisibility { @SerialName("public") PUBLIC, @SerialName("private") PRIVATE }
@@ -39,9 +45,12 @@ enum class VoiceSpeakPolicy { @SerialName("members") MEMBERS, @SerialName("speak
 @Serializable
 data class VoiceRoom(
     val id: String, val slug: String, val name: String, val description: String,
+    val kind: VoiceRoomKind = VoiceRoomKind.ROOM,
     val visibility: VoiceVisibility, val joinPolicy: VoiceJoinPolicy, val speakPolicy: VoiceSpeakPolicy,
     val capacity: Int, val revision: String, val closed: Boolean, val isDefault: Boolean,
     val canJoin: Boolean, val canSpeak: Boolean, val canModerate: Boolean, val canManage: Boolean,
+    val cameraAllowed: Boolean = false, val screenShareAllowed: Boolean = false, val textChannel: String = "",
+    val joinTextChannel: Boolean = true, val chatBubbles: Boolean = true, val announceVoiceActivity: Boolean = false,
     val participantCount: Int?, val participants: List<VoiceParticipant>?,
 )
 @Serializable
@@ -90,6 +99,12 @@ object VoiceContract {
         val value = raw[key] as? JsonPrimitive ?: error("Invalid voice integer: $key")
         require(!value.isString && value.longOrNull?.let { it in 0..MAX_SAFE_INTEGER } == true)
     }
+    private fun booleans(raw: JsonObject, vararg keys: String) {
+        for (key in keys) {
+            val value = raw[key] as? JsonPrimitive ?: error("Invalid voice boolean: $key")
+            require(!value.isString && value.booleanOrNull != null) { "Invalid voice boolean: $key" }
+        }
+    }
     private fun noSecrets(raw: JsonObject) { require(raw.keys.none { it in secretFields }) }
     private fun validateSession(session: VoiceSession, raw: JsonObject) {
         strings(raw, "id", "roomId", "status")
@@ -103,6 +118,24 @@ object VoiceContract {
         validateSession(join.session, objectValue(raw.getValue("session")))
         require(join.session.ownedByThisClient)
     }
+    private val textChannelPattern = Regex("^[#&][^\\s,\u0007:]{1,49}$")
+    /** Legacy rows predate room media flags: absent `kind` reads as a browsable room, absent video flags follow
+     * visibility, absent `textChannel` reads as none, and the chat flags read as the backend's legacy defaults
+     * (site `decodeRoomKind`/`decodeRoomVideoFlag`/`decodeTextChannel`/`decodeOptionalFlag`). Present values
+     * stay strictly typed: mistyped values fail below instead of coercing. */
+    private fun withRoomDefaults(roomRaw: JsonObject): JsonObject {
+        val map = roomRaw.toMutableMap()
+        if ("kind" !in map) map["kind"] = JsonPrimitive("room")
+        val videoDefault = JsonPrimitive((map["visibility"] as? JsonPrimitive)?.content == "public")
+        if ("cameraAllowed" !in map) map["cameraAllowed"] = videoDefault
+        if ("screenShareAllowed" !in map) map["screenShareAllowed"] = videoDefault
+        if ("textChannel" !in map) map["textChannel"] = JsonPrimitive("")
+        if ("joinTextChannel" !in map) map["joinTextChannel"] = JsonPrimitive(true)
+        if ("chatBubbles" !in map) map["chatBubbles"] = JsonPrimitive(true)
+        if ("announceVoiceActivity" !in map) map["announceVoiceActivity"] = JsonPrimitive(false)
+        return JsonObject(map)
+    }
+
     fun decodeAccount(value: JsonElement): VoiceAccount {
         val raw = objectValue(value)
         strings(raw, "accountId", "username")
@@ -117,15 +150,17 @@ object VoiceContract {
         val raw = objectValue(value)
         revision(raw)
         strings(raw, "defaultRoomId")
-        val result = json.decodeFromJsonElement<VoiceSnapshot>(raw)
+        val rawRooms = raw.getValue("rooms") as? kotlinx.serialization.json.JsonArray ?: error("Invalid rooms")
+        val patchedRooms = rawRooms.map { withRoomDefaults(objectValue(it)) }
+        val patched = JsonObject(raw + ("rooms" to kotlinx.serialization.json.JsonArray(patchedRooms)))
+        val result = json.decodeFromJsonElement<VoiceSnapshot>(patched)
         require(result.version == 1 && result.limits.maxRoomCapacity > 0 && result.limits.maxParticipants > 0)
         require(result.enabled || result.canManage || (result.rooms.isEmpty() && result.session == null))
-        val rawRooms = raw.getValue("rooms") as? kotlinx.serialization.json.JsonArray ?: error("Invalid rooms")
-        for ((room, element) in result.rooms.zip(rawRooms)) {
-            val roomRaw = objectValue(element)
-            strings(roomRaw, "id", "slug", "name", "description", "visibility", "joinPolicy", "speakPolicy")
+        for ((room, roomRaw) in result.rooms.zip(patchedRooms)) {
+            strings(roomRaw, "id", "slug", "name", "description", "kind", "visibility", "joinPolicy", "speakPolicy", "textChannel")
+            booleans(roomRaw, "cameraAllowed", "screenShareAllowed", "joinTextChannel", "chatBubbles", "announceVoiceActivity")
+            if (room.textChannel.isNotEmpty()) require(textChannelPattern.matches(room.textChannel))
             revision(roomRaw)
-            require(room.capacity > 0 && (room.participants == null) == (room.participantCount == null))
             if (room.participants != null) {
                 require(room.participants.size == room.participantCount)
                 require(room.joinPolicy != VoiceJoinPolicy.RESTRICTED || room.closed || room.canJoin || room.canManage || room.canModerate)
@@ -175,3 +210,9 @@ object VoiceContract {
         return VoiceApiError(status, body.code, body.error, body.params)
     }
 }
+
+/**
+ * Rooms the hub lists: call rooms (`kind == "call"`) never appear in a room list (web
+ * `listedVoiceRooms`); they are joined from the People tab's call state instead.
+ */
+fun listedVoiceRooms(rooms: List<VoiceRoom>): List<VoiceRoom> = rooms.filter { it.kind != VoiceRoomKind.CALL }

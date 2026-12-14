@@ -49,10 +49,12 @@ class VoiceApi(private val site: SiteApi, val instanceId: String, private val is
         val resolved = awaitResult(v, current)
         return VoiceContract.decodeJoin(resolved.jsonObject.getValue("join"))
     }
-    suspend fun control(s: VoiceSession, muted: Boolean, deafened: Boolean): VoiceSession = VoiceContract.decodeSession(
+    suspend fun control(s: VoiceSession, muted: Boolean, deafened: Boolean, camera: Boolean? = null, screenShare: Boolean? = null): VoiceSession = VoiceContract.decodeSession(
         request("PATCH", "sessions", s.id, "control", body = buildJsonObject {
             put("clientInstanceId", instanceId); put("controlRevision", s.controlRevision)
             put("muted", muted); put("deafened", deafened)
+            camera?.let { put("camera", it) }
+            screenShare?.let { put("screenShare", it) }
         }))
     suspend fun leave(id: String) { awaitResult(request("DELETE", "sessions", id)) }
     suspend fun awaitResult(initial: JsonElement, current: () -> Unit = {}): JsonElement {

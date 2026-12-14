@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="people_title">People</string>
+    <string name="people_empty">No people yet</string>
+    <string name="people_search_hint">Search people or messages</string>
+</resources>

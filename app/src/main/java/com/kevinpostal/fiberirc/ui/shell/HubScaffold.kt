@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -113,6 +114,8 @@ fun HubScaffold(
     voice: VoiceRoomOwner,
     apiBaseUrl: String,
     pendingBadges: StateFlow<Map<BufferKey, PendingCounts>>,
+    people: com.kevinpostal.fiberirc.data.people.PeopleStore,
+    calls: com.kevinpostal.fiberirc.data.calls.CallCenter,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalFiberIrcColors.current
@@ -193,7 +196,7 @@ fun HubScaffold(
     stores.bufferPrefs.values.collectAsState().value
     stores.archiveList.keys.collectAsState().value
     val pendingCounts by pendingBadges.collectAsState()
-    val flags = HubBadges.withPending(
+    val folded = HubBadges.withPending(
         clients.flatMap { cl ->
             cl.buffers.map { b ->
                 val muted = controller.effective(BufferPrefsStore.Key.MUTE, cl, b)
@@ -214,10 +217,16 @@ fun HubScaffold(
         },
         pendingCounts,
     )
-    val dmBadge = HubBadges.format(HubBadges.dmBadge(flags))
-    val activityBadge = HubBadges.format(HubBadges.activityBadge(flags))
+    val flags = folded.map { it.buffer }
     val voiceState by voice.state.collectAsState()
     val voiceLive = voiceState.session?.ownedByThisClient == true || voiceState.pending
+    val recentCalls by calls.recent.collectAsState()
+    val unseenMissed = recentCalls.count {
+        it.direction == com.kevinpostal.fiberirc.data.calls.CallDirection.INCOMING &&
+            it.endReason == "missed" && !it.seen
+    }
+    val peopleBadge = HubBadges.format(HubBadges.peopleBadge(flags, unseenMissed))
+    val activityBadge = HubBadges.format(HubBadges.activityBadge(folded))
 
     val preview = router.preview()
     val goUp: () -> Unit = { if (!router.pop()) switcherOpen = true }
@@ -257,7 +266,16 @@ fun HubScaffold(
                 )
                 else -> when (tab) {
                     HubTab.HOME -> HubHomeTab(controller, stores, router, preview, currentKey, ::onRowTap, pendingCounts)
-                    HubTab.DMS -> HubDMsTab(controller, stores, preview, currentKey, ::onRowTap)
+                    HubTab.PEOPLE -> HubPeopleTab(
+                        people = people,
+                        calls = calls,
+                        clients = clients,
+                        queryBadges = folded.filter { it.buffer.isQuery }.associate {
+                            com.kevinpostal.fiberirc.data.people.contactKey(it.key.network, it.key.buffer) to
+                                HubBadges.bufferBadge(it.buffer.unread, it.buffer.highlights, it.buffer.showsUnread)
+                        },
+                        onOpenQuery = ::onRowTap,
+                    )
                     HubTab.ACTIVITY -> HubActivityTab(controller, stores, preview, currentKey, ::onRowTap)
                     HubTab.VOICE -> HubVoiceTab(owner = voice, router = router)
                 }
@@ -303,15 +321,16 @@ fun HubScaffold(
             }
         }
         // The pitch's persistent Live pill: the same owned session on every tab, with mute/leave from any
-        // tab (leaving kills the one session everywhere). The Voice tab keeps its dot too.
+        // tab (leaving kills the one session everywhere). The Voice tab keeps its dot too. Call rooms
+        // retitle it and swap Leave for End call.
         if (voiceLive) {
-            VoiceLivePill(owner = voice, onOpen = { router.select(HubTab.VOICE) })
+            VoiceLivePill(owner = voice, onOpen = { router.select(HubTab.VOICE) }, calls = calls)
         }
         NavigationBar {
             for (t in HubTab.values()) {
                 val badge = when (t) {
                     HubTab.HOME -> null
-                    HubTab.DMS -> dmBadge
+                    HubTab.PEOPLE -> peopleBadge
                     HubTab.ACTIVITY -> activityBadge
                     HubTab.VOICE -> null
                 }
@@ -328,7 +347,7 @@ fun HubScaffold(
                             Icon(
                                 when (t) {
                                     HubTab.HOME -> Icons.Filled.Home
-                                    HubTab.DMS -> Icons.AutoMirrored.Filled.Chat
+                                    HubTab.PEOPLE -> Icons.AutoMirrored.Filled.Chat
                                     HubTab.ACTIVITY -> Icons.Filled.Notifications
                                     HubTab.VOICE -> Icons.Filled.Call
                                 },
@@ -341,6 +360,14 @@ fun HubScaffold(
                 )
             }
         }
+    }
+
+    val toasts = remember(people, calls) { HubToasts() }
+    LaunchedEffect(calls) {
+        calls.toasts.collect { text -> toasts.show(text) }
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        SnackbarHost(hostState = toasts.host)
     }
 
     if (switcherOpen) {
