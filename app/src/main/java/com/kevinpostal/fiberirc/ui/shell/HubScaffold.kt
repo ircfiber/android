@@ -69,6 +69,8 @@ import com.kevinpostal.fiberirc.data.push.PendingCounts
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
 import com.kevinpostal.fiberirc.ui.actions.ModerationDialogs
 import com.kevinpostal.fiberirc.ui.actions.rememberModerationController
+import com.kevinpostal.fiberirc.ui.people.PeopleScreen
+import com.kevinpostal.fiberirc.ui.people.PersonScreen
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlin.math.abs
 
@@ -191,8 +193,9 @@ fun HubScaffold(
 
     // Tab badges over every buffer, muted never badging (ports `hubCounts.ts`); background pushes' noted
     // per-server counts fold in until the gateway recount replaces them.
-    manager.revision.collectAsState().value
+    val peopleRevision = manager.revision.collectAsState().value
     val clients by manager.clients.collectAsState()
+    val toasts = remember(people, calls) { HubToasts() }
     stores.bufferPrefs.values.collectAsState().value
     stores.archiveList.keys.collectAsState().value
     val pendingCounts by pendingBadges.collectAsState()
@@ -266,16 +269,43 @@ fun HubScaffold(
                 )
                 else -> when (tab) {
                     HubTab.HOME -> HubHomeTab(controller, stores, router, preview, currentKey, ::onRowTap, pendingCounts)
-                    HubTab.PEOPLE -> HubPeopleTab(
-                        people = people,
-                        calls = calls,
-                        clients = clients,
-                        queryBadges = folded.filter { it.buffer.isQuery }.associate {
+                    HubTab.PEOPLE -> {
+                        val personTop = top as? HubRoute.Person
+                        val personBadges = folded.filter { it.buffer.isQuery }.associate {
                             com.kevinpostal.fiberirc.data.people.contactKey(it.key.network, it.key.buffer) to
                                 HubBadges.bufferBadge(it.buffer.unread, it.buffer.highlights, it.buffer.showsUnread)
-                        },
-                        onOpenQuery = ::onRowTap,
-                    )
+                        }
+                        if (personTop != null) {
+                            PersonScreen(
+                                rowKey = personTop.rowKey,
+                                people = people,
+                                calls = calls,
+                                clients = clients,
+                                revision = peopleRevision,
+                                controller = controller,
+                                stores = stores,
+                                deviceSettings = deviceSettings,
+                                moderation = moderation,
+                                slots = slots,
+                                toasts = toasts,
+                                blockList = stores.blockList,
+                                onOpenChannel = { cl, b -> openThread(cl, b) },
+                                onQuickSwitch = { switcherOpen = true },
+                                onBack = { router.pop() },
+                            )
+                        } else {
+                            PeopleScreen(
+                                people = people,
+                                calls = calls,
+                                clients = clients,
+                                revision = peopleRevision,
+                                queryBadges = personBadges,
+                                toasts = toasts,
+                                blockList = stores.blockList,
+                                onOpenPerson = { key -> router.push(HubRoute.Person(key)) },
+                            )
+                        }
+                    }
                     HubTab.ACTIVITY -> HubActivityTab(controller, stores, preview, currentKey, ::onRowTap)
                     HubTab.VOICE -> HubVoiceTab(owner = voice, router = router)
                 }
@@ -362,7 +392,6 @@ fun HubScaffold(
         }
     }
 
-    val toasts = remember(people, calls) { HubToasts() }
     LaunchedEffect(calls) {
         calls.toasts.collect { text -> toasts.show(text) }
     }

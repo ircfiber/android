@@ -11,8 +11,12 @@ import androidx.compose.material3.SnackbarResult
  * mutations (Phase 5).
  */
 class HubToasts(val host: SnackbarHostState = SnackbarHostState()) {
-    suspend fun show(text: String, actionLabel: String? = null): SnackbarResult =
-        host.showSnackbar(text, actionLabel, withDismissAction = actionLabel == null, duration = SnackbarDuration.Short)
+    suspend fun show(
+        text: String,
+        actionLabel: String? = null,
+        duration: SnackbarDuration = SnackbarDuration.Short,
+    ): SnackbarResult =
+        host.showSnackbar(text, actionLabel, withDismissAction = actionLabel == null, duration = duration)
 
     fun dismiss() {
         host.currentSnackbarData?.dismiss()
