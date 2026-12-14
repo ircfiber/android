@@ -56,4 +56,22 @@
     <string name="voice_pilot_accounts">Pilot account IDs (one per line)</string>
     <string name="voice_limits">Limits: %1$d per room, %2$d total</string>
     <string name="voice_manage_confirmation">Apply this administrative or moderation change? Media removal may remain pending until the server confirms enforcement. Granting access never remotely unmutes anyone.</string>
+    <string name="voice_profile">Audio quality</string>
+    <string name="voice_profile_speech">Speech</string>
+    <string name="voice_profile_natural">Natural</string>
+    <string name="voice_profile_music">Music</string>
+    <string name="voice_profile_explanation">Speech processes background noise; Natural keeps your sound. Music (mono on mobile; use headphones). Changing quality mutes a live microphone; explicitly Unmute when ready.</string>
+    <string name="voice_membership_sounds">Join and leave sounds</string>
+    <string name="voice_participant_volume">%1$s volume: %2$d%%</string>
+    <string name="voice_reset_volume">Reset to 100%</string>
+    <string name="voice_android_default">Android default</string>
+    <string name="voice_microphone_route">Microphone: %1$s</string>
+    <string name="voice_microphone_follows_route">The microphone follows the audio route. Choose a wired or Bluetooth headset above to use its microphone.</string>
+    <string name="voice_test_microphone">Test microphone</string>
+    <string name="voice_test_stop">Stop microphone test</string>
+    <string name="voice_test_duration">Local input level only · stops after 10 seconds · no playback or transmission</string>
+    <string name="voice_test_join">Join a room and wait for connection to test the microphone.</string>
+    <string name="voice_test_mute">Mute your microphone before testing.</string>
+    <string name="voice_test_undeafen">Undeafen before testing the microphone.</string>
+    <string name="voice_test_permission">Allow microphone access in Android app settings before testing. The test never requests permission.</string>
 </resources>

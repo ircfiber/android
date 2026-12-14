@@ -18,12 +18,18 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-// Design tokens ported from iOS FiberIRC/UI/Theme.swift (itself mirrored from the ircfiber web client).
-// Dark = the web's midnight theme (parity); light = GitHub Primer-derived. The iOS high-contrast
-// (`hcDark`/`hcLight`) variants are omitted: Android has no system "Increase Contrast" signal to drive them.
+// Design tokens ported from the web client (`site/frontend/src/styles/themes/_palettes.scss`,
+// via iOS FiberIRC/UI/Theme.swift). `DARK` is the web's midnight theme (parity, kept verbatim);
+// `LIGHT` + `GRUVBOX` + `MONOKAI` + `DRACULA` + `MIRC` are the exact web palette values. The iOS
+// high-contrast (`hcDark`/`hcLight`) variants are omitted: Android has no system "Increase Contrast"
+// signal to drive them.
 
-/** Device-local appearance override (iOS DisplaySettings.appearance). Missing/unknown decodes to [SYSTEM]. */
-enum class Appearance { SYSTEM, LIGHT, DARK }
+/**
+ * Device-local theme (iOS `DisplaySettings.appearance`), never synced. Names lowercase to the web
+ * theme IDs (`site/frontend/src/lib/themes.ts`); [DisplaySettingsStore] persists `name.lowercase()`,
+ * so stored values decode back and unknown ones fall back to [SYSTEM].
+ */
+enum class Appearance { SYSTEM, LIGHT, DARK, GRUVBOX, MONOKAI, DRACULA, MIRC }
 
 /** Every dynamic colour token of `Theme.swift`, resolved for one appearance. */
 @Immutable
@@ -72,6 +78,8 @@ data class FiberIrcColors(
     val eventTopic: Color,
     val artBackground: Color,
     val badge: Color,
+    /** Text on a [badge] fill (the web count badge paints `ui-on-accent` on `ui-danger`). */
+    val badgeText: Color,
     val accent: Color,
     val accentActive: Color,
     /** Letter on a nick-coloured avatar (nick colours are darkened in light appearance). */
@@ -129,61 +137,151 @@ val FiberIrcDarkColors = FiberIrcColors(
     eventTopic = hex(0x67e8f9),
     artBackground = hex(0x000000),
     badge = hex(0xff1f1a),
+    badgeText = Color.White,
     accent = hex(0x1e72ff),
     accentActive = hex(0x1158cc),
     avatarText = Color(red = 0f, green = 0f, blue = 0f, alpha = 0.85f),
     dark = true,
 )
 
-val FiberIrcLightColors = FiberIrcColors(
-    background = hex(0xffffff),
-    panel = hex(0xf6f8fa),
-    panelAlt = hex(0xeef1f5),
-    inputArea = hex(0xf6f8fa),
-    inputPill = hex(0xffffff),
-    inputPillBorder = hex(0xd0d7de),
-    field = hex(0xffffff),
-    hover = hex(0xf3f4f6),
-    border = hex(0xd0d7de),
-    borderDark = hex(0xe5e8eb),
-    groupedBackground = hex(0xf2f2f7),
-    groupedCell = hex(0xffffff),
-    rowHighlight = hex(0xddf4ff),
-    selfRow = hex(0xe2edff),
-    noticeRow = hex(0xd9e7ff),
-    unreadBar = hex(0xd9e8ff),
-    unreadBarText = hex(0x002179),
-    seenDividerLine = hex(0xd0d7de),
-    seenDividerText = hex(0x57606a),
-    drawerBackground = hex(0xd9e7ff),
-    networkRow = hex(0xf2f7fc),
-    textPrimary = hex(0x1f2328),
-    textSecondary = hex(0x59636e),
-    textTertiary = hex(0x6e7781),
-    heading = hex(0x1f2328),
-    chatText = hex(0x24292f),
-    logText = hex(0x6e7781),
-    logArrow = hex(0x57606a),
-    noticeText = hex(0x57606a),
-    bufferText = hex(0x1d40ff),
-    bufferUnreadText = hex(0x1d40ff),
-    bufferInactiveText = hex(0x9cc7ff),
-    link = hex(0x0969da),
-    fiber = hex(0x0891b2),
-    submitGreen = hex(0x1f883d),
-    online = hex(0x1a7f37),
-    offlineError = hex(0xcf222e),
-    eventNick = hex(0xa36907),
-    eventTopic = hex(0x07809e),
-    artBackground = hex(0x000000),
-    badge = hex(0xff1f1a),
-    accent = hex(0x1e72ff),
-    accentActive = hex(0x1158cc),
-    avatarText = Color(red = 1f, green = 1f, blue = 1f, alpha = 0.92f),
-    dark = false,
+/** Linear 8-bit mix of two opaque colours (Sass `color.mix($a, $b, $weight)`). */
+internal fun mix(a: Color, b: Color, weight: Double): Color {
+    val w = weight.coerceIn(0.0, 1.0)
+    fun ch(f: (Color) -> Float) = ((f(a) * w + f(b) * (1 - w)) * 255).roundToInt().coerceIn(0, 255)
+    return Color(red = ch { it.red }, green = ch { it.green }, blue = ch { it.blue }, alpha = 255)
+}
+
+/**
+ * Builds a [FiberIrcColors] from one web `$palettes` entry
+ * (`site/frontend/src/styles/themes/_palettes.scss`). Derived roles follow the web mappings:
+ * `--input-bg: ui-surface`, `--row-status-bg: ui-raised`, `--log-fg`/`--prefix-fg: ui-muted`,
+ * `--row-notice-fg`/`--row-status-fg: ui-text`, the hub count badge paints `ui-on-accent` on
+ * `ui-danger`, and `--row-highlight-bg` mixes 12% accent over chat. ANSI art keeps a black
+ * canvas in every theme; the static [Brand] violet is untouched (no per-theme token exists).
+ */
+private fun paletteColors(
+    canvas: Int, chrome: Int, chat: Int, surface: Int, raised: Int, hover: Int,
+    border: Int, controlBorder: Int, text: Int, muted: Int, accent: Int, onAccent: Int,
+    link: Int, success: Int, warning: Int, danger: Int, dark: Boolean,
+): FiberIrcColors {
+    val accentColor = hex(accent)
+    val dangerColor = hex(danger)
+    return FiberIrcColors(
+        background = hex(canvas),
+        panel = hex(chrome),
+        panelAlt = hex(surface),
+        inputArea = hex(surface),
+        inputPill = hex(chat),
+        inputPillBorder = hex(controlBorder),
+        field = hex(surface),
+        hover = hex(hover),
+        border = hex(border),
+        borderDark = hex(border),
+        groupedBackground = hex(canvas),
+        groupedCell = hex(surface),
+        rowHighlight = mix(accentColor, hex(chat), 0.12),
+        selfRow = hex(chat),
+        noticeRow = hex(raised),
+        unreadBar = accentColor,
+        unreadBarText = hex(onAccent),
+        seenDividerLine = hex(border),
+        seenDividerText = hex(muted),
+        drawerBackground = hex(chrome),
+        networkRow = hex(chrome),
+        textPrimary = hex(text),
+        textSecondary = hex(muted),
+        textTertiary = hex(muted),
+        heading = hex(text),
+        chatText = hex(text),
+        logText = hex(muted),
+        logArrow = hex(muted),
+        noticeText = hex(text),
+        bufferText = hex(text),
+        bufferUnreadText = hex(text),
+        bufferInactiveText = hex(muted),
+        link = hex(link),
+        fiber = hex(link),
+        submitGreen = hex(success),
+        online = hex(success),
+        offlineError = dangerColor,
+        eventNick = hex(warning),
+        eventTopic = hex(link),
+        artBackground = hex(0x000000),
+        badge = dangerColor,
+        badgeText = hex(onAccent),
+        accent = accentColor,
+        accentActive = scaleBrightness(accentColor, 0.8),
+        avatarText = if (dark) Color(red = 0f, green = 0f, blue = 0f, alpha = 0.85f)
+        else Color(red = 1f, green = 1f, blue = 1f, alpha = 0.92f),
+        dark = dark,
+    )
+}
+
+/** Web `light` palette, exact values. */
+val FiberIrcLightColors: FiberIrcColors = paletteColors(
+    canvas = 0xf6f8fa, chrome = 0xeef2f6, chat = 0xffffff,
+    surface = 0xffffff, raised = 0xf0f3f6, hover = 0xe2e8f0,
+    border = 0xb4c9ee, controlBorder = 0x64748b,
+    text = 0x1f2937, muted = 0x526173, accent = 0x1e5fd1, onAccent = 0xffffff,
+    link = 0x075985, success = 0x166534, warning = 0x854d0e,
+    danger = 0xb91c1c, dark = false,
+)
+
+/** Web `gruvbox` palette, exact values (dark scheme). */
+val FiberIrcGruvboxColors: FiberIrcColors = paletteColors(
+    canvas = 0x1d2021, chrome = 0x1d2021, chat = 0x282828,
+    surface = 0x32302f, raised = 0x3c3836, hover = 0x423c38,
+    border = 0x665c54, controlBorder = 0xbdae93,
+    text = 0xebdbb2, muted = 0xbdae93, accent = 0xfabd2f, onAccent = 0x282828,
+    link = 0xa8c4b5, success = 0xb8bb26, warning = 0xfabd2f,
+    danger = 0xff8a75, dark = true,
+)
+
+/** Web `monokai` palette, exact values (dark scheme). */
+val FiberIrcMonokaiColors: FiberIrcColors = paletteColors(
+    canvas = 0x1e1f1c, chrome = 0x1e1f1c, chat = 0x272822,
+    surface = 0x2d2e27, raised = 0x3e3d32, hover = 0x3e3d32,
+    border = 0x5c5b50, controlBorder = 0xc0c0b5,
+    text = 0xf8f8f2, muted = 0xc0c0b5, accent = 0xa6e22e, onAccent = 0x272822,
+    link = 0x66d9ef, success = 0xa6e22e, warning = 0xe6db74,
+    danger = 0xff80ab, dark = true,
+)
+
+/** Web `dracula` palette, exact values (dark scheme). */
+val FiberIrcDraculaColors: FiberIrcColors = paletteColors(
+    canvas = 0x21222c, chrome = 0x21222c, chat = 0x282a36,
+    surface = 0x282a36, raised = 0x343746, hover = 0x343746,
+    border = 0x44475a, controlBorder = 0xb5bccf,
+    text = 0xf8f8f2, muted = 0xb5bccf, accent = 0xbd93f9, onAccent = 0x282a36,
+    link = 0x8be9fd, success = 0x50fa7b, warning = 0xf1fa8c,
+    danger = 0xff8080, dark = true,
+)
+
+/** Web `mirc` palette, exact values (light scheme). */
+val FiberIrcMircColors: FiberIrcColors = paletteColors(
+    canvas = 0xc0c0c0, chrome = 0xc0c0c0, chat = 0xffffff,
+    surface = 0xffffff, raised = 0xc0c0c0, hover = 0xdfdfdf,
+    border = 0x808080, controlBorder = 0x606060,
+    text = 0x000000, muted = 0x404040, accent = 0x000080, onAccent = 0xffffff,
+    link = 0x0000a0, success = 0x005800, warning = 0x663300,
+    danger = 0xa00000, dark = false,
 )
 
 fun fiberIrcColors(dark: Boolean): FiberIrcColors = if (dark) FiberIrcDarkColors else FiberIrcLightColors
+
+/**
+ * Tokens for [appearance] (`SYSTEM` follows [systemDark]); every other variant is fixed, matching the
+ * web `color-scheme` per theme (gruvbox/monokai/dracula are dark, mirc is light).
+ */
+fun fiberIrcColors(appearance: Appearance, systemDark: Boolean): FiberIrcColors = when (appearance) {
+    Appearance.SYSTEM -> fiberIrcColors(systemDark)
+    Appearance.LIGHT -> FiberIrcLightColors
+    Appearance.DARK -> FiberIrcDarkColors
+    Appearance.GRUVBOX -> FiberIrcGruvboxColors
+    Appearance.MONOKAI -> FiberIrcMonokaiColors
+    Appearance.DRACULA -> FiberIrcDraculaColors
+    Appearance.MIRC -> FiberIrcMircColors
+}
 
 /** Static brand colours, identical in both appearances. */
 object Brand {
@@ -202,17 +300,38 @@ val LocalFiberIrcColors = staticCompositionLocalOf { FiberIrcDarkColors }
 @ReadOnlyComposable
 fun isDarkAppearance(appearance: Appearance): Boolean = when (appearance) {
     Appearance.SYSTEM -> isSystemInDarkTheme()
-    Appearance.LIGHT -> false
-    Appearance.DARK -> true
+    Appearance.LIGHT, Appearance.MIRC -> false
+    Appearance.DARK, Appearance.GRUVBOX, Appearance.MONOKAI, Appearance.DRACULA -> true
 }
+
+/**
+ * Device text-size preset (web `TEXT_SIZE_PRESET_RATIO` in `stores/preferences.svelte.ts`): multiplies
+ * the base size on top of the system font size, exactly like the web preset.
+ */
+enum class TextSizePreset(val ratio: Float) {
+    S(0.875f), M(1f), L(1.125f), XL(1.25f), XXL(1.5f);
+
+    companion object {
+        fun decode(raw: String?): TextSizePreset =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: M
+    }
+}
+
+/** Web `isChatScalePct`: an integer 80–140 in steps of 5. */
+fun isChatScalePct(value: Int): Boolean = value in 80..140 && value % 5 == 0
+
+/** Log/chat text size: the web `root.style.fontSize` preset times the `chatScalePct` multiplier. */
+fun chatTextSp(baseSp: Float, preset: TextSizePreset, chatScalePct: Int): Float =
+    baseSp * preset.ratio * chatScalePct / 100
 
 /** Provides [LocalFiberIrcColors] for [appearance] plus a Material3 scheme built from the same tokens. */
 @Composable
 fun FiberIrcTheme(appearance: Appearance = Appearance.SYSTEM, content: @Composable () -> Unit) {
-    val colors = fiberIrcColors(isDarkAppearance(appearance))
+    val colors = fiberIrcColors(appearance, isSystemInDarkTheme())
+
     val scheme = if (colors.dark) {
         darkColorScheme(
-            primary = colors.accent, onPrimary = Color.White,
+            primary = colors.accent, onPrimary = colors.badgeText,
             background = colors.background, onBackground = colors.textPrimary,
             surface = colors.groupedCell, onSurface = colors.textPrimary,
             surfaceVariant = colors.panel, onSurfaceVariant = colors.textSecondary,
@@ -220,7 +339,7 @@ fun FiberIrcTheme(appearance: Appearance = Appearance.SYSTEM, content: @Composab
         )
     } else {
         lightColorScheme(
-            primary = colors.accent, onPrimary = Color.White,
+            primary = colors.accent, onPrimary = colors.badgeText,
             background = colors.background, onBackground = colors.textPrimary,
             surface = colors.groupedCell, onSurface = colors.textPrimary,
             surfaceVariant = colors.panel, onSurfaceVariant = colors.textSecondary,

@@ -20,7 +20,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -162,7 +161,7 @@ fun BottomUnreadBar(mentions: Int, unread: Int, colors: FiberIrcColors, onTap: (
                     .padding(horizontal = 6.dp, vertical = 1.dp)
                     .widthIn(min = 12.dp),
                 style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                color = Color.White,
+                color = colors.badgeText,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
             )

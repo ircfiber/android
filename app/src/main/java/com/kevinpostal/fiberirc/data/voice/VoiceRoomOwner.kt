@@ -21,13 +21,16 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import java.util.UUID
 
-data class VoiceState(
+internal data class VoiceState(
     val snapshot: VoiceSnapshot? = null, val session: VoiceSession? = null,
     val phase: String = "disconnected", val pending: Boolean = false,
     val muted: Boolean = true, val deafened: Boolean = false,
     val error: String? = null, val errorCode: String? = null,
     val speakers: Set<String> = emptySet(), val devices: List<String> = emptyList(),
     val route: String? = null, val volume: Float = 1f, val openAudio: Boolean = false,
+    val profile: VoiceAudioProfile = VoiceAudioProfile.SPEECH,
+    val membershipSounds: Boolean = true, val participantVolumes: Map<String, Float> = emptyMap(),
+    val micLevel: Float? = null,
 )
 
 /** All SDK/native objects stay here, outside Compose and persistence. Main-thread confined. */
@@ -38,7 +41,7 @@ class VoiceRoomOwner(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val transitions = Mutex()
     private val _state = MutableStateFlow(VoiceState())
-    val state: StateFlow<VoiceState> = _state.asStateFlow()
+    internal val state: StateFlow<VoiceState> = _state.asStateFlow()
     private var account: String? = null
     private var generation = 0L
     private var captureGeneration = 0L
@@ -47,6 +50,10 @@ class VoiceRoomOwner(
     private var room: Room? = null
     private data class OwnedTrack(val room: Room, val track: LocalAudioTrack)
     private val capture = VoiceCaptureLifecycle<OwnedTrack> { disposeTrack(it.room, it.track) }
+    private val membershipCues = VoiceMembershipSounds(scope)
+    private val micTest = VoiceMicTest(scope, { level ->
+        _state.update { if (it.micLevel == level) it else it.copy(micLevel = level) }
+    }, ::report)
     private var roomEvents: Job? = null
     private var reconcile: Job? = null
     private var refreshJob: Job? = null
@@ -63,10 +70,17 @@ class VoiceRoomOwner(
     val instanceId: String? get() = api?.instanceId
     val controlApi: VoiceApi get() = checkNotNull(api) { "Sign in to use Audio" }
 
-    fun setVisible(value: Boolean) { visible = value; if (value) refresh() }
+    fun setVisible(value: Boolean) { visible = value; if (!value) micTest.stop() else refresh() }
     internal val isVisible: Boolean get() = visible
     fun openAudio() { _state.update { it.copy(openAudio = true) } }
     fun audioOpened() { _state.update { it.copy(openAudio = false) } }
+    /**
+     * Binds the account-scoped voice instance (one session per account, like web `voiceState.session`):
+     * rooms carry no per-server affinity on the wire ([VoiceRoom] has no network/server id), so the hub's
+     * servers share this owner and the Live pill is the same on every tab. Never owned by
+     * `IrcSessionManager`: IRC reconnects must not disturb audio; only account loss ([unbind],
+     * [stopBeforeCredentialLoss]) ends it.
+     */
     fun bind(accountId: String?) {
         if (account == accountId) return
         unbind()
@@ -76,7 +90,15 @@ class VoiceRoomOwner(
         api = VoiceApi(site, instance) { account == accountId && api?.instanceId == instance }
         val epoch = generation
         val prefs = app.getSharedPreferences("voice_device_preferences", 0)
-        _state.value = VoiceState(volume = prefs.getFloat("$accountId.volume", 1f).coerceIn(0f, 1f))
+        val prefix = "$accountId.participantVolume."
+        _state.value = VoiceState(
+            volume = prefs.getFloat("$accountId.volume", 1f).finiteVolume(1f),
+            profile = parseVoiceAudioProfile(prefs.getString("$accountId.profile", null)),
+            membershipSounds = prefs.getBoolean("$accountId.membershipSounds", true),
+            participantVolumes = prefs.all.mapNotNull { (key, value) ->
+                if (key.startsWith(prefix) && value is Float) key.removePrefix(prefix) to value.finiteVolume(2f) else null
+            }.toMap(),
+        )
         events = VoiceEvents(http, baseUrl, deviceId, { if (epoch == generation) refresh() }, {
             if (epoch == generation) { unbind(); _state.update { it.copy(error = "Session expired — sign in again") } }
         }).also { it.start() }
@@ -121,12 +143,15 @@ class VoiceRoomOwner(
                 session = if (current?.ownedByThisClient == true && authoritative?.id == current.id) authoritative else if (room == null) authoritative else current,
                 muted = it.muted || authoritative?.muted == true || authoritative?.serverMuted == true,
                 deafened = it.deafened || authoritative?.deafened == true) }
+            micTest.updateEligibility(canTestMicrophone)
+            if (state.value.deafened) membershipCues.stop()
             room?.setSpeakerMute(state.value.deafened)
             subscribe()
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { if (epoch == generation && a === api) report(e) }
     }
     suspend fun join(roomId: String, replacing: String? = null) {
+        micTest.stop()
         val a = controlApi; var epoch = generation
         check(visible) { "Open Audio in the app to join" }
         transitions.withLock {
@@ -178,6 +203,7 @@ class VoiceRoomOwner(
         }
     }
     suspend fun setMuted(value: Boolean) {
+        micTest.stop()
         // Do not queue a hardware stop behind an in-flight HTTP permission request.
         if (value) { ++captureGeneration; stopCapture(); _state.update { it.copy(muted = true) } }
         val intent = captureGeneration; val epoch = generation; val a = controlApi
@@ -191,6 +217,7 @@ class VoiceRoomOwner(
             } else {
                 check(voiceMayUnmute(state.value.phase == "connected", state.value.deafened, s.serverMuted, s.canSpeak)) { "Speaking is not permitted right now" }
                 val r = checkNotNull(room)
+                val policy = VoiceAudioPolicy.policy(state.value.profile)
                 var allowed: VoiceSession? = null
                 try {
                     capture.start(
@@ -212,12 +239,13 @@ class VoiceRoomOwner(
                             _state.update { it.copy(session = result) }
                         },
                         create = {
+                            micTest.stop()
                             r.setMicrophoneMute(false)
-                            OwnedTrack(r, r.localParticipant.createAudioTrack("microphone"))
+                            OwnedTrack(r, r.localParticipant.createAudioTrack("microphone", policy.captureOptions()))
                         },
                         publish = { owned ->
                             owned.track.start()
-                            check(r.localParticipant.publishAudioTrack(owned.track)) { "Microphone publication failed" }
+                            check(r.localParticipant.publishAudioTrack(owned.track, policy.publishOptions())) { "Microphone publication failed" }
                         },
                         current = { epoch == generation && a === api && room === r && intent == captureGeneration },
                     )
@@ -235,6 +263,7 @@ class VoiceRoomOwner(
         }
     }
     suspend fun setDeafened(value: Boolean) {
+        micTest.stop(); membershipCues.stop()
         ++captureGeneration; stopCapture(); room?.setSpeakerMute(true)
         _state.update { it.copy(muted = true, deafened = value || it.deafened) }
         val epoch = generation; val a = controlApi
@@ -308,6 +337,7 @@ class VoiceRoomOwner(
     }
     private fun stopCapture() { runCatching { room?.setMicrophoneMute(true) }; capture.stop() }
     private fun closeRoom() {
+        micTest.stop(); membershipCues.stop()
         stopCapture(); roomEvents?.cancel(); roomEvents = null
         val r = room; room = null
         if (r != null) {
@@ -323,11 +353,14 @@ class VoiceRoomOwner(
     private fun subscribe() {
         val r = room ?: return
         val allowed = state.value.snapshot?.rooms?.firstOrNull { it.id == state.value.session?.roomId }?.participants
-            ?.map { it.sessionId }?.toSet() ?: emptySet()
+            ?.associate { it.sessionId to it.accountId }.orEmpty()
         for (participant in r.remoteParticipants.values) for (publication in participant.trackPublications.values) {
             val remote = publication as? RemoteTrackPublication ?: continue
-            remote.setSubscribed(!state.value.deafened && participant.identity?.value in allowed && remote.kind == Track.Kind.AUDIO)
-            (remote.track as? RemoteAudioTrack)?.setVolume(if (state.value.deafened) 0.0 else state.value.volume.toDouble())
+            val participantAccount = allowed[participant.identity?.value]
+            val receive = voiceMayReceive(state.value.deafened, participantAccount != null) && remote.kind == Track.Kind.AUDIO
+            remote.setSubscribed(receive)
+            (remote.track as? RemoteAudioTrack)?.setVolume(if (!receive) 0.0 else effectiveVoiceVolume(
+                state.value.volume, state.value.participantVolumes[participantAccount] ?: 1f).toDouble())
         }
     }
     private fun onRoomEvent(event: RoomEvent, r: Room, epoch: Long) {
@@ -336,6 +369,7 @@ class VoiceRoomOwner(
             is RoomEvent.Reconnected -> { interrupt("connected"); refresh(); subscribe() }
             is RoomEvent.Disconnected -> {
                 ++captureGeneration; stopCapture()
+                micTest.stop(); membershipCues.stop()
                 _state.update { it.copy(muted = true, phase = "disconnected", speakers = emptySet()) }
                 // Predecessor removal is expected while an explicit move/takeover admission drains.
                 if (!state.value.pending) scope.launch { leave() }
@@ -343,12 +377,15 @@ class VoiceRoomOwner(
             is RoomEvent.TrackMuted -> if (event.participant === r.localParticipant) interrupt(state.value.phase)
             is RoomEvent.ParticipantPermissionsChanged -> if (event.participant === r.localParticipant) refresh()
             is RoomEvent.ActiveSpeakersChanged -> _state.update { it.copy(speakers = event.speakers.mapNotNull { p -> p.identity?.value }.toSet()) }
-            is RoomEvent.TrackPublished, is RoomEvent.TrackSubscribed, is RoomEvent.ParticipantConnected -> { subscribe(); refresh() }
+            is RoomEvent.ParticipantConnected -> { membershipCue(true); subscribe(); refresh() }
+            is RoomEvent.ParticipantDisconnected -> { membershipCue(false); subscribe(); refresh() }
+            is RoomEvent.TrackPublished, is RoomEvent.TrackSubscribed -> { subscribe(); refresh() }
             else -> Unit
         }
         if (generation == epoch) service?.update()
     }
     private fun interrupt(phase: String) {
+        micTest.stop(); membershipCues.stop()
         ++captureGeneration; stopCapture(); _state.update { it.copy(muted = true, phase = phase) }
         perform { setMuted(true) }
     }
@@ -384,7 +421,53 @@ class VoiceRoomOwner(
         handler.availableAudioDevices.firstOrNull { it.name == name }?.let { handler.selectDevice(it) }
     }
     fun setVolume(volume: Float) {
-        val v = volume.coerceIn(0f, 1f); _state.update { it.copy(volume = v) }; subscribe()
+        val v = volume.finiteVolume(1f); _state.update { it.copy(volume = v) }; subscribe()
+        if (v == 0f) membershipCues.stop() else membershipCues.setVolume(v)
         account?.let { app.getSharedPreferences("voice_device_preferences", 0).edit().putFloat("$it.volume", v).apply() }
     }
+    internal suspend fun setProfile(profile: VoiceAudioProfile) {
+        if (profile == state.value.profile) return
+        _state.update { it.copy(profile = profile) }
+        account?.let { app.getSharedPreferences("voice_device_preferences", 0).edit().putString("$it.profile", profile.value).apply() }
+        // Invalidates in-flight authorization too; the next explicit unmute captures the new policy.
+        ++captureGeneration
+        if (!state.value.muted || capture.active) setMuted(true)
+    }
+    fun setMembershipSounds(enabled: Boolean) {
+        _state.update { it.copy(membershipSounds = enabled) }
+        if (!enabled) membershipCues.stop()
+        account?.let { app.getSharedPreferences("voice_device_preferences", 0).edit().putBoolean("$it.membershipSounds", enabled).apply() }
+    }
+    private fun membershipCue(join: Boolean) {
+        val s = state.value
+        // LiveKit membership events contain remote participants only, never the local participant.
+        if (shouldPlayMembershipCue(s.membershipSounds, s.deafened, s.volume, membershipCues.playing, s.phase)) {
+            runCatching { membershipCues.play(join, s.volume) }.onFailure { report(IllegalStateException("Could not play voice membership sound")) }
+        }
+    }
+    fun setParticipantVolume(accountId: String, volume: Float) {
+        val value = volume.finiteVolume(2f)
+        _state.update { it.copy(participantVolumes = it.participantVolumes + (accountId to value)) }
+        account?.let { app.getSharedPreferences("voice_device_preferences", 0).edit().putFloat("$it.participantVolume.$accountId", value).apply() }
+        subscribe()
+    }
+    fun resetParticipantVolume(accountId: String) {
+        _state.update { it.copy(participantVolumes = it.participantVolumes - accountId) }
+        account?.let { app.getSharedPreferences("voice_device_preferences", 0).edit().remove("$it.participantVolume.$accountId").apply() }
+        subscribe()
+    }
+    val hasMicrophonePermission: Boolean get() =
+        ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    val canTestMicrophone: Boolean get() = state.value.session?.ownedByThisClient == true &&
+        micTestEligible(state.value.phase == "connected", state.value.muted, state.value.deafened, hasMicrophonePermission, visible,
+            busy = transitions.isLocked || state.value.pending || capture.active)
+    fun testMicrophone() {
+        if (!hasMicrophonePermission) {
+            _state.update { it.copy(error = "Microphone permission denied. You can keep listening; allow it in Android app settings to speak.") }
+            return
+        }
+        if (!canTestMicrophone) return
+        runCatching { micTest.start() }.onFailure { report(IllegalStateException(it.message ?: "Microphone test failed")) }
+    }
+    fun stopMicrophoneTest() { micTest.stop() }
 }

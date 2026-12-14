@@ -24,6 +24,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.buildJsonObject
@@ -45,6 +46,7 @@ class PushRegistrar(context: Context, private val api: SiteApi) {
     private val prefs = this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val external = E2eeExternalSend(this.context, api)
+    private val badges = PushBadges()
 
     @Volatile
     private var foreground = false
@@ -56,6 +58,8 @@ class PushRegistrar(context: Context, private val api: SiteApi) {
      */
     @Volatile
     var shownBuffer: () -> BufferKey? = { null }
+    /** Background pushes' not-yet-synced per-server counts ([PushBadges]): the hub tab badges fold these in. */
+    val pendingBadges: StateFlow<Map<BufferKey, PendingCounts>> = badges.pending
 
     /** App launch (main thread): registers the notification channels; each foregrounding resets the badge count. */
     fun start() {
@@ -161,6 +165,20 @@ class PushRegistrar(context: Context, private val api: SiteApi) {
     fun isShowing(p: PushPayload): Boolean =
         foreground && shownBuffer()?.matches(BufferKey(p.networkId, p.buffer)) == true
 
+    /**
+     * A background push was posted for [p]: its buffer's noted counts grow for the hub badges. Foreground
+     * pushes are never noted (their lines count through the live buffers; noting them too would double-badge
+     * until the buffer is shown). Called on the FCM thread.
+     */
+    fun notePush(p: PushPayload) {
+        if (!foreground) badges.note(p)
+    }
+
+    /** The buffer is on screen (read): its noted counts no longer badge. */
+    fun noteShown(key: BufferKey) {
+        badges.shown(key)
+    }
+
     private suspend fun register(token: String) {
         prefs.edit { putString(KEY_TOKEN, token) }
         val body = buildJsonObject {
@@ -176,8 +194,12 @@ class PushRegistrar(context: Context, private val api: SiteApi) {
         }
     }
 
-    /** Opening the app reads everything the badge counted: the server restarts its count. */
+    /**
+     * Opening the app reads everything the badge counted: the server restarts its count and the noted
+     * per-server counts clear (the foreground sync recounts every buffer from the gateway).
+     */
     private fun didBecomeActive() {
+        badges.clear()
         if (prefs.getString(KEY_TOKEN, null) == null) return
         scope.launch {
             api.request("POST", listOf("api", "me", "push-badge", "reset"))

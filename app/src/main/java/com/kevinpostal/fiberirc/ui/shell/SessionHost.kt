@@ -74,7 +74,7 @@ private sealed interface SessionRoute {
 
 /**
  * The signed-in session (ports `SessionViewController`'s ownership of the chat and the screens it presents): the
- * [ShellScreen] over [manager], with the chat's composer and inline media supplied through [ChatSlots], every
+ * [HubScaffold] over [manager], with the chat's composer and inline media supplied through [ChatSlots], every
  * [ShellNavigation] screen pushed over it (Back pops), and this install's push registration refreshed on each resume.
  * Leaving (sign-out, rejected credentials) is [sessionActions]' and the activity's job: they stop [manager].
  */
@@ -129,6 +129,11 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
             deps.push.shownBuffer = { null }
         }
     }
+    // Showing a buffer reads it: its background-push counts stop badging (the live buffers take over).
+    val shownKey = controller.shownBuffer
+    LaunchedEffect(shownKey) {
+        shownKey?.let { deps.push.noteShown(it) }
+    }
 
     val metered by remember(context) { MediaNetwork.get(context).isMetered }.collectAsState()
     val device by deps.deviceSettings.settings.collectAsState()
@@ -180,7 +185,7 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
 
     Column(Modifier.fillMaxSize()) {
     Box(Modifier.weight(1f)) {
-        ShellScreen(controller, deps.api, deps.accountStores, deps.deviceSettings, slots)
+        HubScaffold(controller, deps.api, deps.accountStores, deps.deviceSettings, slots, deps.voice, siteBase, deps.push.pendingBadges)
         val route = routes.lastOrNull()
         if (route != null) {
             val pop: () -> Unit = { routes.remove(route) }

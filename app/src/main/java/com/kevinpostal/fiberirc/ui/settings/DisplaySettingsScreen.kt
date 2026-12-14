@@ -4,9 +4,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrightnessMedium
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextDecrease
 import androidx.compose.material.icons.filled.TextIncrease
 import androidx.compose.material3.Icon
@@ -133,6 +137,10 @@ private fun Appearance.icon(): ImageVector = when (this) {
     Appearance.SYSTEM -> Icons.Filled.BrightnessMedium
     Appearance.LIGHT -> Icons.Filled.LightMode
     Appearance.DARK -> Icons.Filled.DarkMode
+    Appearance.GRUVBOX -> Icons.Filled.Palette
+    Appearance.MONOKAI -> Icons.Filled.Brush
+    Appearance.DRACULA -> Icons.Filled.NightsStay
+    Appearance.MIRC -> Icons.Filled.Terminal
 }
 
 /** "110%". */

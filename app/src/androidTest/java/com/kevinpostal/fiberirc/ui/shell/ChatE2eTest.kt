@@ -8,6 +8,7 @@ import android.view.inspector.WindowInspector
 import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.text.AnnotatedString
@@ -24,8 +25,13 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextRange
 import java.io.File
 import com.kevinpostal.fiberirc.data.api.BufferPrefValue
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -92,12 +98,29 @@ class ChatE2eTest {
         transport.feed(":tester!u@h JOIN #general")
     }
 
+    /** Hub: the session launches to the tab list; tap the row twice to preview-then-open its thread. */
+    private fun openThread(name: String) {
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodes(hasContentDescription(name) and hasAnyAncestor(hasTestTag("bufferList")))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        val rows = compose.onAllNodes(hasContentDescription(name) and hasAnyAncestor(hasTestTag("bufferList")))
+        rows.onFirst().performClick()
+        rows.onFirst().performClick()
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithTag("bufferTitle", useUnmergedTree = true).fetchSemanticsNodes().any { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == name } == true
+            }
+        }
+    }
+
     /** A line sent by another user appears as a chat row once a buffer exists for the channel. */
     @Test
     fun receivedMessageAppearsInChat() {
         val session = TestSession(app, server, listOf(settings))
         compose.setContent { SessionHost(session.deps, session.manager, session.sessionActions) }
         session.joinGeneral()
+        openThread("#general")
 
         session.transport.feed(":alice!u@h PRIVMSG #general :hello from alice")
         // Message rows collapse their semantics into one contentDescription (accessibility), not a plain Text node.
@@ -113,6 +136,7 @@ class ChatE2eTest {
         val session = TestSession(app, server, listOf(settings))
         compose.setContent { SessionHost(session.deps, session.manager, session.sessionActions) }
         session.joinGeneral()
+        openThread("#general")
         session.transport.clearSent()
 
         compose.onNodeWithContentDescription("Message").performTextInput("hi everyone")
@@ -137,6 +161,7 @@ class ChatE2eTest {
         session.transport.feed(":s CAP tester ACK :server-time message-tags echo-message batch")
         session.transport.feed(":s 001 tester :hi")
         session.transport.feed(":tester!u@h JOIN #general")
+        openThread("#general")
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithContentDescription("Message").fetchSemanticsNodes().isNotEmpty()
         }
@@ -163,8 +188,7 @@ class ChatE2eTest {
         session.transport.feed(":fixture 353 tester = #general :tester bob alice albert")
         session.transport.feed(":fixture 366 tester #general :End")
         compose.waitUntil(5_000) { session.manager.buffer("net1", "#general")?.members?.size == 4 }
-        compose.onNodeWithTag("buffersButton").performClick()
-        compose.onNodeWithContentDescription("#general").performClick()
+        openThread("#general")
         compose.onNodeWithTag("messageInput").performClick()
         compose.waitForIdle()
         return session
@@ -303,8 +327,8 @@ class ChatE2eTest {
         compose.onNodeWithTag("completionStrip").assertDoesNotExist()
         input.performTextInputSelection(TextRange(2))
         compose.mainClock.autoAdvance = true
-        compose.onNodeWithTag("buffersButton").performClick()
-        compose.onNodeWithContentDescription("#other").performClick()
+        compose.onNodeWithTag("hubBack").performClick()
+        openThread("#other")
         compose.mainClock.advanceTimeBy(350)
         compose.onNodeWithTag("messageInput").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
         compose.onNodeWithTag("completionStrip").assertDoesNotExist()

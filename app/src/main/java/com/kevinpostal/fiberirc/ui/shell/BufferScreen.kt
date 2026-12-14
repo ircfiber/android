@@ -106,6 +106,8 @@ fun BufferScreen(
     moderation: ModerationController,
     slots: ChatSlots,
     onQuickSwitch: () -> Unit,
+    onNavigateUp: (() -> Unit)? = null,
+    onShowMembers: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalFiberIrcColors.current
@@ -116,7 +118,7 @@ fun BufferScreen(
             .background(c.background)
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)),
     ) {
-        TitleBar(controller, shown, onQuickSwitch)
+        TitleBar(controller, shown, onQuickSwitch, onNavigateUp, onShowMembers)
         if (shown == null) {
             Spacer(Modifier.weight(1f))
             return@Column
@@ -130,7 +132,13 @@ fun BufferScreen(
 }
 
 @Composable
-private fun TitleBar(controller: ShellController, shown: ShownBuffer?, onQuickSwitch: () -> Unit) {
+private fun TitleBar(
+    controller: ShellController,
+    shown: ShownBuffer?,
+    onQuickSwitch: () -> Unit,
+    onNavigateUp: (() -> Unit)?,
+    onShowMembers: (() -> Unit)?,
+) {
     val c = LocalFiberIrcColors.current
     controller.manager.revision.collectAsState().value   // topic, state and member changes
     val thread = controller.thread
@@ -145,6 +153,9 @@ private fun TitleBar(controller: ShellController, shown: ShownBuffer?, onQuickSw
         Row(Modifier.fillMaxWidth().height(Grid.tapTarget), verticalAlignment = Alignment.CenterVertically) {
             when {
                 thread != null -> IconButton(onClick = controller::closeThread, modifier = Modifier.size(Grid.tapTarget)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = c.textSecondary)
+                }
+                onNavigateUp != null -> IconButton(onClick = onNavigateUp, modifier = Modifier.size(Grid.tapTarget).testTag("hubBack")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = c.textSecondary)
                 }
                 !controller.docked -> MenuButton(controller.menuState, onClick = { controller.toggleDrawer(DrawerSide.LEFT) })
@@ -183,7 +194,7 @@ private fun TitleBar(controller: ShellController, shown: ShownBuffer?, onQuickSw
             }
             if (buffer?.kind == IrcBufferKind.CHANNEL && buffer.joined) {
                 IconButton(
-                    onClick = { controller.toggleDrawer(DrawerSide.RIGHT) },
+                    onClick = { (onShowMembers ?: { controller.toggleDrawer(DrawerSide.RIGHT) })() },
                     modifier = Modifier.size(Grid.tapTarget).testTag("membersButton"),
                 ) {
                     Icon(Icons.Filled.People, contentDescription = "Members", tint = c.textSecondary)

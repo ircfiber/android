@@ -16,7 +16,10 @@ class FiberIrcMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         val p = PushPayload.parse(message.data) ?: return
-        if (PushRegistrarHolder.instance?.isShowing(p) == true) return
+        val registrar = PushRegistrarHolder.instance
+        if (registrar?.isShowing(p) == true) return
+        // Noted first: a background push folds into the hub tab badges even when its notification is off.
+        registrar?.notePush(p)
         PushNotifications.post(this, p)
     }
 }

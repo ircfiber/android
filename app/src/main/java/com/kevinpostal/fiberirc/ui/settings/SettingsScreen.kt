@@ -186,6 +186,10 @@ fun Appearance.title(): String = when (this) {
     Appearance.SYSTEM -> "System"
     Appearance.LIGHT -> "Light"
     Appearance.DARK -> "Dark"
+    Appearance.GRUVBOX -> "Gruvbox"
+    Appearance.MONOKAI -> "Monokai"
+    Appearance.DRACULA -> "Dracula"
+    Appearance.MIRC -> "mIRC"
 }
 
 /** Case- and diacritic-insensitive "contains" (`.caseInsensitive, .diacriticInsensitive`). */

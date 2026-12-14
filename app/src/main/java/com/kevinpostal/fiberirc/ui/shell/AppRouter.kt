@@ -27,7 +27,7 @@ sealed interface BufferLink {
 /**
  * Turns launch intents into [BufferLink]s and hands them to the signed-in session (ports `AppRouter.swift`'s
  * `open`/`pendingOpen` and `SceneDelegate`'s URL dispatch). A link that arrives before the session exists waits in
- * [pending] until [com.kevinpostal.fiberirc.ui.shell.ShellScreen] takes it. The `fiberirc://auth` sign-in
+ * [pending] until [com.kevinpostal.fiberirc.ui.shell.HubScaffold] takes it. The `fiberirc://auth` sign-in
  * hand-off is not a buffer link: [isAuthRedirect] tells it apart so `MainActivity` gives it to the login screen.
  */
 object AppRouter {

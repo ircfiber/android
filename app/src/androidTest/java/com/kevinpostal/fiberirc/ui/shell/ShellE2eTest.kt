@@ -146,51 +146,59 @@ class ShellE2eTest {
         waitFor("text '$text'") { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    private fun openChannelDrawer() {
-        compose.onNodeWithTag("buffersButton").performClick()
-        waitFor("channel drawer open") { compose.onAllNodesWithTag("closeSidebar").fetchSemanticsNodes().isNotEmpty() }
+    /** The list rows named [name] (scoped to the channel lists, not the server strip's tiles). */
+    private fun hubRows(name: String) =
+        compose.onAllNodes(hasContentDescription(name) and hasAnyAncestor(hasTestTag("bufferList")))
+
+    /** Hub: tap the row to preview it, tap the previewed row again to open its thread. */
+    private fun openThread(name: String) {
+        waitFor("row '$name'") { hubRows(name).fetchSemanticsNodes().isNotEmpty() }
+        hubRows(name).onFirst().performClick()
+        hubRows(name).onFirst().performClick()
+        waitForTitle(name)
     }
 
-    private fun drawerRows(name: String) = compose.onAllNodesWithContentDescription(name)
-
     /**
-     * The drawer lists the pin (above its network), the network row, the channels and a collapsed Archives group;
-     * tapping a row shows that buffer, closes the drawer and moves the drawer's selection to it.
+     * The hub Home tab lists the pin (above its network), the network row, the channels and a collapsed Archives
+     * group; a row's first tap previews it below the row, its second tap opens its thread, and Back returns to
+     * the list with the selection moved.
      */
     @Test
-    fun drawerListsPinsNetworkAndArchivesAndShowsTappedRow() {
+    fun hubListsPinsNetworkAndArchivesWithPreviewThenThread() {
         val session = session("#general,#random,#old", pins = listOf("net1:#random"), archived = listOf("net1:#old"))
         compose.setContent { SessionHost(session.deps, session.manager, session.sessionActions) }
         session.register("#general", "#random", "#old")
-        waitForTitle("#general")
 
-        openChannelDrawer()
-        waitForDescription("Archives")
+        // The strip and the list, no drawer: the pin above its network, the channels, collapsed Archives.
+        waitFor("home list") { hubRows("#general").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("serverStrip").assertExists()
         compose.onNodeWithContentDescription("Pinned").assertExists()
         // The pin, then the same channel again under its network.
-        assertEquals(2, drawerRows("#random").fetchSemanticsNodes().size)
-        assertEquals(1, drawerRows("Test Net").fetchSemanticsNodes().size)
+        assertEquals(2, hubRows("#random").fetchSemanticsNodes().size)
+        assertEquals(1, hubRows("Test Net").fetchSemanticsNodes().size)
         // Archived channels stay hidden until their group is opened.
-        assertEquals(0, drawerRows("#old").fetchSemanticsNodes().size)
-        drawerRows("#general").onFirst().assertIsSelected()
+        assertEquals(0, hubRows("#old").fetchSemanticsNodes().size)
+        hubRows("#general").onFirst().assertIsSelected()
 
-        drawerRows("#random").onFirst().performClick()
+        // The first tap previews below the row; the second tap opens its thread.
+        hubRows("#random").onFirst().performClick()
+        waitFor("preview") { compose.onAllNodesWithTag("bufferPreview").fetchSemanticsNodes().isNotEmpty() }
+        hubRows("#random").onFirst().performClick()
         waitForTitle("#random")
-        waitFor("channel drawer closed") { compose.onAllNodesWithTag("closeSidebar").fetchSemanticsNodes().isEmpty() }
 
-        openChannelDrawer()
-        drawerRows("#random").fetchSemanticsNodes().indices.forEach { drawerRows("#random")[it].assertIsSelected() }
-        drawerRows("#general").onFirst().assertIsNotSelected()
+        // Back returns to the list with the selection moved to the open thread.
+        compose.onNodeWithTag("hubBack").performClick()
+        waitFor("home list") { compose.onAllNodesWithTag("serverStrip").fetchSemanticsNodes().isNotEmpty() }
+        hubRows("#random").fetchSemanticsNodes().indices.forEach { hubRows("#random")[it].assertIsSelected() }
+        hubRows("#general").onFirst().assertIsNotSelected()
 
-        drawerRows("Archives").onFirst().performClick()
+        hubRows("Archives").onFirst().performClick()
         waitForDescription("#old")
-        drawerRows("#old").onFirst().performClick()
-        waitForTitle("#old")
+        openThread("#old")
 
-        // The network row shows the network's server buffer.
-        openChannelDrawer()
-        drawerRows("Test Net").onFirst().performClick()
-        waitForTitle("Test Net")
+        // The network row previews then opens the network's server buffer.
+        compose.onNodeWithTag("hubBack").performClick()
+        openThread("Test Net")
     }
 
     private fun switcherField(): SemanticsNodeInteraction =
@@ -205,7 +213,7 @@ class ShellE2eTest {
         val session = session("#general,#random")
         compose.setContent { SessionHost(session.deps, session.manager, session.sessionActions) }
         session.register("#general", "#random")
-        waitForTitle("#general")
+        openThread("#general")
 
         compose.onNodeWithTag("quickSwitchButton").performClick()
         compose.onNodeWithTag("quickSwitcher").assertExists()
@@ -235,7 +243,7 @@ class ShellE2eTest {
         session.register("#general")
         session.transport.feed(":server 353 tester = #general :tester @alice bob")
         session.transport.feed(":server 366 tester #general :End of /NAMES list.")
-        waitForTitle("#general")
+        openThread("#general")
 
         compose.onNodeWithTag("membersButton").performClick()
         waitForDescription("alice, ", substring = true)
@@ -256,7 +264,7 @@ class ShellE2eTest {
         val session = session("#general,#random", pins = listOf("net1:#random"), archived = listOf("net1:#old"))
         compose.setContent { SessionHost(session.deps, session.manager, session.sessionActions) }
         session.register("#general", "#random")
-        waitForTitle("#general")
+        openThread("#general")
         val stores = session.deps.accountStores
         assertEquals(listOf("net1:#random"), stores.pinList.keys.value)
         assertEquals(listOf("net1:#old"), stores.archiveList.keys.value)
@@ -273,7 +281,7 @@ class ShellE2eTest {
 
     /**
      * A `fiberirc://buffer/…` link (notification tap, conversation shortcut) that arrives before the session waits —
-     * the shell opens its usual first channel meanwhile — until its channel exists, then opens it; one arriving while
+     * the hub stays on its Home list meanwhile — until its channel exists, then opens it; one arriving while
      * the session runs opens a conversation right away.
      */
     @Test
@@ -282,8 +290,9 @@ class ShellE2eTest {
         val session = session("#general")
         compose.setContent { SessionHost(session.deps, session.manager, session.sessionActions) }
 
+        // The hub launches to the Home list (no thread yet); the link waits for its channel.
         session.register("#general")
-        waitForTitle("#general")
+        waitFor("home list") { hubRows("#general").fetchSemanticsNodes().isNotEmpty() }
         assertNull(AppRouter.pending.value)
 
         // The server puts us in the linked channel later (e.g. another client of the account joined it).
@@ -294,8 +303,10 @@ class ShellE2eTest {
         waitForTitle("alice")
         assertNull(AppRouter.pending.value)
         assertTrue(session.manager.clients.value.single().buffer("alice") != null)
-        // The channel drawer lists the new conversation.
-        openChannelDrawer()
-        compose.onNode(hasContentDescription("alice") and hasAnyAncestor(hasTestTag("bufferList"))).assertExists()
+        // Back walks the Home stack (alice, #later) back to the list, which carries the new conversation.
+        compose.onNodeWithTag("hubBack").performClick()
+        waitForTitle("#later")
+        compose.onNodeWithTag("hubBack").performClick()
+        waitFor("home list") { hubRows("alice").fetchSemanticsNodes().isNotEmpty() }
     }
 }

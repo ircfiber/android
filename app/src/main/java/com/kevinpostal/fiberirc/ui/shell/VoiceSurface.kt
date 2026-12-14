@@ -9,6 +9,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -80,13 +84,79 @@ fun VoiceDock(owner: VoiceRoomOwner, open: () -> Unit) {
             if (session?.serverMuted == true) Text(stringResource(R.string.voice_server_muted), color = c.textSecondary)
             state.error?.let { Text(it, color = c.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
             if (session != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { owner.perform { owner.setMuted(!state.muted) } }, enabled = state.muted.not() || (session.canSpeak && !session.serverMuted && !state.deafened && state.phase == "connected")) {
+                TextButton(onClick = { owner.perform { owner.setMuted(!state.muted) } }, enabled = voiceUnmuteAllowed(state.muted, state.phase == "connected", state.deafened, session.serverMuted, session.canSpeak)) {
                     Text(stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute))
                 }
                 TextButton(onClick = { owner.perform { owner.setDeafened(!state.deafened) } }) { Text(stringResource(if (state.deafened) R.string.voice_undeafen else R.string.voice_deafen)) }
                 TextButton(onClick = { owner.perform { owner.leave() } }) { Text(stringResource(R.string.voice_leave), color = c.error) }
             }
             if (state.pending && session != null) Text(stringResource(R.string.voice_pending), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+    }
+}
+
+/**
+ * Whether the hub shows the persistent Live pill (the pitch's `voicepill`): an owned session or an
+ * in-flight join. The pill survives across tabs so the room is never lost; leaving from any tab kills
+ * the one session everywhere ([VoiceRoomOwner.leave]).
+ */
+fun voicePillVisible(ownedSession: Boolean, pending: Boolean): Boolean = ownedSession || pending
+
+/**
+ * Whether Unmute may start capture from the pill or dock: muting is always local and safe, while
+ * unmuting needs a connected, undeafened, unsilenced, permitted session (the server gate in
+ * [VoiceRoomOwner.setMuted]).
+ */
+fun voiceUnmuteAllowed(muted: Boolean, connected: Boolean, deafened: Boolean, serverMuted: Boolean, canSpeak: Boolean): Boolean =
+    !muted || (connected && !deafened && !serverMuted && canSpeak)
+
+/**
+ * The pitch's persistent Live pill, rendered above the hub tab bar on every tab while connected: the
+ * theme success dot ([com.kevinpostal.fiberirc.ui.theme.FiberIrcColors.online]), the room name plus mute
+ * state, and Mute/Unmute plus Leave from any tab. Tapping the pill (outside the buttons) opens the
+ * Voice tab.
+ */
+@Composable
+fun VoiceLivePill(owner: VoiceRoomOwner, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val state by owner.state.collectAsState()
+    val session = state.session?.takeIf { it.ownedByThisClient }
+    if (!voicePillVisible(session != null, state.pending)) return
+    val c = LocalFiberIrcColors.current
+    val room = state.snapshot?.rooms?.firstOrNull { it.id == session?.roomId }
+    Surface(color = c.groupedCell, tonalElevation = 4.dp, modifier = modifier.fillMaxWidth().testTag("voiceLivePill")) {
+        Row(
+            Modifier.clickable(onClick = onOpen).padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(10.dp).background(c.online, CircleShape))
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(
+                    room?.name ?: stringResource(R.string.voice_audio),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = c.textPrimary,
+                )
+                Text(
+                    when {
+                        state.pending -> stringResource(R.string.voice_pending)
+                        session?.serverMuted == true -> stringResource(R.string.voice_server_muted)
+                        else -> "${state.phase} · ${stringResource(if (state.muted) R.string.voice_muted else R.string.voice_speaking)}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            if (session != null) {
+                TextButton(
+                    onClick = { owner.perform { owner.setMuted(!state.muted) } },
+                    enabled = voiceUnmuteAllowed(state.muted, state.phase == "connected", state.deafened, session.serverMuted, session.canSpeak),
+                    modifier = Modifier.testTag("voicePillMute"),
+                ) { Text(stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute)) }
+                TextButton(
+                    onClick = { owner.perform { owner.leave() } },
+                    modifier = Modifier.testTag("voicePillLeave"),
+                ) { Text(stringResource(R.string.voice_leave), color = c.error) }
+            }
         }
     }
 }
@@ -98,6 +168,7 @@ fun VoiceAudioScreen(owner: VoiceRoomOwner, baseUrl: String, initialRoom: String
     var selected by remember(initialRoom) { mutableStateOf(initialRoom) }
     var confirm by remember { mutableStateOf<Pair<String, String>?>(null) }
     var manage by remember { mutableStateOf(false) }
+    var volumeParticipant by remember(state.session?.id) { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val c = LocalFiberIrcColors.current
     val bluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) owner.refreshAudioRoutes() }
@@ -134,7 +205,16 @@ fun VoiceAudioScreen(owner: VoiceRoomOwner, baseUrl: String, initialRoom: String
                     if (selected == room.id) {
                         room.participants?.forEach { p ->
                             val speaking = p.sessionId in state.speakers && state.session?.roomId == room.id
-                            Text("${p.username} · ${if (p.serverMuted) stringResource(R.string.voice_server_muted) else if (speaking) stringResource(R.string.voice_speaking) else if (p.deafened) stringResource(R.string.voice_deafen) else if (p.muted) stringResource(R.string.voice_muted) else ""}")
+                            val mayAdjust = state.session?.ownedByThisClient == true && state.session?.roomId == room.id &&
+                                state.phase == "connected" && p.sessionId != state.session?.id
+                            Text("${p.username} · ${if (p.serverMuted) stringResource(R.string.voice_server_muted) else if (speaking) stringResource(R.string.voice_speaking) else if (p.deafened) stringResource(R.string.voice_deafen) else if (p.muted) stringResource(R.string.voice_muted) else ""}",
+                                modifier = if (mayAdjust) Modifier.clickable { volumeParticipant = if (volumeParticipant == p.accountId) null else p.accountId } else Modifier)
+                            if (mayAdjust && volumeParticipant == p.accountId) {
+                                val gain = state.participantVolumes[p.accountId] ?: 1f
+                                Text(stringResource(R.string.voice_participant_volume, p.username, (gain * 100).toInt()))
+                                Slider(value = gain, onValueChange = { owner.setParticipantVolume(p.accountId, it) }, valueRange = 0f..2f)
+                                TextButton(onClick = { owner.resetParticipantVolume(p.accountId) }) { Text(stringResource(R.string.voice_reset_volume)) }
+                            }
                             if (room.canModerate) VoiceModeration(owner, room.id, p.accountId)
                         }
                         if (state.session?.roomId != room.id || state.session?.ownedByThisClient != true || state.phase == "disconnected") {
@@ -152,8 +232,44 @@ fun VoiceAudioScreen(owner: VoiceRoomOwner, baseUrl: String, initialRoom: String
         Text(stringResource(R.string.voice_settings), style = MaterialTheme.typography.titleMedium)
         Text(stringResource(R.string.voice_volume))
         Slider(value = state.volume, onValueChange = owner::setVolume)
+        Text(stringResource(R.string.voice_profile))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            VoiceAudioProfile.entries.forEach { profile ->
+                FilterChip(selected = state.profile == profile, onClick = { owner.perform { owner.setProfile(profile) } },
+                    label = { Text(stringResource(when (profile) {
+                        VoiceAudioProfile.SPEECH -> R.string.voice_profile_speech
+                        VoiceAudioProfile.NATURAL -> R.string.voice_profile_natural
+                        VoiceAudioProfile.MUSIC -> R.string.voice_profile_music
+                    })) })
+            }
+        }
+        Text(stringResource(R.string.voice_profile_explanation), color = c.textSecondary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(stringResource(R.string.voice_membership_sounds), modifier = Modifier.weight(1f))
+            Switch(checked = state.membershipSounds, onCheckedChange = owner::setMembershipSounds)
+        }
         Text(stringResource(R.string.voice_route, state.route ?: "Android default"))
         FlowRow { state.devices.forEach { name -> TextButton(onClick = { owner.selectOutput(name) }) { Text(name) } } }
+        Text(stringResource(R.string.voice_microphone_route, state.route ?: stringResource(R.string.voice_android_default)))
+        Text(stringResource(R.string.voice_microphone_follows_route), color = c.textSecondary)
+        val micReason = when {
+            state.session?.ownedByThisClient != true || state.phase != "connected" -> R.string.voice_test_join
+            !state.muted -> R.string.voice_test_mute
+            state.deafened -> R.string.voice_test_undeafen
+            !owner.hasMicrophonePermission -> R.string.voice_test_permission
+            else -> null
+        }
+        if (state.micLevel != null) {
+            LinearProgressIndicator(progress = { state.micLevel ?: 0f }, modifier = Modifier.fillMaxWidth())
+            Text(stringResource(R.string.voice_test_duration))
+            TextButton(onClick = owner::stopMicrophoneTest) { Text(stringResource(R.string.voice_test_stop)) }
+        } else Button(onClick = owner::testMicrophone, enabled = micReason == null && owner.canTestMicrophone) {
+            Text(stringResource(R.string.voice_test_microphone))
+        }
+        micReason?.let { Text(stringResource(it), color = c.textSecondary) }
+        if (!owner.hasMicrophonePermission) TextButton(onClick = {
+            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+        }) { Text(stringResource(R.string.voice_allow_microphone)) }
         if (Build.VERSION.SDK_INT >= 31) TextButton(onClick = { bluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT) }) { Text(stringResource(R.string.voice_bluetooth)) }
         if (Build.VERSION.SDK_INT >= 33) TextButton(onClick = { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text(stringResource(R.string.voice_notifications)) }
         Text(stringResource(R.string.voice_notification_privacy), color = c.textSecondary)

@@ -10,7 +10,7 @@ import com.kevinpostal.fiberirc.ui.shell.SessionActions
 /**
  * A signed-in session ready for [com.kevinpostal.fiberirc.ui.shell.SessionHost]: the real [Deps] object graph
  * (pointed at [server] instead of ircfiber.com) plus a fake-transport-backed [manager] — same production
- * [com.kevinpostal.fiberirc.ui.shell.ShellScreen]/chat/management/media/settings code, no real socket or network.
+ * [com.kevinpostal.fiberirc.ui.shell.HubScaffold]/chat/management/media/settings code, no real socket or network.
  *
  * [me] seeds the account stores (pins, archives, display prefs, …) as a real sign-in would via `loadAtLogin`;
  * pass one whose fields line up with [settings] when a test cares about pinned/archived buffers.

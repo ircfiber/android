@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.IndeterminateCheckBox
@@ -68,6 +67,7 @@ import com.kevinpostal.fiberirc.data.api.NetworkInfo
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
+import com.kevinpostal.fiberirc.data.irc.IrcFormatting
 import com.kevinpostal.fiberirc.data.irc.IrcState
 import com.kevinpostal.fiberirc.data.prefs.AccountStores
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
@@ -77,14 +77,22 @@ import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.launch
 
 /**
- * The session's channel drawer (IRCCloud's buffer list, ports `BufferListViewController.swift`): the pins, then
- * each network's row with its channels, conversations, Archives group and "Join a channel" row, then "Add a
- * network" ([BufferListModel]). Picking a buffer (a network row picks its server buffer) shows it; the shown
- * buffer's row is drawn selected. Long-pressing a row offers its actions. Strips at the top and bottom edges point
- * at unread rows scrolled out of view.
+ * The hub Home tab's channel list (the slimmed-down channel drawer): the pins, then each network's row with its
+ * channels, conversations, Archives group and "Join a channel" row, then "Add a network" ([BufferListModel]).
+ * The voice rows the drawer used to carry live in the Voice tab; the server strip above filters this list to one
+ * network. Tapping a row previews it ([previewKey] expands its latest lines below it); tapping the previewed row
+ * again opens its thread (the caller decides via [onRowTap]). Long-pressing a row offers its actions.
  */
 @Composable
-fun BufferListDrawer(controller: ShellController, stores: AccountStores, modifier: Modifier = Modifier) {
+fun ChannelList(
+    controller: ShellController,
+    stores: AccountStores,
+    selectedNetwork: String?,
+    previewKey: BufferKey?,
+    selectedKey: BufferKey?,
+    onRowTap: (IrcClient, IrcBuffer) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val c = LocalFiberIrcColors.current
     // Recompose on every client event and on each store the rows read.
     controller.manager.revision.collectAsState().value
@@ -95,20 +103,11 @@ fun BufferListDrawer(controller: ShellController, stores: AccountStores, modifie
     stores.networkLayout.networkOrder.collectAsState().value
     stores.bufferPrefs.values.collectAsState().value
     val infos by controller.manager.networkInfos.collectAsState()
-    val voice = controller.navigation.voice?.state?.collectAsState()?.value
-    var expandedVoice by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val rows = buildList {
-        val snapshot = voice?.snapshot
-        if (snapshot != null && (snapshot.enabled || snapshot.canManage)) {
-            add(BufferRow.Audio)
-            snapshot.rooms.forEach { room ->
-                add(BufferRow.AudioRoom(room, room.id in expandedVoice))
-                if (room.id in expandedVoice) room.participants?.forEach { add(BufferRow.AudioPerson(room.id, it)) }
-            }
-        }
-        addAll(controller.drawerRows())
-    }
-    val selected = controller.shownBuffer
+    val rows = controller.drawerRows()
+        .filter { it !is BufferRow.Audio && it !is BufferRow.AudioRoom && it !is BufferRow.AudioPerson }
+        .filter { row -> selectedNetwork == null || rowNetworkKey(controller, clients, row) == selectedNetwork }
+    // A stale preview (its buffer left, or its network filtered away) never expands a row.
+    val preview = previewKey?.takeIf { key -> rows.any { rowKey(controller, clients, it) == key } }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -127,7 +126,7 @@ fun BufferListDrawer(controller: ShellController, stores: AccountStores, modifie
 
     fun bufferContent(b: IrcBuffer, cl: IrcClient, inactive: Boolean): RowContent {
         val unread = isUnread(b, cl)
-        val isSelected = selected?.matches(BufferKey.of(cl, b)) == true
+        val isSelected = rowKeyOf(cl, b)?.let { it == selectedKey } == true
         return RowContent(
             text = b.name,
             icon = if (b.kind == IrcBufferKind.CHANNEL && 'k' in b.channelModes) Icons.Filled.Lock else null,
@@ -142,17 +141,9 @@ fun BufferListDrawer(controller: ShellController, stores: AccountStores, modifie
     }
 
     fun content(row: BufferRow): RowContent = when (row) {
-        BufferRow.Audio -> RowContent(text = "Audio", icon = Icons.Filled.VolumeUp, minHeight = Grid.tapTarget, background = c.networkRow)
-        is BufferRow.AudioRoom -> RowContent(
-            text = row.room.name + (row.room.participantCount?.let { " · $it/${row.room.capacity}" } ?: " · Locked"),
-            icon = if (row.room.canJoin) Icons.Filled.VolumeUp else Icons.Filled.Lock, minHeight = 40.dp,
-            isCollapsed = !row.expanded,
-        )
-        is BufferRow.AudioPerson -> RowContent(
-            text = row.participant.username + if (row.participant.serverMuted) " · Server muted" else if (row.participant.sessionId in voice?.speakers.orEmpty() && row.roomId == voice?.session?.roomId) " · Speaking" else if (row.participant.muted) " · Muted" else "",
-            icon = null,
-            minHeight = 40.dp,
-        )
+        BufferRow.Audio -> RowContent(text = "Audio", icon = null, minHeight = Grid.tapTarget, background = c.networkRow)
+        is BufferRow.AudioRoom -> RowContent(text = row.room.name, icon = null, minHeight = 40.dp)
+        is BufferRow.AudioPerson -> RowContent(text = row.participant.username, icon = null, minHeight = 40.dp)
         BufferRow.PinnedHeader -> RowContent.header("Pinned", Icons.Filled.PushPin)
         is BufferRow.ArchivesHeader -> RowContent.header(
             "Archives",
@@ -185,17 +176,11 @@ fun BufferListDrawer(controller: ShellController, stores: AccountStores, modifie
 
     fun tapped(row: BufferRow) {
         when (row) {
-            BufferRow.Audio -> { controller.closeDrawer(); controller.navigation.openAudio(null) }
-            is BufferRow.AudioRoom -> { controller.closeDrawer(); controller.navigation.openAudio(row.room.id) }
-            is BufferRow.AudioPerson -> { controller.closeDrawer(); controller.navigation.openAudio(row.roomId) }
-            BufferRow.PinnedHeader -> {}
+            BufferRow.PinnedHeader, BufferRow.Audio, is BufferRow.AudioRoom, is BufferRow.AudioPerson -> {}
             is BufferRow.ArchivesHeader -> controller.toggleArchives(clients[row.client].settings.networkId)
             is BufferRow.JoinChannel -> controller.promptJoinChannel(clients[row.client])
-            BufferRow.AddNetwork -> {
-                controller.closeDrawer()
-                controller.navigation.addNetwork(null)
-            }
-            else -> controller.target(row)?.let { (cl, b) -> controller.show(b, cl) }
+            BufferRow.AddNetwork -> controller.navigation.addNetwork(null)
+            else -> controller.target(row)?.let { (cl, b) -> onRowTap(cl, b) }
         }
     }
 
@@ -247,14 +232,19 @@ fun BufferListDrawer(controller: ShellController, stores: AccountStores, modifie
                         content = content(row),
                         onClick = if (row == BufferRow.PinnedHeader) null else ({ tapped(row) }),
                         onLongClick = if (row is BufferRow.AudioRoom || row is BufferRow.AudioPerson || row == BufferRow.Audio) null else ({ menuOpen = true }),
-                        onDisclosure = if (row is BufferRow.AudioRoom) ({
-                            expandedVoice = if (row.room.id in expandedVoice) expandedVoice - row.room.id else expandedVoice + row.room.id
-                        }) else (row as? BufferRow.Network)?.let { n ->
+                        onDisclosure = if (row is BufferRow.AudioRoom) {
+                            null
+                        } else (row as? BufferRow.Network)?.let { n ->
                             clients.getOrNull(n.client)?.takeIf { it.settings.networkId.isNotEmpty() }?.let { cl ->
                                 { controller.toggleCollapsed(cl) }
                             }
                         },
                     )
+                    // The preview: the previewed row's latest lines below it (the pitch's first tap).
+                    val key = rowKey(controller, clients, row)
+                    if (key != null && preview != null && key.matches(preview)) {
+                        controller.target(row)?.let { (_, b) -> PreviewCard(buffer = b) }
+                    }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         if (menuOpen) RowMenu(controller, stores, clients, row, info = { info(it) }, dismiss = { menuOpen = false })
                     }
@@ -265,6 +255,54 @@ fun BufferListDrawer(controller: ShellController, stores: AccountStores, modifie
         if (below != EdgeKind.NONE) UnreadEdge(below, top = false, onClick = { scrollToEdge(false) }, Modifier.align(Alignment.BottomCenter))
     }
 }
+
+/** The preview under a previewed row: its latest lines, sender-prefixed and formatting-stripped. */
+@Composable
+private fun PreviewCard(buffer: IrcBuffer) {
+    val c = LocalFiberIrcColors.current
+    val lines = buffer.lines.takeLast(3)
+    Box(
+        Modifier.fillMaxWidth().background(c.background).padding(start = Grid.textKeyline, end = Grid.margin, top = 2.dp, bottom = 6.dp)
+            .testTag("bufferPreview").semantics { contentDescription = "Preview of ${buffer.name}" },
+    ) {
+        Text(
+            if (lines.isEmpty()) {
+                "No messages yet"
+            } else lines.joinToString("\n") { line ->
+                val text = IrcFormatting.strip(line.text)
+                if (line.sender != null) "${line.sender}: $text" else text
+            },
+            color = c.textSecondary,
+            fontSize = 13.sp,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** A row's network key for the strip filter (a network id, or the network name without one). */
+private fun rowNetworkKey(controller: ShellController, clients: List<IrcClient>, row: BufferRow): String? {
+    val client = when (row) {
+        is BufferRow.Network -> clients.getOrNull(row.client)
+        is BufferRow.Pinned -> clients.getOrNull(row.client)
+        is BufferRow.Buffer -> clients.getOrNull(row.client)
+        is BufferRow.Archived -> clients.getOrNull(row.client)
+        is BufferRow.ArchivesHeader -> clients.getOrNull(row.client)
+        is BufferRow.JoinChannel -> clients.getOrNull(row.client)
+        BufferRow.PinnedHeader, BufferRow.AddNetwork, BufferRow.Audio, is BufferRow.AudioRoom, is BufferRow.AudioPerson -> null
+    } ?: return if (row == BufferRow.PinnedHeader || row == BufferRow.AddNetwork) "" else null
+    return stripKey(client)
+}
+
+/** The strip key of one network: its id, or its name when there is none (mirrors [BufferKey] fallback). */
+internal fun stripKey(client: IrcClient): String =
+    client.settings.networkId.ifEmpty { client.settings.networkName }
+
+/** The client and buffer a row stands for (a network's server buffer), or null for chrome rows. */
+private fun rowKey(controller: ShellController, clients: List<IrcClient>, row: BufferRow): BufferKey? =
+    controller.target(row)?.let { (cl, b) -> rowKeyOf(cl, b) }
+
+private fun rowKeyOf(cl: IrcClient, b: IrcBuffer): BufferKey? = BufferKey.of(cl, b)
 
 private enum class EdgeKind { NONE, UNREAD, HIGHLIGHT }
 
@@ -292,7 +330,7 @@ private fun UnreadEdge(kind: EdgeKind, top: Boolean, onClick: () -> Unit, modifi
 }
 
 /** What a drawer row draws (`BufferCell.Content`). */
-private data class RowContent(
+internal data class RowContent(
     val text: String,
     val icon: ImageVector?,
     val minHeight: Dp,
@@ -325,7 +363,7 @@ private data class RowContent(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BufferCell(content: RowContent, onClick: (() -> Unit)?, onLongClick: (() -> Unit)?, onDisclosure: (() -> Unit)?) {
+internal fun BufferCell(content: RowContent, onClick: (() -> Unit)?, onLongClick: (() -> Unit)?, onDisclosure: (() -> Unit)?) {
     val c = LocalFiberIrcColors.current
     val textColor = content.textColor ?: c.bufferText
     val foreground = if (content.selected) Color.White else textColor
@@ -392,7 +430,7 @@ private fun BufferCell(content: RowContent, onClick: (() -> Unit)?, onLongClick:
             Spacer(Modifier.width(Grid.gutter))
             Text(
                 if (content.highlights > 99) "99+" else content.highlights.toString(),
-                color = Color.White,
+                color = c.badgeText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -419,7 +457,7 @@ private fun BufferCell(content: RowContent, onClick: (() -> Unit)?, onLongClick:
 
 /** A row's long-press menu: its own actions, then the actions every row offers. */
 @Composable
-private fun RowMenu(
+internal fun RowMenu(
     controller: ShellController,
     stores: AccountStores,
     clients: List<IrcClient>,
@@ -428,7 +466,7 @@ private fun RowMenu(
     dismiss: () -> Unit,
 ) {
     val c = LocalFiberIrcColors.current
-    val own = rowActions(controller, stores, clients, row, info)
+    val own = rowActions(controller, stores, clients, row, info = { info(it) })
     @Composable
     fun item(a: RowAction) = DropdownMenuItem(
         text = { Text(a.title, color = if (a.destructive) c.error else c.textPrimary) },
@@ -510,7 +548,6 @@ private fun bufferActions(controller: ShellController, stores: AccountStores, b:
             }
             val invite = RowAction("Invite to Channel…") { controller.promptInvite(cl, b) }
             val displayOptions = RowAction("Display Options") {
-                controller.closeDrawer()
                 controller.navigation.displayOptions(cl, b)
             }
             listOf(leave, invite) + (if (accountActions) listOf(pin) else emptyList()) + listOf(markRead, displayOptions)
@@ -520,7 +557,6 @@ private fun bufferActions(controller: ShellController, stores: AccountStores, b:
         }
         IrcBufferKind.QUERY -> {
             val whois = RowAction("Whois") {
-                controller.closeDrawer()
                 controller.navigation.whois(cl, b.name)
             }
             listOf(whois) + (if (accountActions) listOf(pin, archive) else emptyList()) + listOf(markRead, delete)
@@ -549,23 +585,19 @@ private fun globalActions(controller: ShellController, stores: AccountStores, cl
         RowAction("Join a Channel…") { controller.promptJoinChannel(client) },
         RowAction("Send a Message…") { controller.promptSendMessage(client) },
         RowAction("Add a Network…") {
-            controller.closeDrawer()
             controller.navigation.addNetwork(null)
         },
         RowAction("Delete Active Conversations…") {
-            controller.closeDrawer()
             controller.navigation.conversationCleanup()
         },
     )
     if (controller.networkItems().size >= 2) {
         actions += RowAction("Reorder Connections…") {
-            controller.closeDrawer()
             controller.reorderConnections()
         }
     }
     if (stores.pinList.keys.value.size >= 2) {
         actions += RowAction("Reorder Pins…") {
-            controller.closeDrawer()
             controller.reorderPins()
         }
     }

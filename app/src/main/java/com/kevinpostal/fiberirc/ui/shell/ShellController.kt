@@ -103,6 +103,14 @@ sealed interface ComposerRequest {
 }
 
 /**
+ * The client a link names: the raw network id first, then the id-or-name network key (direct-ircd
+ * fallback networks have no id). Every link kind (buffer taps, conversation shortcuts, joins, App Links)
+ * resolves through this so a tap for server B routes to B no matter which server is selected.
+ */
+internal fun routeClient(clients: List<IrcClient>, network: String): IrcClient? =
+    clients.firstOrNull { it.settings.networkId == network || IrcSessionManager.networkKey(it) == network }
+
+/**
  * The signed-in session's UI state (ports the non-layout half of `SessionViewController.swift`): the shown buffer,
  * back/forward history, the buffer to restore at launch, links waiting for their buffer, the menu button's unread
  * state, share-target publishing, the drawer's row actions and the foreground refresh. Compose reads its
@@ -134,6 +142,12 @@ class ShellController(
         context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE), scope, navigation)
 
     var drawer: DrawerHost? = null
+
+    /**
+     * The hub's hook into user-driven buffer shows (row taps, switcher picks, links): the hub opens a thread
+     * for each. Restores and replacements show without it, so launching never opens a thread by itself.
+     */
+    var onShown: ((client: IrcClient, buffer: IrcBuffer) -> Unit)? = null
 
     var current by mutableStateOf<ShownBuffer?>(null)
         private set
@@ -319,6 +333,7 @@ class ShellController(
         if (userInitiated) {
             userPicked = true
             restorePending = false
+            onShown?.invoke(client, buffer)
         }
         val cur = current
         if (cur != null && cur.buffer === buffer) {
@@ -452,7 +467,8 @@ class ShellController(
             if (k == null) null else if (openBuffer(k.network, k.buffer)) null else link
         }
         is BufferLink.Join -> {
-            val c = clients.firstOrNull { it.settings.networkId == link.networkId }
+            // Same client rule as every other link kind: a join for server B never lands on server A.
+            val c = routeClient(clients, link.networkId)
             if (c == null) {
                 link
             } else {
@@ -488,7 +504,7 @@ class ShellController(
             navigation.addNetwork(NetworkPrefill(route.host, route.port, route.tls))
             return null
         }
-        val c = clients.firstOrNull { it.settings.networkId == info.id } ?: return link
+        val c = routeClient(clients, info.id) ?: return link
         val first = route.channels.firstOrNull()
         if (first == null) {
             show(c.serverBuffer, c)
@@ -500,7 +516,7 @@ class ShellController(
 
     /** Selects the buffer; an unknown nick gets a new conversation. */
     private fun openBuffer(network: String, name: String): Boolean {
-        val c = clients.firstOrNull { IrcSessionManager.networkKey(it) == network } ?: return false
+        val c = routeClient(clients, network) ?: return false
         val isChannel = name.startsWith("#") || name.startsWith("&")
         val b = c.buffer(name) ?: (if (isChannel) null else c.queryBuffer(name)) ?: return false
         show(b, c)
