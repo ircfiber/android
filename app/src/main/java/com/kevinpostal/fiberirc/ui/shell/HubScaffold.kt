@@ -69,6 +69,7 @@ import com.kevinpostal.fiberirc.data.push.PendingCounts
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
 import com.kevinpostal.fiberirc.ui.actions.ModerationDialogs
 import com.kevinpostal.fiberirc.ui.actions.rememberModerationController
+import com.kevinpostal.fiberirc.ui.activity.ActivityScreen
 import com.kevinpostal.fiberirc.ui.people.PeopleScreen
 import com.kevinpostal.fiberirc.ui.people.PersonScreen
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
@@ -306,7 +307,7 @@ fun HubScaffold(
                             )
                         }
                     }
-                    HubTab.ACTIVITY -> HubActivityTab(controller, stores, preview, currentKey, ::onRowTap)
+                    HubTab.ACTIVITY -> ActivityScreen(controller, stores, people, router)
                     HubTab.VOICE -> HubVoiceTab(owner = voice, router = router)
                 }
             }

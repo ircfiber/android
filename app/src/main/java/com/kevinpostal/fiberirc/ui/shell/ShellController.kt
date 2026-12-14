@@ -54,6 +54,8 @@ interface DrawerHost {
  */
 class ShellNavigation(
     val openSettings: () -> Unit,
+    /** Settings → Highlight Words, pushed over the hub (the Activity feed's edit button). */
+    val openHighlightWords: () -> Unit,
     /** Add a Network ([prefill] from an `irc(s)://` link, else empty). */
     val addNetwork: (prefill: NetworkPrefill?) -> Unit,
     /** Edit Connection with the network's `GET /api/networks` row. */

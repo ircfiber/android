@@ -87,6 +87,7 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
     val navigation = remember(manager) {
         ShellNavigation(
             openSettings = { routes += SessionRoute.Settings() },
+            openHighlightWords = { routes += SessionRoute.Settings(SettingsRoute.HIGHLIGHTS) },
             addNetwork = { prefill -> routes += SessionRoute.Network(null, prefill) },
             editNetwork = { info -> routes += SessionRoute.Network(info, null) },
             browseChannels = { client -> routes += SessionRoute.BrowseChannels(client) },

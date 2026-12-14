@@ -1,11 +1,7 @@
 package com.kevinpostal.fiberirc.ui.shell
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,15 +10,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -30,19 +22,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
-import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.prefs.AccountStores
-import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
 import com.kevinpostal.fiberirc.data.push.PendingCounts
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
 /**
- * The hub's tab roots. Home is the server strip over the channel list; DMs and Activity are flat unread
- * feeds; Voice lists the rooms (a tap shows the room screen on the Voice tab's back stack). Every row taps
- * through the same preview-then-open flow ([onRowTap] previews, tapping the preview opens the thread).
+ * The hub's tab roots. Home is the server strip over the channel list; Voice lists the rooms (a tap
+ * shows the room screen on the Voice tab's back stack). Every row taps through the same
+ * preview-then-open flow ([onRowTap] previews, tapping the preview opens the thread).
  */
 @Composable
 fun HubHomeTab(
@@ -74,28 +64,6 @@ fun HubHomeTab(
             )
         }
     }
-}
-
-@Composable
-fun HubActivityTab(
-    controller: ShellController,
-    stores: AccountStores,
-    preview: BufferKey?,
-    shown: BufferKey?,
-    onRowTap: (IrcClient, IrcBuffer) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val entries = rememberActivity(controller, stores)
-    HubBufferRows(
-        controller = controller,
-        stores = stores,
-        rows = entries,
-        preview = preview,
-        shown = shown,
-        onRowTap = onRowTap,
-        emptyLabel = "You're all caught up",
-        modifier = modifier,
-    )
 }
 
 @Composable
@@ -148,107 +116,3 @@ fun HubVoiceTab(
     }
 }
 
-/** One flat-list entry: the buffer and, for Activity rows, the network that owns it. */
-private data class HubListRow(val clientIndex: Int, val buffer: IrcBuffer, val networkName: String?)
-
-/** Every visible conversation (query buffer), in network order. */
-@Composable
-private fun rememberConversations(controller: ShellController, stores: AccountStores): List<HubListRow> {
-    controller.manager.revision.collectAsState().value
-    val clients by controller.manager.clients.collectAsState()
-    stores.bufferPrefs.values.collectAsState().value
-    val archived by stores.archiveList.keys.collectAsState()
-    return remember(controller, clients, archived) {
-        clients.flatMapIndexed { i, cl ->
-            cl.buffers.filter { it.kind == IrcBufferKind.QUERY && !stores.archiveList.isArchived(cl.settings.networkId, it.name) }
-                .map { HubListRow(i, it, null) }
-        }
-    }
-}
-
-/**
- * The Activity feed (ports `unreadEntries`): channels with mentions, then conversations with badges,
- * mentions first. Archived rows stay quiet.
- */
-@Composable
-private fun rememberActivity(controller: ShellController, stores: AccountStores): List<HubListRow> {
-    controller.manager.revision.collectAsState().value
-    val clients by controller.manager.clients.collectAsState()
-    stores.bufferPrefs.values.collectAsState().value
-    val archived by stores.archiveList.keys.collectAsState()
-    return remember(controller, clients, archived) {
-        val mentions = ArrayList<HubListRow>()
-        val dms = ArrayList<HubListRow>()
-        clients.forEachIndexed { i, cl ->
-            for (b in cl.buffers) {
-                if (b.kind == IrcBufferKind.SERVER) continue
-                if (stores.archiveList.isArchived(cl.settings.networkId, b.name)) continue
-                // Web `showsUnreadCount`: the pref is on and the buffer is not muted.
-                val showsUnread = controller.effective(BufferPrefsStore.Key.SHOW_UNREAD_COUNT, cl, b) &&
-                    !controller.effective(BufferPrefsStore.Key.MUTE, cl, b)
-                if (b.kind == IrcBufferKind.QUERY) {
-                    if (HubBadges.bufferBadge(b.unreadCount, b.highlightCount, showsUnread) > 0) {
-                        dms += HubListRow(i, b, cl.settings.networkName)
-                    }
-                } else if (b.highlightCount > 0) {
-                    mentions += HubListRow(i, b, cl.settings.networkName)
-                }
-            }
-        }
-        mentions + dms
-    }
-}
-
-@Composable
-private fun HubBufferRows(
-    controller: ShellController,
-    stores: AccountStores,
-    rows: List<HubListRow>,
-    preview: BufferKey?,
-    shown: BufferKey?,
-    onRowTap: (IrcClient, IrcBuffer) -> Unit,
-    emptyLabel: String,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalFiberIrcColors.current
-    val clients by controller.manager.clients.collectAsState()
-    stores.bufferPrefs.values.collectAsState().value
-    if (rows.isEmpty()) {
-        Box(modifier.fillMaxSize().testTag("bufferList"), contentAlignment = Alignment.Center) {
-            Text(emptyLabel, color = c.textSecondary)
-        }
-        return
-    }
-    LazyColumn(modifier.fillMaxSize().testTag("bufferList")) {
-        items(rows, key = { row -> "${row.clientIndex}:${row.buffer.name}" }) { row ->
-            val cl = clients.getOrNull(row.clientIndex) ?: return@items
-            val b = row.buffer
-            val key = BufferKey.of(cl, b)
-            val unread = b.unreadCount > 0 && controller.effective(BufferPrefsStore.Key.SHOW_UNREAD_COUNT, cl, b)
-            var menuOpen by remember { mutableStateOf(false) }
-            Box {
-                BufferCell(
-                    content = RowContent(
-                        text = if (row.networkName != null) "${b.name} · ${row.networkName}" else b.name,
-                        icon = null,
-                        minHeight = Grid.tapTarget,
-                        textColor = if (unread) c.bufferUnreadText else c.bufferText,
-                        bold = unread,
-                        unreadBar = unread,
-                        highlights = b.highlightCount,
-                        selected = key == (preview ?: shown),
-                        stateDescription = if (b.highlightCount > 0) "${b.highlightCount} mentions" else if (unread) "Unread" else null,
-                    ),
-                    onClick = { onRowTap(cl, b) },
-                    onLongClick = { menuOpen = true },
-                    onDisclosure = null,
-                )
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    if (menuOpen) {
-                        RowMenu(controller, stores, clients, BufferRow.Buffer(row.clientIndex, b), info = { _ -> null }, dismiss = { menuOpen = false })
-                    }
-                }
-            }
-        }
-    }
-}

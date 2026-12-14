@@ -19,6 +19,8 @@ data class MentionRow(
     val text: String?,
     /** Still in the channel's unseen highlights. */
     val unread: Boolean,
+    /** IRCv3 `msgid` when the row came from history; resolves the exact line on tap. */
+    val msgid: String? = null,
 )
 
 /** A channel buffer as the feed sees it (existence, mute and archive state resolved by the caller). */
@@ -106,6 +108,7 @@ fun mentionRows(
                 rows[key] = known.copy(
                     nick = known.nick ?: entry.nick,
                     text = known.text ?: entry.text,
+                    msgid = known.msgid ?: entry.msgid,
                 )
                 continue
             }
@@ -113,10 +116,22 @@ fun mentionRows(
                 key = key, networkId = entry.networkId, networkName = "",
                 buffer = buf.name, t = entry.t, nick = entry.nick, text = entry.text,
                 unread = unreadKeys.contains(key) || (buf.readMarker?.let { entry.t > it } == true),
+                msgid = entry.msgid,
             )
         }
         return rows.values.sortedByDescending { it.t }
     }
+
+/** Whether two filters select the same feed (ports `sameFilter`; tapping the active one resets to All). */
+fun sameActivityFilter(a: ActivityFilter, b: ActivityFilter): Boolean = when {
+    a is ActivityFilter.All && b is ActivityFilter.All -> true
+    a is ActivityFilter.Me && b is ActivityFilter.Me -> true
+    a is ActivityFilter.Words && b is ActivityFilter.Words -> true
+    a is ActivityFilter.Channel && b is ActivityFilter.Channel -> a.key == b.key
+    a is ActivityFilter.Who && b is ActivityFilter.Who -> a.nick.equals(b.nick, ignoreCase = true)
+    a is ActivityFilter.Word && b is ActivityFilter.Word -> a.word.equals(b.word, ignoreCase = true)
+    else -> false
+}
 
     fun filterMentions(
         rows: List<MentionRow>,
@@ -213,4 +228,39 @@ fun activityTime(t: Long?, now: Long = System.currentTimeMillis()): String {
     }
     if (at == today.minusDays(1)) return "Yesterday"
     return SimpleDateFormat("MMM d", Locale.getDefault()).format(java.util.Date(t))
+}
+
+/** One amber-tinted hit in an excerpt: UTF-16 [start]..<[end] of the row's text. */
+data class ExcerptHit(val start: Int, val end: Int)
+
+/**
+ * Ranges of [text] naming you or a highlight word (ports `ActivityHome.segments`): one case-insensitive
+ * alternation over the trimmed non-empty terms with the highlight word edges, so hits never start or end
+ * inside a nick character.
+ */
+fun excerptHits(text: String, terms: List<String>): List<ExcerptHit> {
+    val words = terms.map { it.trim() }.filter { it.isNotEmpty() }
+    if (words.isEmpty() || text.isEmpty()) return emptyList()
+    val pattern = "(?<!$WORD_EDGE)(${words.joinToString("|") { Regex.escape(it) }})(?!$WORD_EDGE)"
+    val hits = ArrayList<ExcerptHit>()
+    for (match in Regex(pattern, RegexOption.IGNORE_CASE).findAll(text)) {
+        hits.add(ExcerptHit(match.range.first, match.range.last + 1))
+    }
+    return hits
+}
+
+/**
+ * A feed day header (ports `ActivityHome.dayLabel`): Today, Yesterday, else "EEE, MMM d".
+ * The UI reads the same value as the collapse runs' grouping key.
+ */
+fun dayLabel(t: Long, now: Long = System.currentTimeMillis()): String {
+    val zone = ZoneId.systemDefault()
+    val at = Instant.ofEpochMilli(t).atZone(zone).toLocalDate()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    return when {
+        at == today -> "Today"
+        at == today.minusDays(1) -> "Yesterday"
+        else -> java.time.format.DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
+            .format(at)
+    }
 }

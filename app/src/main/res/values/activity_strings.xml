@@ -1,6 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="activity_title">Activity</string>
+    <string name="activity_filter">Filter</string>
     <string name="activity_empty">No mentions yet</string>
+    <string name="activity_empty_filtered">Nothing here</string>
+    <string name="activity_hint">Mentions of you and your highlight words show up here.</string>
     <string name="activity_history_note">Mentions stay here for 30 days on this device.</string>
+    <string name="activity_edit_highlight_words">Edit highlight words</string>
+    <string name="activity_missing_text">Mentioned you. Open the channel to see the line.</string>
+    <string name="activity_all">All mentions</string>
+    <string name="activity_me">Mentions of you</string>
+    <string name="activity_words">Highlight words</string>
+    <string name="activity_where">Where</string>
+    <string name="activity_who">Who</string>
+    <string name="activity_watch_words">Watch words</string>
+    <string name="activity_add">add</string>
+    <string name="activity_add_word_label">New highlight word</string>
+    <string name="activity_from_nick">from %1$s</string>
+    <string name="activity_showing">Showing</string>
+    <string name="activity_clear">Clear</string>
+    <string name="activity_unread">Unread</string>
+    <string name="activity_more_in_channel">+%1$d more in %2$s</string>
+    <string name="activity_in_channel">in %1$s</string>
 </resources>

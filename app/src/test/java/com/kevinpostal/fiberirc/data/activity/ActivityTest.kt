@@ -264,4 +264,40 @@ class ActivityTest {
         assertEquals(IrcBufferKind.QUERY, c.buffer("bob")?.kind)
         c.dispose()
     }
+
+    @Test
+    fun excerptHitsMarkNickAndWords() {
+        val hits = excerptHits("hey tester, awake!", listOf("tester", "awake"))
+        assertEquals(listOf(ExcerptHit(4, 10), ExcerptHit(12, 17)), hits)
+    }
+
+    @Test
+    fun excerptHitsSkipNickCharsAndBlanks() {
+        assertTrue(excerptHits("awaken", listOf("awake")).isEmpty())
+        assertTrue(excerptHits("hey tester", listOf("  ", "")).isEmpty())
+        assertTrue(excerptHits("", listOf("tester")).isEmpty())
+        // Case-insensitive, like the chat's highlight tint.
+        assertEquals(listOf(ExcerptHit(0, 6)), excerptHits("TESTER hi", listOf("tester")))
+    }
+
+    @Test
+    fun dayLabelBucketsTodayYesterdayAndDate() {
+        val zone = java.time.ZoneId.systemDefault()
+        val noon = java.time.LocalDate.of(2026, 6, 15).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals("Today", dayLabel(noon, noon))
+        assertEquals("Yesterday", dayLabel(noon - 24 * 3_600_000L, noon))
+        val older = dayLabel(noon - 5 * 86_400_000L, noon)
+        assertTrue(older.matches(Regex("[A-Z][a-z]{2}, [A-Z][a-z]{2} \\d{1,2}")))
+    }
+
+    @Test
+    fun sameActivityFilterMatchesActiveFilter() {
+        assertTrue(sameActivityFilter(ActivityFilter.All, ActivityFilter.All))
+        assertTrue(sameActivityFilter(ActivityFilter.Channel("n1:#a"), ActivityFilter.Channel("n1:#a")))
+        assertFalse(sameActivityFilter(ActivityFilter.Channel("n1:#a"), ActivityFilter.Channel("n1:#b")))
+        assertTrue(sameActivityFilter(ActivityFilter.Who("Bob"), ActivityFilter.Who("BOB")))
+        assertTrue(sameActivityFilter(ActivityFilter.Word("Awake"), ActivityFilter.Word("awake")))
+        assertFalse(sameActivityFilter(ActivityFilter.Me, ActivityFilter.Words))
+        assertFalse(sameActivityFilter(ActivityFilter.Who("bob"), ActivityFilter.Word("bob")))
+    }
 }

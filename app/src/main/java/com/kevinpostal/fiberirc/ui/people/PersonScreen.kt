@@ -246,14 +246,11 @@ fun PersonScreen(
                                 if (friend != null) {
                                     val removed = friend
                                     runCatching { people.remove(removed) }.onSuccess {
-                                        val result = toasts.show(
+                                        toasts.showUndo(
+                                            scope,
                                             context.getString(R.string.people_removed_friend, removed.nick),
                                             context.getString(R.string.people_undo),
-                                            duration = androidx.compose.material3.SnackbarDuration.Long,
-                                        )
-                                        if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
-                                            runCatching { people.add(removed.networkId, removed.nick) }
-                                        }
+                                        ) { runCatching { people.add(removed.networkId, removed.nick) } }
                                     }
                                 } else {
                                     people.add(member.net.networkId, member.nick)
@@ -371,14 +368,11 @@ fun PersonScreen(
                         confirmIgnore = false
                         scope.launch {
                             runCatching { blockList.block(member.nick) }.onFailure { return@launch }
-                            val result = toasts.show(
+                            toasts.showUndo(
+                                scope,
                                 context.getString(R.string.people_ignored, member.nick),
                                 context.getString(R.string.people_undo),
-                                duration = androidx.compose.material3.SnackbarDuration.Long,
-                            )
-                            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
-                                runCatching { blockList.unblock(member.nick) }
-                            }
+                            ) { runCatching { blockList.unblock(member.nick) } }
                         }
                     },
                 ) { Text(stringResource(R.string.people_ignore)) }

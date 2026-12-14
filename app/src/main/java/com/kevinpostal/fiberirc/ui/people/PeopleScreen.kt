@@ -367,14 +367,11 @@ fun PeopleScreen(
                         ignoreTarget = null
                         scope.launch {
                             runCatching { blockList.block(target.primary.nick) }.onFailure { return@launch }
-                            val result = toasts.show(
+                            toasts.showUndo(
+                                scope,
                                 context.getString(R.string.people_ignored, target.primary.nick),
                                 context.getString(R.string.people_undo),
-                                duration = androidx.compose.material3.SnackbarDuration.Long,
-                            )
-                            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
-                                runCatching { blockList.unblock(target.primary.nick) }
-                            }
+                            ) { runCatching { blockList.unblock(target.primary.nick) } }
                         }
                     },
                 ) { Text(stringResource(R.string.people_ignore)) }
@@ -458,14 +455,11 @@ private fun PersonRow(
                         if (friend != null) {
                             val removed = friend
                             runCatching { people.remove(removed) }.onSuccess {
-                                val result = toasts.show(
+                                toasts.showUndo(
+                                    scope,
                                     context.getString(R.string.people_removed_friend, removed.nick),
                                     context.getString(R.string.people_undo),
-                                    duration = androidx.compose.material3.SnackbarDuration.Long,
-                                )
-                                if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
-                                    runCatching { people.add(removed.networkId, removed.nick) }
-                                }
+                                ) { runCatching { people.add(removed.networkId, removed.nick) } }
                             }
                         } else {
                             people.add(row.primary.net.networkId, row.primary.nick)
