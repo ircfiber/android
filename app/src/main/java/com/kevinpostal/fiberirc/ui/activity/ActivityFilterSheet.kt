@@ -39,6 +39,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +84,7 @@ fun ActivityFilterSheet(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalFiberIrcColors.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val me: (String) -> String = remember(meNicks) { { meNicks[it] ?: "" } }
     val meCount = remember(rows, words) { filterMentions(rows, ActivityFilter.Me, words, me).size }
@@ -117,7 +119,7 @@ fun ActivityFilterSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                addError = e.message ?: "Couldn't save highlight words"
+                addError = e.message ?: context.getString(R.string.activity_save_failed)
             }
         }
     }
@@ -129,11 +131,11 @@ fun ActivityFilterSheet(
             return
         }
         if (word.length > MAX_WORD_CHARS) {
-            addError = "Use at most 64 characters."
+            addError = context.getString(R.string.activity_word_too_long)
             return
         }
         if (words.any { it.equals(word, ignoreCase = true) }) {
-            addError = "“$word” is already a highlight word."
+            addError = context.getString(R.string.activity_word_duplicate, word)
             return
         }
         save(words + word)

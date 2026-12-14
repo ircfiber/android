@@ -12,6 +12,9 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.QueueDispatcher
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 
 /**
  * A local ircfiber.com stand-in for instrumented E2E tests: a real [MockWebServer] (reachable at `127.0.0.1` from
@@ -32,6 +35,9 @@ class FakeSiteServer(private val context: Context) {
         server.dispatcher = object : QueueDispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 seen.add(request)
+                if (request.path?.substringBefore('?') == "/ws") {
+                    wsEndpoint?.let { return MockResponse().withWebSocketUpgrade(it) }
+                }
                 val key = "${request.method} ${request.path?.substringBefore('?')}"
                 routes[key]?.let { return it(request) }
                 return MockResponse().setResponseCode(200).setBody("{}")
@@ -71,6 +77,18 @@ class FakeSiteServer(private val context: Context) {
     }
 
     private var signup: FakeSignup? = null
+    private var wsEndpoint: FakeWsEndpoint? = null
+
+    /**
+     * Upgrades `/ws` (any query) to a real WebSocket: the returned endpoint's [FakeWsEndpoint.push]
+     * delivers text frames (e.g. `call_event`) to the app exactly like the gateway socket would.
+     */
+    fun onWebSocket(): FakeWsEndpoint {
+        val endpoint = FakeWsEndpoint()
+        wsEndpoint = endpoint
+        return endpoint
+    }
+
 
     /** `GET /api/me` → 401 and no social providers: the sign-in form shows empty, nothing stored. */
     fun defaultsSignedOut() {
@@ -163,14 +181,96 @@ class FakeSiteServer(private val context: Context) {
     private fun RecordedRequest.cookie(name: String): Boolean =
         getHeader("Cookie")?.split(';')?.any { it.trim().startsWith("$name=") } == true
 
+    /**
+     * Friends/contacts/calls stubs for the People/Activity/calls E2E tests: empty friends, contacts and
+     * recent calls, a silent `seen` sink, and an availability answer overridable per test with [on].
+     * Register this before the scenario's own routes (later [on] calls win for the same key).
+     */
+    fun defaultsPeople(
+        friends: String = "[]",
+        contacts: String = "[]",
+        availability: String = """{"available":[],"offline":[],"needsFriend":[]}""",
+        calls: String = "[]",
+    ) {
+        on("GET", "/api/friends", body = """{"friends":$friends}""")
+        on("GET", "/api/contacts", body = """{"contacts":$contacts}""")
+        on("POST", "/api/calls/availability", body = availability)
+        on("GET", "/api/calls", body = """{"calls":$calls}""")
+        on("POST", "/api/calls/seen")
+    }
     private companion object {
+
         const val WATCH_NAME = "ircfiber_signup_watch"
         const val SESSION_NAME = "ircfiber_session"
         const val WATCH_COOKIE = "$WATCH_NAME=w1; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax"
         const val WATCH_EXPIRED = "$WATCH_NAME=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
         const val SESSION_COOKIE = "$SESSION_NAME=s1; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax"
     }
+
 }
+/**
+ * The server side of [FakeSiteServer.onWebSocket]: records the client's socket on upgrade and
+ * delivers [push] frames to it. The app's real socket code (`VoiceEvents`) runs unmodified.
+ */
+class FakeWsEndpoint : WebSocketListener() {
+    private val opened = CountDownLatch(1)
+    @Volatile private var socket: WebSocket? = null
+
+    /** Frames the client sent (pings excluded — only text messages). */
+    val received = ConcurrentLinkedQueue<String>()
+
+    override fun onOpen(webSocket: WebSocket, response: Response) {
+        socket = webSocket
+        opened.countDown()
+    }
+
+    override fun onMessage(webSocket: WebSocket, text: String) {
+        received.add(text)
+    }
+
+    /** Waits for the app to connect (its socket opens on bind). */
+    fun awaitOpen(timeoutMs: Long = 10_000): Boolean = opened.await(timeoutMs, TimeUnit.MILLISECONDS)
+
+    /** Sends a text frame to the app; false when no client is connected yet. */
+    fun push(text: String): Boolean {
+        val ws = socket ?: return false
+        return runCatching { ws.send(text); true }.getOrDefault(false)
+    }
+
+    /** `{"type":"call_event","event":…,"call":…}` frame (object or array — the client takes both). */
+    fun pushCallEvent(event: String, call: String) =
+        push("""{"type":"call_event","event":"$event","call":$call}""")
+}
+
+/** One `Friend` row for `/api/friends` fixtures. */
+fun friendJson(
+    id: String = "f1",
+    networkId: String = "net1",
+    nick: String = "alice",
+    createdAt: Long = 1_700_000_000_000,
+    account: String = "",
+    lastOnlineAt: Long = 0L,
+) = """{"id":"$id","networkId":"$networkId","nick":"$nick","createdAt":$createdAt,
+       |"account":"$account","lastOnlineAt":$lastOnlineAt}""".trimMargin().replace("\n", "")
+
+/** One `CallView` for `/api/calls*` fixtures and `call_event` frames. */
+fun callJson(
+    id: String = "call1",
+    direction: String = "incoming",
+    networkId: String = "net1",
+    nick: String = "alice",
+    state: String = "ringing",
+    endReason: String = "",
+    roomId: String? = null,
+    createdAt: Long = 1_700_000_000_000,
+    answeredAt: Long? = null,
+    endedAt: Long? = null,
+    seen: Boolean = false,
+    expiresAt: Long? = null,
+) = """{"id":"$id","direction":"$direction","networkId":"$networkId","nick":"$nick",
+       |"state":"$state","endReason":"$endReason","roomId":${roomId?.let { "\"$it\"" } ?: "null"},
+       |"createdAt":$createdAt,"answeredAt":${answeredAt ?: "null"},"endedAt":${endedAt ?: "null"},
+       |"seen":$seen,"expiresAt":${expiresAt ?: "null"}}""".trimMargin().replace("\n", "")
 
 /** Knobs and counters of [FakeSiteServer.defaultsSignup]; read and set from the test thread. */
 class FakeSignup internal constructor() {

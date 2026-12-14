@@ -33,7 +33,13 @@ class VoiceE2eTest {
        {"id":"restricted","slug":"restricted","name":"Restricted","description":"Access required",
         "visibility":"public","joinPolicy":"members","speakPolicy":"members","capacity":4,"revision":"1",
         "closed":false,"isDefault":false,"canJoin":false,"canSpeak":false,"canModerate":false,"canManage":false,
-        "participantCount":null,"participants":null}],"session":$session}
+        "participantCount":null,"participants":null},
+       {"id":"call-1","slug":"call-1","name":"alice","description":"1:1 call",
+        "visibility":"private","joinPolicy":"members","speakPolicy":"members","capacity":2,"revision":"1",
+        "kind":"call","cameraAllowed":true,"screenShareAllowed":true,"textChannel":"","joinTextChannel":true,
+        "chatBubbles":true,"announceVoiceActivity":false,
+        "closed":false,"isDefault":false,"canJoin":true,"canSpeak":true,"canModerate":false,"canManage":false,
+        "participantCount":0,"participants":[]}],"session":$session}
     """.trimIndent()
     private fun hostRooms(session: String = "null") {
         openedRoom = null
@@ -92,9 +98,16 @@ class VoiceE2eTest {
         compose.onNode(
             hasText("Join muted") and hasAnyAncestor(hasTestTag("hubVoiceRoom.restricted")),
         ).assertIsNotEnabled()
-        assertNull(deps.voice.state.value.snapshot!!.rooms.last().participants)
-        assertNull(deps.voice.state.value.snapshot!!.rooms.last().participantCount)
+        val restricted = deps.voice.state.value.snapshot!!.rooms.first { it.id == "restricted" }
+        assertNull(restricted.participants)
+        assertNull(restricted.participantCount)
         assertEquals(0, microphoneRequests)
+    }
+    @Test fun callRoomNeverListed() {
+        hostRooms()
+        compose.onNodeWithTag("hubVoiceRoom.lobby").assertIsDisplayed()
+        compose.onNodeWithTag("hubVoiceRoom.restricted").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithTag("hubVoiceRoom.call-1").fetchSemanticsNodes().isEmpty())
     }
     @Test fun cancelledReplacementLeavesTheExistingSessionUntouched() {
         val active = """{"id":"old-session","roomId":"other-room","status":"connected","muted":true,

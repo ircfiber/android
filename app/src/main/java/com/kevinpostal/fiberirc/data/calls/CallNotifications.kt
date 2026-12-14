@@ -94,14 +94,14 @@ object CallNotifications {
             .build()
         NotificationManagerCompat.from(context).createNotificationChannelsCompat(
             listOf(
-                NotificationChannelCompat.Builder(CHANNEL_INCOMING, NotificationManagerCompat.IMPORTANCE_HIGH)
-                    .setName("Incoming calls")
-                    .setDescription("Rings for incoming 1:1 calls")
+                    NotificationChannelCompat.Builder(CHANNEL_INCOMING, NotificationManagerCompat.IMPORTANCE_HIGH)
+                    .setName(context.getString(R.string.call_channel_incoming_name))
+                    .setDescription(context.getString(R.string.call_channel_incoming_desc))
                     .setSound(Settings.System.DEFAULT_RINGTONE_URI, ringtone)
                     .build(),
                 NotificationChannelCompat.Builder(CHANNEL_MISSED, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-                    .setName("Missed calls")
-                    .setDescription("Missed 1:1 calls")
+                    .setName(context.getString(R.string.call_channel_missed_name))
+                    .setDescription(context.getString(R.string.call_channel_missed_desc))
                     .build(),
             ),
         )

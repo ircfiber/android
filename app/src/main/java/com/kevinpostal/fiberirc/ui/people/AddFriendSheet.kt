@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.testTag
 import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcState
@@ -57,6 +58,7 @@ fun AddFriendSheet(
     people: PeopleStore,
     clients: List<IrcClient>,
     toasts: HubToasts,
+    toastScope: kotlinx.coroutines.CoroutineScope,
     onDismiss: () -> Unit,
 ) {
     val c = LocalFiberIrcColors.current
@@ -102,13 +104,13 @@ fun AddFriendSheet(
                 isError = problem.isNotEmpty() || serverError != null,
                 supportingText = {
                     val message = when {
-                        problem.isNotEmpty() -> nickProblemMessage(problem)
+                        problem.isNotEmpty() -> context.getString(nickProblemMessageRes(problem))
                         serverError != null -> serverError?.let { context.getString(friendErrorMessage(it)) }
                         else -> null
                     }
                     if (message != null) Text(message, color = c.error)
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("addFriendNick"),
             )
             if (connected.size > 1) {
                 Spacer(Modifier.height(8.dp))
@@ -151,11 +153,15 @@ fun AddFriendSheet(
                     scope.launch {
                         try {
                             val (friend, monitored) = people.add(networkId, trimmed).getOrThrow()
+                            // The sheet unmounts on dismiss, cancelling this scope: the toast needs a
+                            // scope that survives (the People list's), or it never shows.
+                            toastScope.launch {
+                                toasts.show(
+                                    if (monitored) context.getString(R.string.people_added_friend, friend.nick)
+                                    else context.getString(R.string.people_not_monitored),
+                                )
+                            }
                             onDismiss()
-                            toasts.show(
-                                if (monitored) context.getString(R.string.people_added_friend, friend.nick)
-                                else context.getString(R.string.people_not_monitored),
-                            )
                         } catch (e: FriendException) {
                             serverError = e.error
                         } catch (e: Exception) {
@@ -167,7 +173,7 @@ fun AddFriendSheet(
                     }
                 },
                 enabled = !adding,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("addFriendSubmit"),
             ) {
                 Text(
                     if (adding) stringResource(R.string.people_adding)

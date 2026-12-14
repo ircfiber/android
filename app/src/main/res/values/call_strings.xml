@@ -10,4 +10,8 @@
     <string name="call_quick_busy">Can’t talk now, message me</string>
     <string name="call_quick_later">Call you back in 5</string>
     <string name="call_missed_from">Missed call from %1$s</string>
+    <string name="call_channel_incoming_name">Incoming calls</string>
+    <string name="call_channel_incoming_desc">Rings for incoming 1:1 calls</string>
+    <string name="call_channel_missed_name">Missed calls</string>
+    <string name="call_channel_missed_desc">Missed 1:1 calls</string>
 </resources>

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.kevinpostal.fiberirc.data.irc.ircFold
+import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.calls.CallReach
 import com.kevinpostal.fiberirc.data.calls.CallView
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
@@ -140,6 +141,15 @@ fun nickProblemMessage(problem: String): String = when (problem) {
     "hub.badNick" -> "Nicknames cannot contain spaces, commas or control characters"
     "hub.channelNick" -> "Enter a nickname, not a channel"
     else -> ""
+}
+
+/** `web hub.*` nick-problem key → `people_*` string for Compose (the `String` form stays for unit tests). */
+fun nickProblemMessageRes(problem: String): Int = when (problem) {
+    "hub.emptyNick" -> R.string.people_empty_nick
+    "hub.longNick" -> R.string.people_long_nick
+    "hub.badNick" -> R.string.people_bad_nick
+    "hub.channelNick" -> R.string.people_channel_nick
+    else -> R.string.people_request_failed
 }
 
 /** A nick with an unexpired `+typing` state in [buffer], or null. */

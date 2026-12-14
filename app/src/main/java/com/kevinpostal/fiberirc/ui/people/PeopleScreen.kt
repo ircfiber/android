@@ -389,24 +389,26 @@ fun PeopleScreen(
             people = people,
             clients = clients,
             toasts = toasts,
+            toastScope = scope,
             onDismiss = { showAddFriend = false },
         )
     }
 }
 
+@Composable
 private fun groupTitle(id: String, count: Int, sort: PeopleSort): String = when (sort) {
     PeopleSort.NAME -> "$count"
     PeopleSort.ONLINE -> when (id) {
-        "online" -> "ONLINE ($count)"
-        "away" -> "AWAY ($count)"
-        "offline" -> "OFFLINE ($count)"
-        else -> "EVERYONE ELSE ($count)"
+        "online" -> stringResource(R.string.people_group_online, count)
+        "away" -> stringResource(R.string.people_group_away, count)
+        "offline" -> stringResource(R.string.people_group_offline, count)
+        else -> stringResource(R.string.people_group_other, count)
     }
     PeopleSort.RECENT -> when (id) {
-        "today" -> "TODAY ($count)"
-        "yesterday" -> "YESTERDAY ($count)"
-        "earlier" -> "EARLIER ($count)"
-        else -> "NO MESSAGES YET ($count)"
+        "today" -> stringResource(R.string.people_group_today, count)
+        "yesterday" -> stringResource(R.string.people_group_yesterday, count)
+        "earlier" -> stringResource(R.string.people_group_earlier, count)
+        else -> stringResource(R.string.people_group_none, count)
     }
 }
 
@@ -487,7 +489,8 @@ private fun PersonRow(
             if (direction != null) {
                 val (label, color) = when (direction) {
                     SwipeToDismissBoxValue.StartToEnd ->
-                        if (friend != null) "Remove" to c.error else "Add" to c.online
+                        if (friend != null) context.getString(R.string.people_remove) to c.error
+                        else context.getString(R.string.people_add) to c.online
                     else -> context.getString(R.string.people_ignore) to c.error
                 }
                 Box(

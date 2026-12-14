@@ -192,9 +192,9 @@ private fun VoiceRoomRow(
     var confirm by remember(room.id) { mutableStateOf(false) }
     val count = room.participantCount ?: room.participants?.size
     val subtitle = when {
-        room.closed -> "closed"
+        room.closed -> stringResource(R.string.voice_closed)
         count != null -> "$count/${room.capacity}"
-        else -> "locked"
+        else -> stringResource(R.string.voice_locked)
     }
     Card(
         Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = 4.dp)

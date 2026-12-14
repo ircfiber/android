@@ -92,6 +92,14 @@
     <string name="people_add">Add</string>
     <string name="people_remove">Remove</string>
     <string name="people_ignore">Ignore</string>
-    <string name="people_more_actions">More actions</string>
     <string name="people_recent_call">Recent call</string>
+    <string name="people_group_online">Online (%1$d)</string>
+    <string name="people_group_away">Away (%1$d)</string>
+    <string name="people_group_offline">Offline (%1$d)</string>
+    <string name="people_group_other">Everyone else (%1$d)</string>
+    <string name="people_group_today">Today (%1$d)</string>
+    <string name="people_group_yesterday">Yesterday (%1$d)</string>
+    <string name="people_group_earlier">Earlier (%1$d)</string>
+    <string name="people_group_none">No messages yet (%1$d)</string>
+    <string name="people_more_actions">More actions</string>
 </resources>

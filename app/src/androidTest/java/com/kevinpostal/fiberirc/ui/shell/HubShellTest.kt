@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
@@ -85,7 +86,14 @@ class HubShellTest {
                 "bufferPrefs":{},"highlightWords":[]}""",
         )
         val me = Me(id = "u1", username = "tester")
-        return TestSession(app, server, all.toList(), me)
+        val session = TestSession(app, server, all.toList(), me)
+        // The People directory assembles rows from the session's clients; production wires this in
+        // startSession, the test wires it directly (no account bind: no friends load, no history observe).
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            session.deps.people.trackClients(session.manager.clients)
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        return session
     }
 
     /** Registration (001) → the client auto-joins [channels]; the server echoes each JOIN back in order. */
@@ -147,7 +155,7 @@ class HubShellTest {
         compose.onNodeWithTag(tab.testTag).performClick()
     }
 
-    /** The app launches to the hub tabs: Home first, then DMs, Activity and Voice, each with its empty state. */
+    /** The app launches to the hub tabs: Home first, then People, Activity and Voice, each with its empty state. */
     @Test
     fun hubTabsShowInRailOrderWithEmptyStates() {
         val session = session(settings)
@@ -158,9 +166,9 @@ class HubShellTest {
         for (tab in HubTab.values()) compose.onNodeWithTag(tab.testTag).assertExists()
 
         openTab(HubTab.PEOPLE)
-        compose.onNodeWithText("No people yet").assertExists()
+        compose.onNodeWithText("Nobody here yet").assertExists()
         openTab(HubTab.ACTIVITY)
-        compose.onNodeWithText("You're all caught up").assertExists()
+        compose.onNodeWithText("No mentions yet").assertExists()
         openTab(HubTab.VOICE)
         compose.onNodeWithText("No voice rooms").assertExists()
 
@@ -169,13 +177,12 @@ class HubShellTest {
         compose.onNodeWithTag("serverStrip").assertExists()
         waitFor("home list") { hubRows("#random").fetchSemanticsNodes().isNotEmpty() }
     }
-
     /**
      * The pitch's tap tour: the strip filters servers, a row previews then opens its thread, the stack survives
-     * tab switches, DMs and Activity badge and open, and the Voice tab lists (empty here — no voice account).
+     * tab switches, People and Activity badge and open, and the Voice tab lists (empty here — no voice account).
      */
     @Test
-    fun hubTapTourAcrossServersDMsActivityAndVoice() {
+    fun hubTapTourAcrossServersPeopleActivityAndVoice() {
         val session = session(settings, settings2)
         compose.setContent { SessionHost(session.deps, session.manager, session.sessionActions) }
         session.registerOn(session.transports.getValue(settings), "#general", "#random")
@@ -201,19 +208,21 @@ class HubShellTest {
         hubRows("#general").onFirst().performClick()
         waitForTitle("#general")
         openTab(HubTab.PEOPLE)
-        compose.onNodeWithText("No people yet").assertExists()
+        compose.onNodeWithText("Nobody here yet").assertExists()
         openTab(HubTab.HOME)
         waitForTitle("#general")
         compose.onNodeWithTag("hubBack").performClick()
         waitFor("home list") { compose.onAllNodesWithTag("serverStrip").fetchSemanticsNodes().isNotEmpty() }
 
-        // A DM badges the People tab and opens from it.
+        // A DM badges the People tab and opens its person screen from it.
         session.transports.getValue(settings).feed(":alice!u@h PRIVMSG tester :hey there")
         waitFor("People badge") {
             compose.onAllNodes(hasText("1") and hasAnyAncestor(hasTestTag(HubTab.PEOPLE.testTag)), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         openTab(HubTab.PEOPLE)
-        openThread("alice")
+        waitFor("alice row") { compose.onAllNodesWithTag("person.net1.alice").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("person.net1.alice").performClick()
+        waitFor("person screen") { compose.onAllNodesWithTag("personScreen").fetchSemanticsNodes().isNotEmpty() }
 
         // A mention badges the strip tile and the Activity tab (the read DM no longer does).
         session.transports.getValue(settings).feed(":bob!u@h PRIVMSG #general :tester: take a look")
@@ -221,9 +230,12 @@ class HubShellTest {
             compose.onAllNodes(hasText("1") and hasAnyAncestor(hasTestTag(HubTab.ACTIVITY.testTag)), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         openTab(HubTab.ACTIVITY)
-        waitFor("activity rows") { hubRows("#general · Test Net").fetchSemanticsNodes().isNotEmpty() }
-        hubRows("#general · Test Net").onFirst().performClick()
-        hubRows("#general · Test Net").onFirst().performClick()
+        val mention = SemanticsMatcher("activity row") { node ->
+            node.config.getOrNull(SemanticsProperties.TestTag)
+                ?.startsWith("activity.net1.#general") == true
+        } and hasAnyAncestor(hasTestTag("activityList"))
+        waitFor("activity rows") { compose.onAllNodes(mention).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodes(mention).onFirst().performClick()
         waitForTitle("#general")
 
         openTab(HubTab.VOICE)

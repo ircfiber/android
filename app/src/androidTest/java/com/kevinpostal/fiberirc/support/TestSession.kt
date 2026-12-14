@@ -1,6 +1,10 @@
 package com.kevinpostal.fiberirc.support
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.test.platform.app.InstrumentationRegistry
 import com.kevinpostal.fiberirc.data.Deps
 import com.kevinpostal.fiberirc.data.api.Me
 import com.kevinpostal.fiberirc.data.irc.ConnectionSettings
@@ -48,6 +52,14 @@ class TestSession(
     )
 
     init {
+        // With Firebase configured the session asks for POST_NOTIFICATIONS on first show; the system dialog
+        // would pause the test activity. Grant it up front, as a user who allowed notifications would have.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation
+                .grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
         deps.accountStores.loadAtLogin(me)
         deps.voice.bind(voiceAccount?.id)
         manager.start()

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="activity_save_failed">Couldn\'t save highlight words</string>
+    <string name="activity_word_too_long">Use at most 64 characters.</string>
+    <string name="activity_word_duplicate">“%1$s” is already a highlight word.</string>
     <string name="activity_title">Activity</string>
     <string name="activity_filter">Filter</string>
     <string name="activity_empty">No mentions yet</string>
