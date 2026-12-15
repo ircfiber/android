@@ -87,7 +87,10 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
     /** People directory state (friends, contacts, call reachability) for the signed-in account. */
     val people = com.kevinpostal.fiberirc.data.people.PeopleStore(app, api)
     /** 1:1 call state for the signed-in account (rings from FCM and the account socket). */
-    val callCenter = com.kevinpostal.fiberirc.data.calls.CallCenter(com.kevinpostal.fiberirc.data.calls.CallsApi(api))
+    val callCenter = com.kevinpostal.fiberirc.data.calls.CallCenter(
+        com.kevinpostal.fiberirc.data.calls.CallsApi(api),
+        ringback = com.kevinpostal.fiberirc.data.calls.SoundRingback(app),
+    )
     init {
         people.setIgnored { nick -> blockList.isBlocked(nick) }
         voice.onCallFrame = { event, call -> callCenter.onCallFrame(event, call) }

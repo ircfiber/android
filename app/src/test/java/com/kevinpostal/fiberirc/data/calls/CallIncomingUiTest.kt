@@ -45,9 +45,6 @@ private class PushFakeRingback : Ringback {
     override fun startOutgoing() {
         events.add("outgoing")
     }
-    override fun startIncoming() {
-        events.add("incoming")
-    }
     override fun stop() {
         events.add("stop")
     }
@@ -135,7 +132,7 @@ class CallIncomingUiTest {
     @Test
     fun ringingPushCarriesExpiryForTheNotificationTimeout() = runTest {
         val backend = PushFakeBackend()
-        val (center, tones) = center(backend)
+        val (center, _) = center(backend)
         // The push-triggered reconcile re-reads ringing state; the fake server still rings.
         backend.recent = listOf(
             CallView("c1", CallDirection.INCOMING, "n1", "oak", CallState.RINGING, createdAt = 10_000L, expiresAt = 40_000L),
@@ -143,7 +140,6 @@ class CallIncomingUiTest {
         center.handlePush(ringingData())
         runCurrent()
         assertEquals(40_000L, center.incoming.value?.expiresAt)
-        assertTrue(tones.events.contains("incoming"))
     }
 
 
@@ -201,7 +197,7 @@ class CallIncomingUiTest {
 
     @Test
     fun expiredSocketRingingIsDropped() = runTest {
-        val (center, tones) = center()
+        val (center, _) = center()
         val stale = CallView(
             "c3", CallDirection.INCOMING, "n1", "oak", CallState.RINGING,
             createdAt = 1_000L, expiresAt = 9_999L,
@@ -209,7 +205,6 @@ class CallIncomingUiTest {
         center.onCallEvent("ringing", stale)
         runCurrent()
         assertNull(center.incoming.value)
-        assertFalse(tones.events.contains("incoming"))
         // A stale redelivery is dropped entirely, like an expired FCM push.
         assertTrue(center.recent.value.isEmpty())
     }

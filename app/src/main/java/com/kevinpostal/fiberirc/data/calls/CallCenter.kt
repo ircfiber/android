@@ -1,7 +1,10 @@
 package com.kevinpostal.fiberirc.data.calls
 
+import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioManager
-import android.media.ToneGenerator
+import android.media.MediaPlayer
+import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.people.ContactRef
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
@@ -15,31 +18,34 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
-/** Outgoing dial tone while the callee rings (ports the web outgoing tone). */
+/**
+ * Ringback the caller hears while the callee rings. The incoming ring is the ringing notification's
+ * channel sound ([CallNotifications]), so the system applies ringer mode, volume and Do Not Disturb.
+ */
 interface Ringback {
     fun startOutgoing()
-    fun startIncoming()
     fun stop()
 }
 
-class ToneRingback : Ringback {
-    private var tone: ToneGenerator? = null
-
-    private fun ensure(): ToneGenerator? {
-        tone?.let { return it }
-        return runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 80) }.getOrNull()?.also { tone = it }
-    }
+/** IRC Fiber's two-note ringback chime (`res/raw/fiber_ringback`, a 3 s loop) on the call-signalling stream. */
+class SoundRingback(private val context: Context) : Ringback {
+    private var player: MediaPlayer? = null
 
     override fun startOutgoing() {
-        ensure()?.startTone(ToneGenerator.TONE_SUP_RINGTONE)
-    }
-
-    override fun startIncoming() {
-        ensure()?.startTone(ToneGenerator.TONE_SUP_RINGTONE)
+        if (player != null) return
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        player = MediaPlayer.create(context, R.raw.fiber_ringback, attributes, AudioManager.AUDIO_SESSION_ID_GENERATE)?.apply {
+            isLooping = true
+            start()
+        }
     }
 
     override fun stop() {
-        runCatching { tone?.stopTone() }
+        player?.release()
+        player = null
     }
 }
 
@@ -61,7 +67,7 @@ class CallCenter(
     private val calls: CallBackend,
     private val scope: CoroutineScope = MainScope(),
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val ringback: Ringback = ToneRingback(),
+    private val ringback: Ringback,
 ) {
     companion object {
         const val MAX_RECENT_CALLS = 100
@@ -77,6 +83,8 @@ class CallCenter(
     val recent: StateFlow<List<CallView>> = _recent.asStateFlow()
     private val _localIntent = MutableStateFlow<String?>(null)
     val localIntent: StateFlow<String?> = _localIntent.asStateFlow()
+    /** The call whose room join already started: the answered frame arrives twice (reply and socket). */
+    private var joinStartedFor: String? = null
     private val _lastError = MutableStateFlow<CallError?>(null)
     val lastError: StateFlow<CallError?> = _lastError.asStateFlow()
     /** Latched once our voice session reaches the active call's room (the drop watcher needs a real join). */
@@ -212,18 +220,22 @@ class CallCenter(
         when (event) {
             "ringing" -> {
                 _incoming.value = call
-                ringback.startIncoming()
             }
             "outgoing" -> {
                 _outgoing.value = call
             }
             "answered" -> {
+                // The answer reply and the socket frame both deliver this: only the first one joins voice.
+                // A second join would replace the session just admitted.
                 _active.value = call
                 if (_incoming.value?.id == call.id) _incoming.value = null
                 if (_outgoing.value?.id == call.id) _outgoing.value = null
                 if (_localIntent.value == call.id) {
                     ringback.stop()
-                    scope.launch { joinCallRoom(call) }
+                    if (joinStartedFor != call.id) {
+                        joinStartedFor = call.id
+                        scope.launch { joinCallRoom(call) }
+                    }
                 } else {
                     // Answered on another device: dismiss our ringing UI.
                     ringback.stop()
@@ -352,7 +364,6 @@ class CallCenter(
                 val call = pushRingingCall(data) ?: return
                 upsertRecent(call)
                 _incoming.value = call
-                ringback.startIncoming()
                 scope.launch { runCatching { reconcile() } }
             }
             "call_ended", "call_missed" -> {

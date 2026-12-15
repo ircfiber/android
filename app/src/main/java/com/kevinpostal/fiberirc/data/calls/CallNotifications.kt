@@ -1,13 +1,15 @@
 package com.kevinpostal.fiberirc.data.calls
 
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -92,19 +94,25 @@ object CallNotificationPolicy {
  * incoming call posts on `missed_calls`, opening the person screen. Ended/answered frames cancel the ring.
  */
 object CallNotifications {
-    const val CHANNEL_INCOMING = "incoming_calls"
+    /** A channel's sound is fixed once created: the `_v2` id carries the bundled ring (`res/raw/fiber_ring`). */
+    const val CHANNEL_INCOMING = "incoming_calls_v2"
+    private const val RETIRED_CHANNEL_INCOMING = "incoming_calls"
     const val CHANNEL_MISSED = "missed_calls"
 
     fun registerChannels(context: Context) {
         val ringtone = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
-        NotificationManagerCompat.from(context).createNotificationChannelsCompat(
+        val ring = Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/${R.raw.fiber_ring}")
+        val manager = NotificationManagerCompat.from(context)
+        manager.deleteNotificationChannel(RETIRED_CHANNEL_INCOMING)
+        manager.createNotificationChannelsCompat(
             listOf(
-                    NotificationChannelCompat.Builder(CHANNEL_INCOMING, NotificationManagerCompat.IMPORTANCE_HIGH)
+                NotificationChannelCompat.Builder(CHANNEL_INCOMING, NotificationManagerCompat.IMPORTANCE_HIGH)
                     .setName(context.getString(R.string.call_channel_incoming_name))
                     .setDescription(context.getString(R.string.call_channel_incoming_desc))
-                    .setSound(Settings.System.DEFAULT_RINGTONE_URI, ringtone)
+                    .setSound(ring, ringtone)
                     .build(),
                 NotificationChannelCompat.Builder(CHANNEL_MISSED, NotificationManagerCompat.IMPORTANCE_DEFAULT)
                     .setName(context.getString(R.string.call_channel_missed_name))
@@ -163,7 +171,9 @@ object CallNotifications {
             builder.addAction(0, context.getString(R.string.call_decline), decline)
                 .addAction(0, context.getString(R.string.call_accept), answer)
         }
-        NotificationManagerCompat.from(context).notify(null, id, builder.build())
+        // The ring is a short loop: insistent repeats it until answer, decline, timeout or cancel clears it.
+        val notification = builder.build().also { it.flags = it.flags or Notification.FLAG_INSISTENT }
+        NotificationManagerCompat.from(context).notify(null, id, notification)
         return true
     }
 

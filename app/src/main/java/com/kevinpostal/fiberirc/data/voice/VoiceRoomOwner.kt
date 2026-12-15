@@ -101,11 +101,14 @@ class VoiceRoomOwner(
      * [stopBeforeCredentialLoss]) ends it.
      */
     /** The call layer's handle on this owner: join the call room (muted when mic permission is denied),
-     * leave it, refresh the snapshot, and read the owned session's room for the drop watcher. */
+     * leave it, refresh the snapshot, and read the owned session's room for the drop watcher. Taking a call
+     * moves the account's voice here: a session in another room or on another device is replaced (web
+     * `joinCallRoom`). */
     fun callVoice(): com.kevinpostal.fiberirc.data.calls.CallVoice =
         object : com.kevinpostal.fiberirc.data.calls.CallVoice {
             override suspend fun join(roomId: String) {
-                this@VoiceRoomOwner.join(roomId)
+                refreshNow()
+                this@VoiceRoomOwner.join(roomId, replacing = state.value.session?.id)
                 // The admitted session reads `joining` (cannot speak) until the SFU activation lands:
                 // poll the snapshot up to 5 s, then unmute. A refusal leaves the call up, muted.
                 var tries = 0

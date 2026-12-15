@@ -117,9 +117,6 @@ private class FakeRingback : Ringback {
     override fun startOutgoing() {
         events.add("outgoing")
     }
-    override fun startIncoming() {
-        events.add("incoming")
-    }
     override fun stop() {
         events.add("stop")
     }
@@ -251,6 +248,17 @@ class CallCenterTest {
         assertEquals(CallState.ACTIVE, center.active.value?.state)
         // Local intent auto-joins voice.
         assertEquals(listOf("room-c5"), voice.joined)
+    }
+
+    @Test
+    fun theSocketEchoOfOurAnswerDoesNotJoinVoiceTwice() = runTest {
+        val ringing = parseCallView(frame("c6"))!!
+        val backend = FakeBackend(recentCalls = listOf(ringing))
+        val (center, voice, _) = center(backend)
+        center.onCallEvent("ringing", ringing)
+        center.answer("c6")
+        center.onCallEvent("answered", center.active.value!!)
+        assertEquals(listOf("room-c6"), voice.joined)
     }
 }
 
