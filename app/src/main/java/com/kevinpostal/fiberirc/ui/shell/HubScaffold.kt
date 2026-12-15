@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -275,6 +276,8 @@ fun HubScaffold(
     ) {
         Box(
             Modifier.weight(1f).fillMaxSize()
+                // Edge-to-edge: tab roots start below the status bar; the thread screen pads its own top bar.
+                .then(if (top is HubRoute.Thread) Modifier else Modifier.statusBarsPadding())
                 .twoFingerSwipe(with(density) { 60.dp.toPx() }) { back -> controller.twoFingerSwipe(back) },
         ) {
             when {

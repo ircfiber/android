@@ -52,6 +52,7 @@ fun HubHomeTab(
             selectedNetwork = router.selectedNetwork,
             onSelectNetwork = router::selectNetwork,
             pending = pending,
+            modifier = Modifier.padding(top = 8.dp),
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             ChannelList(
