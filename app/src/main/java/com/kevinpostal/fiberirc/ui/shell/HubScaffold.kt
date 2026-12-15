@@ -111,8 +111,8 @@ fun rememberShellController(
 
 /**
  * The hub (the pitch's tab bar + server strip, replacing the sliding drawer): the four tabs in rail order,
- * each with its own back stack, over [manager]. A row's first tap previews it, its second tap opens the
- * thread ([BufferScreen] with ‹ back); a link or switcher pick opens the thread too. The bottom bar badges
+ * each with its own back stack, over [manager]. A row tap opens the thread ([BufferScreen] with ‹ back); a
+ * link or switcher pick opens the thread too. The bottom bar badges
  * the DMs and Activity tabs ([HubBadges]) and dots the Voice tab while in a room.
  */
 @Composable
@@ -205,10 +205,8 @@ fun HubScaffold(
         controller.show(buffer, client)
     }
 
-    /** A list row tap: the first tap previews, tapping the preview opens its thread. */
-    fun onRowTap(client: IrcClient, buffer: IrcBuffer) {
-        if (router.previewTap(BufferKey.of(client, buffer))) openThread(client, buffer)
-    }
+    /** A list row tap opens its thread. */
+    fun onRowTap(client: IrcClient, buffer: IrcBuffer) = openThread(client, buffer)
 
     // Tab switches move the shown buffer; a dead route (a buffer that went away) pops.
     val tab = router.tab
@@ -267,7 +265,6 @@ fun HubScaffold(
     val peopleBadge = HubBadges.format(HubBadges.peopleBadge(flags, unseenMissed))
     val activityBadge = HubBadges.format(HubBadges.activityBadge(folded))
 
-    val preview = router.preview()
     val goUp: () -> Unit = { if (!router.pop()) switcherOpen = true }
     val density = LocalDensity.current
 
@@ -309,7 +306,7 @@ fun HubScaffold(
                     onBack = { router.pop() },
                 )
                 else -> when (tab) {
-                    HubTab.HOME -> HubHomeTab(controller, stores, router, preview, currentKey, ::onRowTap, pendingCounts)
+                    HubTab.HOME -> HubHomeTab(controller, stores, router, currentKey, ::onRowTap, pendingCounts)
                     HubTab.PEOPLE -> {
                         val personTop = top as? HubRoute.Person
                         val personBadges = folded.filter { it.buffer.isQuery }.associate {

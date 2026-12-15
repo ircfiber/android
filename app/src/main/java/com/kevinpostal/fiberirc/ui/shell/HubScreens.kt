@@ -31,15 +31,13 @@ import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
 /**
  * The hub's tab roots. Home is the server strip over the channel list; Voice lists the rooms (a tap
- * shows the room screen on the Voice tab's back stack). Every row taps through the same
- * preview-then-open flow ([onRowTap] previews, tapping the preview opens the thread).
+ * shows the room screen on the Voice tab's back stack). A row tap ([onRowTap]) opens its thread.
  */
 @Composable
 fun HubHomeTab(
     controller: ShellController,
     stores: AccountStores,
     router: HubRouter,
-    preview: BufferKey?,
     shown: BufferKey?,
     onRowTap: (IrcClient, IrcBuffer) -> Unit,
     pending: Map<BufferKey, PendingCounts>,
@@ -59,8 +57,7 @@ fun HubHomeTab(
                 controller = controller,
                 stores = stores,
                 selectedNetwork = router.selectedNetwork,
-                previewKey = preview,
-                selectedKey = preview ?: shown,
+                selectedKey = shown,
                 onRowTap = onRowTap,
             )
         }

@@ -150,21 +150,19 @@ class ShellE2eTest {
     private fun hubRows(name: String) =
         compose.onAllNodes(hasContentDescription(name) and hasAnyAncestor(hasTestTag("bufferList")))
 
-    /** Hub: tap the row to preview it, tap the previewed row again to open its thread. */
+    /** Hub: one tap on the row opens its thread. */
     private fun openThread(name: String) {
         waitFor("row '$name'") { hubRows(name).fetchSemanticsNodes().isNotEmpty() }
-        hubRows(name).onFirst().performClick()
         hubRows(name).onFirst().performClick()
         waitForTitle(name)
     }
 
     /**
      * The hub Home tab lists the pin (above its network), the network row, the channels and a collapsed Archives
-     * group; a row's first tap previews it below the row, its second tap opens its thread, and Back returns to
-     * the list with the selection moved.
+     * group; one tap on a row opens its thread, and Back returns to the list with the selection moved.
      */
     @Test
-    fun hubListsPinsNetworkAndArchivesWithPreviewThenThread() {
+    fun hubListsPinsNetworkAndArchivesAndOneTapOpensTheThread() {
         val session = session("#general,#random,#old", pins = listOf("net1:#random"), archived = listOf("net1:#old"))
         compose.setContent { SessionHost(session.deps, session.manager, session.sessionActions) }
         session.register("#general", "#random", "#old")
@@ -180,9 +178,7 @@ class ShellE2eTest {
         assertEquals(0, hubRows("#old").fetchSemanticsNodes().size)
         hubRows("#general").onFirst().assertIsSelected()
 
-        // The first tap previews below the row; the second tap opens its thread.
-        hubRows("#random").onFirst().performClick()
-        waitFor("preview") { compose.onAllNodesWithTag("bufferPreview").fetchSemanticsNodes().isNotEmpty() }
+        // One tap opens the thread.
         hubRows("#random").onFirst().performClick()
         waitForTitle("#random")
 
@@ -196,7 +192,7 @@ class ShellE2eTest {
         waitForDescription("#old")
         openThread("#old")
 
-        // The network row previews then opens the network's server buffer.
+        // One tap on the network row opens the network's server buffer.
         compose.onNodeWithTag("hubBack").performClick()
         openThread("Test Net")
     }

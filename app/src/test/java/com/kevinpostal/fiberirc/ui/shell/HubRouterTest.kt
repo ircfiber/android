@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The hub router: preview-then-open taps, per-tab back stacks, Home as the root. */
+/** The hub router: a row tap opens its thread, per-tab back stacks, Home as the root. */
 class HubRouterTest {
     private val general = BufferKey("net1", "#general")
     private val random = BufferKey("net1", "#random")
@@ -17,34 +17,14 @@ class HubRouterTest {
         val router = HubRouter()
         assertEquals(HubTab.HOME, router.tab)
         assertNull(router.top())
-        assertNull(router.preview())
     }
 
     @Test
-    fun firstTapPreviewsSecondTapOpens() {
+    fun aRowTapOpensItsThread() {
         val router = HubRouter()
-        assertFalse(router.previewTap(general))
-        assertEquals(general, router.preview())
-        assertNull(router.top())
-
-        // The second tap reports "open"; the caller pushes it (and shows the buffer).
-        assertTrue(router.previewTap(general))
-        assertNull(router.top())
         router.openThread(general)
         assertEquals(HubRoute.Thread(general), router.top())
-
-        // Opening clears the preview; Back returns to the unpreviewed list.
-        assertNull(router.preview())
         assertTrue(router.pop())
-        assertNull(router.top())
-    }
-
-    @Test
-    fun tappingAnotherRowMovesThePreviewWithoutOpening() {
-        val router = HubRouter()
-        assertFalse(router.previewTap(general))
-        assertFalse(router.previewTap(random))
-        assertEquals(random, router.preview())
         assertNull(router.top())
     }
 

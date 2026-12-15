@@ -98,14 +98,13 @@ class ChatE2eTest {
         transport.feed(":tester!u@h JOIN #general")
     }
 
-    /** Hub: the session launches to the tab list; tap the row twice to preview-then-open its thread. */
+    /** Hub: the session launches to the tab list; one tap on the row opens its thread. */
     private fun openThread(name: String) {
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodes(hasContentDescription(name) and hasAnyAncestor(hasTestTag("bufferList")))
                 .fetchSemanticsNodes().isNotEmpty()
         }
         val rows = compose.onAllNodes(hasContentDescription(name) and hasAnyAncestor(hasTestTag("bufferList")))
-        rows.onFirst().performClick()
         rows.onFirst().performClick()
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithTag("bufferTitle", useUnmergedTree = true).fetchSemanticsNodes().any { node ->

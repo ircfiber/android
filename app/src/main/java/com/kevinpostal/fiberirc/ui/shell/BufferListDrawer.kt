@@ -80,15 +80,14 @@ import kotlinx.coroutines.launch
  * The hub Home tab's channel list (the slimmed-down channel drawer): the pins, then each network's row with its
  * channels, conversations, Archives group and "Join a channel" row, then "Add a network" ([BufferListModel]).
  * The voice rows the drawer used to carry live in the Voice tab; the server strip above filters this list to one
- * network. Tapping a row previews it ([previewKey] expands its latest lines below it); tapping the previewed row
- * again opens its thread (the caller decides via [onRowTap]). Long-pressing a row offers its actions.
+ * network. Tapping a row opens its thread (the caller decides via [onRowTap]). Long-pressing a row offers its
+ * actions.
  */
 @Composable
 fun ChannelList(
     controller: ShellController,
     stores: AccountStores,
     selectedNetwork: String?,
-    previewKey: BufferKey?,
     selectedKey: BufferKey?,
     onRowTap: (IrcClient, IrcBuffer) -> Unit,
     modifier: Modifier = Modifier,
@@ -106,8 +105,6 @@ fun ChannelList(
     val rows = controller.drawerRows()
         .filter { it !is BufferRow.Audio && it !is BufferRow.AudioRoom && it !is BufferRow.AudioPerson }
         .filter { row -> selectedNetwork == null || rowNetworkKey(controller, clients, row) == selectedNetwork }
-    // A stale preview (its buffer left, or its network filtered away) never expands a row.
-    val preview = previewKey?.takeIf { key -> rows.any { rowKey(controller, clients, it) == key } }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -240,11 +237,6 @@ fun ChannelList(
                             }
                         },
                     )
-                    // The preview: the previewed row's latest lines below it (the pitch's first tap).
-                    val key = rowKey(controller, clients, row)
-                    if (key != null && preview != null && key.matches(preview)) {
-                        controller.target(row)?.let { (_, b) -> PreviewCard(buffer = b) }
-                    }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         if (menuOpen) RowMenu(controller, stores, clients, row, info = { info(it) }, dismiss = { menuOpen = false })
                     }
@@ -253,30 +245,6 @@ fun ChannelList(
         }
         if (above != EdgeKind.NONE) UnreadEdge(above, top = true, onClick = { scrollToEdge(true) }, Modifier.align(Alignment.TopCenter).statusBarsPadding())
         if (below != EdgeKind.NONE) UnreadEdge(below, top = false, onClick = { scrollToEdge(false) }, Modifier.align(Alignment.BottomCenter))
-    }
-}
-
-/** The preview under a previewed row: its latest lines, sender-prefixed and formatting-stripped. */
-@Composable
-private fun PreviewCard(buffer: IrcBuffer) {
-    val c = LocalFiberIrcColors.current
-    val lines = buffer.lines.takeLast(3)
-    Box(
-        Modifier.fillMaxWidth().background(c.background).padding(start = Grid.textKeyline, end = Grid.margin, top = 2.dp, bottom = 6.dp)
-            .testTag("bufferPreview").semantics { contentDescription = "Preview of ${buffer.name}" },
-    ) {
-        Text(
-            if (lines.isEmpty()) {
-                "No messages yet"
-            } else lines.joinToString("\n") { line ->
-                val text = IrcFormatting.strip(line.text)
-                if (line.sender != null) "${line.sender}: $text" else text
-            },
-            color = c.textSecondary,
-            fontSize = 13.sp,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

@@ -38,7 +38,7 @@ import org.junit.runner.RunWith
 
 /**
  * The hub shell over a [TestSession] (real `IrcClient`s on fake transports, real `SiteApi` on a local
- * [FakeSiteServer]): the tab bar in rail order, the server strip, preview-then-open rows, per-tab badges,
+ * [FakeSiteServer]): the tab bar in rail order, the server strip, one-tap rows, per-tab badges,
  * and no lost or duplicated messages across a socket kill.
  */
 @RunWith(AndroidJUnit4::class)
@@ -143,10 +143,9 @@ class HubShellTest {
     private fun hubRows(name: String) =
         compose.onAllNodes(hasContentDescription(name) and hasAnyAncestor(hasTestTag("bufferList")))
 
-    /** Hub: tap the row to preview it, tap the previewed row again to open its thread. */
+    /** Hub: one tap on the row opens its thread. */
     private fun openThread(name: String) {
         waitFor("row '$name'") { hubRows(name).fetchSemanticsNodes().isNotEmpty() }
-        hubRows(name).onFirst().performClick()
         hubRows(name).onFirst().performClick()
         waitForTitle(name)
     }
@@ -178,7 +177,7 @@ class HubShellTest {
         waitFor("home list") { hubRows("#random").fetchSemanticsNodes().isNotEmpty() }
     }
     /**
-     * The pitch's tap tour: the strip filters servers, a row previews then opens its thread, the stack survives
+     * The pitch's tap tour: the strip filters servers, one tap opens a row's thread, the stack survives
      * tab switches, People and Activity badge and open, and the Voice tab lists (empty here — no voice account).
      */
     @Test
@@ -202,9 +201,7 @@ class HubShellTest {
         ).performClick()
         waitFor("home list") { hubRows("#general").fetchSemanticsNodes().isNotEmpty() }
 
-        // Preview, then the thread; the thread survives a tab switch and Back returns to the list.
-        hubRows("#general").onFirst().performClick()
-        waitFor("preview") { compose.onAllNodesWithTag("bufferPreview").fetchSemanticsNodes().isNotEmpty() }
+        // One tap opens the thread; it survives a tab switch and Back returns to the list.
         hubRows("#general").onFirst().performClick()
         waitForTitle("#general")
         openTab(HubTab.PEOPLE)
