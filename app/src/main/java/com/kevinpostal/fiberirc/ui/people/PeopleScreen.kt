@@ -2,6 +2,8 @@ package com.kevinpostal.fiberirc.ui.people
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +42,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +67,7 @@ import com.kevinpostal.fiberirc.data.calls.CallState
 import com.kevinpostal.fiberirc.data.calls.callLabel
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.people.DirectoryKind
+import com.kevinpostal.fiberirc.data.people.contactKey
 import com.kevinpostal.fiberirc.data.people.DirectoryLast
 import com.kevinpostal.fiberirc.data.people.DirectoryRow
 import com.kevinpostal.fiberirc.data.people.PeopleFilter
@@ -112,13 +116,18 @@ fun PeopleAvailabilityRefresh(
     people: PeopleStore,
     rows: List<DirectoryRow>,
 ) {
-    LaunchedEffect(rows) {
-        people.refreshAvailability(rows.flatMap { row -> row.memberRefs() })
+    // Re-probe when the set of people changes (not on every IRC revision), and every 60 s on the
+    // latest rows (the loop reads them through rememberUpdatedState, not the first composition's).
+    val members = rows.flatMap { row -> row.memberRefs() }
+    val memberKeys = members.map { contactKey(it.networkId, it.nick) }.distinct().sorted()
+    val latest by rememberUpdatedState(members)
+    LaunchedEffect(memberKeys) {
+        people.refreshAvailability(latest)
     }
     LaunchedEffect(people) {
         while (true) {
             kotlinx.coroutines.delay(60_000)
-            people.refreshAvailability(rows.flatMap { row -> row.memberRefs() })
+            people.refreshAvailability(latest)
         }
     }
 }
@@ -230,8 +239,10 @@ fun PeopleScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin),
         )
+        // One line of chips that scrolls sideways when the counts or the font scale outgrow the width.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = 8.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = Grid.margin, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             for (f in PeopleFilter.values()) {
@@ -246,6 +257,8 @@ fun PeopleScreen(
                                 PeopleFilter.UNREAD -> stringResource(R.string.people_filter_unread)
                                 PeopleFilter.WAITING -> stringResource(R.string.people_filter_waiting)
                             } + " ${counts[f] ?: 0}",
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     },
                     modifier = Modifier.testTag(
@@ -485,8 +498,9 @@ private fun PersonRow(
         enableDismissFromStartToEnd = true,
         enableDismissFromEndToStart = true,
         backgroundContent = {
+            // Material reports Settled (not null) at rest: paint only while a swipe is under way.
             val direction = state.dismissDirection
-            if (direction != null) {
+            if (direction != SwipeToDismissBoxValue.Settled) {
                 val (label, color) = when (direction) {
                     SwipeToDismissBoxValue.StartToEnd ->
                         if (friend != null) context.getString(R.string.people_remove) to c.error
@@ -508,6 +522,7 @@ private fun PersonRow(
     ) {
         Row(
             Modifier.fillMaxWidth()
+                .background(c.background)
                 .clickable { onOpenPerson(row.key) }
                 .padding(horizontal = Grid.margin, vertical = 8.dp)
                 .testTag("person.${row.primary.net.networkId}.${row.primary.nick}"),

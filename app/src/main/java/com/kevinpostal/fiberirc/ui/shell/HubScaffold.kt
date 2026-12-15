@@ -164,11 +164,17 @@ fun HubScaffold(
     val answeredCall by calls.active.collectAsState()
     val callIntent by calls.localIntent.collectAsState()
     val callScope = rememberCoroutineScope()
+    var shownCallRoom by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(answeredCall?.id) {
         val call = answeredCall
         if (call?.roomId != null && callIntent == call.id) {
             router.select(HubTab.VOICE)
             router.push(HubRoute.Room(call.roomId))
+            shownCallRoom = call.roomId
+        } else if (call == null) {
+            // The call ended: its room is deleted, so its screen would only read "unavailable".
+            shownCallRoom?.let { router.dropRoom(it) }
+            shownCallRoom = null
         }
     }
 
@@ -395,7 +401,8 @@ fun HubScaffold(
                 val roomName = voiceState.session?.roomId?.let { rid ->
                     voiceState.snapshot?.rooms?.firstOrNull { it.id == rid }?.name
                 }
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                // Centered: the system heads-up for the same call sits at the top of the screen.
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     com.kevinpostal.fiberirc.ui.calls.IncomingCallCard(
                         call = ringing,
                         currentRoomName = roomName,
@@ -427,6 +434,8 @@ fun HubScaffold(
                     )
                 }
             }
+            // Toasts sit at the bottom of the content area, above the Live pill and navigation bar.
+            SnackbarHost(hostState = toasts.host, modifier = Modifier.align(Alignment.BottomCenter))
         }
         // The pitch's persistent Live pill: the same owned session on every tab, with mute/leave from any
         // tab (leaving kills the one session everywhere). The Voice tab keeps its dot too. Call rooms
@@ -492,9 +501,6 @@ fun HubScaffold(
 
     LaunchedEffect(calls) {
         calls.toasts.collect { text -> toasts.show(text) }
-    }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-        SnackbarHost(hostState = toasts.host)
     }
 
     if (switcherOpen) {

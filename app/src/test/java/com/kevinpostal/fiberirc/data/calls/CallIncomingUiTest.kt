@@ -125,6 +125,14 @@ class CallIncomingUiTest {
     }
 
     @Test
+    fun appInFrontNeverLaunchesTheFullScreenActivity() {
+        assertFalse(CallNotificationPolicy.useFullScreenIntent(33, appInForeground = true) { true })
+        assertFalse(CallNotificationPolicy.useFullScreenIntent(34, appInForeground = true) { true })
+        assertTrue(CallNotificationPolicy.useFullScreenIntent(33, appInForeground = false) { error("not asked below 34") })
+        assertFalse(CallNotificationPolicy.useFullScreenIntent(34, appInForeground = false) { false })
+    }
+
+    @Test
     fun ringingPushCarriesExpiryForTheNotificationTimeout() = runTest {
         val backend = PushFakeBackend()
         val (center, tones) = center(backend)

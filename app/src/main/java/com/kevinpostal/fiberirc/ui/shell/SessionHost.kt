@@ -201,9 +201,12 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
             }
         }
     }
-    VoiceDock(deps.voice, open = { routes += SessionRoute.Audio() }, onCameraToggle = {
-        deps.voice.perform { deps.voice.setCameraEnabled(!(deps.voice.state.value.session?.camera == true)) }
-    })
+    // The hub draws its own Live pill above the tab bar; this dock covers the routed screens laid over it.
+    if (routes.isNotEmpty()) {
+        VoiceDock(deps.voice, open = { routes += SessionRoute.Audio() }, onCameraToggle = {
+            deps.voice.perform { deps.voice.setCameraEnabled(!(deps.voice.state.value.session?.camera == true)) }
+        })
+    }
     }
     viewer?.let { v -> ImageViewerScreen(v.url, v.source, deps.media, onClose = { viewer = null }) }
     EncryptionSessionHost(

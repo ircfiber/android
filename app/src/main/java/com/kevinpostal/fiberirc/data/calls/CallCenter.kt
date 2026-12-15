@@ -270,6 +270,9 @@ class CallCenter(
             v.join(roomId)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
+            // App checks (IllegalStateException) carry fixed text; SDK messages can carry URLs, so class only.
+            android.util.Log.w("FiberIRC/calls", "call room join failed: ${e.javaClass.simpleName}" +
+                if (e is IllegalStateException) ": ${e.message}" else "")
             // The room can be missing from a stale snapshot: one refresh + retry.
             try {
                 v.refresh()

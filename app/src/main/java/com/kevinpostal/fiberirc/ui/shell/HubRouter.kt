@@ -67,6 +67,11 @@ class HubRouter {
         return false
     }
 
+    /** Removes [roomId]'s room screen from every stack (an ended call's room no longer exists). */
+    fun dropRoom(roomId: String) {
+        stacks = stacks.mapValues { (_, stack) -> stack.filterNot { it is HubRoute.Room && it.roomId == roomId } }
+    }
+
     /**
      * A row tap on the current tab: the first tap previews the row (false), tapping the previewed row again
      * opens its thread (true; the caller pushes it via [openThread]). Tapping another row moves the preview.

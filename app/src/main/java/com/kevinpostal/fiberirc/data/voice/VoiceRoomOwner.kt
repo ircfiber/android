@@ -106,7 +106,17 @@ class VoiceRoomOwner(
         object : com.kevinpostal.fiberirc.data.calls.CallVoice {
             override suspend fun join(roomId: String) {
                 this@VoiceRoomOwner.join(roomId)
+                // The admitted session reads `joining` (cannot speak) until the SFU activation lands:
+                // poll the snapshot up to 5 s, then unmute. A refusal leaves the call up, muted.
+                var tries = 0
+                while (tries++ < 10) {
+                    val s = state.value.session
+                    if (s?.status == VoiceSessionStatus.CONNECTED && s.canSpeak) break
+                    delay(500)
+                    refreshNow()
+                }
                 runCatching { setMuted(false) }
+                    .onFailure { android.util.Log.w("FiberIRC/voice", "call unmute failed: ${it.javaClass.simpleName}") }
             }
             override suspend fun leave(roomId: String) {
                 leave()
@@ -171,6 +181,8 @@ class VoiceRoomOwner(
             val authoritative = newestVoiceSession(current, snapshot.session)
             if (current != null && current.ownedByThisClient && !state.value.pending &&
                 snapshot.available && (authoritative == null || authoritative.id != current.id || !authoritative.ownedByThisClient || authoritative.status == VoiceSessionStatus.REVOKING)) {
+                android.util.Log.w("FiberIRC/voice", "snapshot ended the session: present=${authoritative != null} " +
+                    "same=${authoritative?.id == current.id} owned=${authoritative?.ownedByThisClient} status=${authoritative?.status}")
                 ++generation; ++captureGeneration; closeRoom(); service?.finish(); service = null; micQualified = false
                 _state.update { it.copy(snapshot = snapshot, session = authoritative, phase = "disconnected", muted = true,
                     error = authoritative?.reason ?: "Voice session ended or was replaced", speakers = emptySet()) }

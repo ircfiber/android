@@ -77,6 +77,13 @@ object CallNotificationPolicy {
      */
     fun canUseFullScreenIntent(sdkInt: Int, granted: () -> Boolean): Boolean =
         sdkInt < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || granted()
+
+    /**
+     * The lock-screen activity is for a backgrounded or killed app. In front, the in-app incoming card
+     * already shows; a full-screen launch would cover it and swallow the tap meant for Accept.
+     */
+    fun useFullScreenIntent(sdkInt: Int, appInForeground: Boolean, granted: () -> Boolean): Boolean =
+        !appInForeground && canUseFullScreenIntent(sdkInt, granted)
 }
 
 /**
@@ -132,8 +139,8 @@ object CallNotifications {
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
             .setContentTitle(context.getString(R.string.call_incoming_from, call.nick))
             .setContentText(context.getString(R.string.call_is_calling))
-            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, decline, answer))
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOngoing(true)
             .setAutoCancel(false)
             .setContentIntent(fullScreen)
@@ -141,11 +148,20 @@ object CallNotifications {
             builder.setTimeoutAfter(it)
         }
         val manager = context.getSystemService(NotificationManager::class.java)
-        if (manager != null && CallNotificationPolicy.canUseFullScreenIntent(Build.VERSION.SDK_INT) {
+        val inFront = androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.currentState
+            .isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        if (manager != null && CallNotificationPolicy.useFullScreenIntent(Build.VERSION.SDK_INT, inFront) {
                 manager.canUseFullScreenIntent()
             }
         ) {
-            builder.setFullScreenIntent(fullScreen, true)
+            // The system posts CallStyle only alongside a full-screen intent (or a foreground service).
+            builder.setStyle(NotificationCompat.CallStyle.forIncomingCall(person, decline, answer))
+                .setFullScreenIntent(fullScreen, true)
+        } else {
+            // In front (the in-app card shows) or without the full-screen grant: a heads-up with the
+            // same Decline/Answer actions.
+            builder.addAction(0, context.getString(R.string.call_decline), decline)
+                .addAction(0, context.getString(R.string.call_accept), answer)
         }
         NotificationManagerCompat.from(context).notify(null, id, builder.build())
         return true
