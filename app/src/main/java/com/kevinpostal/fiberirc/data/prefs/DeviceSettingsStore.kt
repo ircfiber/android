@@ -41,6 +41,11 @@ data class DeviceSettings(
     val composeStyleLast: ComposeStyle = ComposeStyle.Default,
     /** Last-used styles, most recent first; at most [MAX_RECENTS]. */
     val composeStyleRecents: List<ComposeStyleRecent> = emptyList(),
+    /**
+     * The composer's encryption lock (Settings → Encryption). Off by default: most people never encrypt, and a stray
+     * tap on the lock turned encryption on for new users. A conversation already encrypted keeps its lock.
+     */
+    val encryptionLockInComposer: Boolean = false,
     // Device
     /** Keeps the screen on in chat (`FLAG_KEEP_SCREEN_ON`; iOS `isIdleTimerDisabled`). */
     val preventAutoLock: Boolean = false,
@@ -112,6 +117,7 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
                 composeStyle = json("composeStyle", ComposeStyle.serializer()) ?: d.composeStyle,
                 composeStyleLast = json("composeStyleLast", ComposeStyle.serializer()) ?: d.composeStyleLast,
                 composeStyleRecents = json("composeStyleRecents", RECENTS) ?: d.composeStyleRecents,
+                encryptionLockInComposer = b("encryptionLockInComposer", d.encryptionLockInComposer),
                 preventAutoLock = b("preventAutoLock", d.preventAutoLock),
                 autoCapitalization = b("autoCapitalization", d.autoCapitalization),
                 openLinksInApp = b("openLinksInApp", d.openLinksInApp),
@@ -146,6 +152,7 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
         e.putString(key("composeStyle"), SiteJson.encodeToString(ComposeStyle.serializer(), s.composeStyle))
         e.putString(key("composeStyleLast"), SiteJson.encodeToString(ComposeStyle.serializer(), s.composeStyleLast))
         e.putString(key("composeStyleRecents"), SiteJson.encodeToString(RECENTS, s.composeStyleRecents))
+        b("encryptionLockInComposer", s.encryptionLockInComposer)
         b("preventAutoLock", s.preventAutoLock)
         b("autoCapitalization", s.autoCapitalization)
         b("openLinksInApp", s.openLinksInApp)

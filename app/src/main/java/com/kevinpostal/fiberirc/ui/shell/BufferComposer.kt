@@ -291,8 +291,10 @@ fun BufferComposer(
         onEncryption = { controller.navigation.conversationEncryption(client, buffer) },
     )
 
-    // Encryption (bouncer networks of a signed-in account): the lock, its state line, audience and unlock.
+    // Encryption (bouncer networks of a signed-in account): the lock, its state line, audience and unlock. The lock
+    // shows when Settings → Encryption turns it on, or while this conversation encrypts (so it can be turned off).
     val encryption = rememberComposerEncryption(controller.manager.e2ee, client, buffer, deps.bufferPrefs, revision)
+        ?.takeIf { device.encryptionLockInComposer || it.lock != com.kevinpostal.fiberirc.data.e2ee.ComposerLock.Off }
     var lockError by remember(buffer) { mutableStateOf<String?>(null) }
     var audienceOpen by remember(buffer) { mutableStateOf(false) }
     var unlockOpen by remember { mutableStateOf(false) }

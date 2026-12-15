@@ -21,7 +21,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.collectAsState
+import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -98,21 +100,42 @@ internal typealias RowContent = @Composable () -> Unit
  * encryption is locked only the non-secret shell (status, unlock, device id) is usable.
  */
 @Composable
-fun EncryptionSettingsScreen(service: E2eeService?, api: SiteApi, onBack: () -> Unit) {
+fun EncryptionSettingsScreen(service: E2eeService?, api: SiteApi, deviceSettings: DeviceSettingsStore, onBack: () -> Unit) {
     var page by rememberSaveable { mutableStateOf(EncryptionPage.MAIN) }
     if (service == null) {
-        SettingsScaffold(title = "Encryption", onBack = onBack, message = "End-to-end encryption is available for the networks of your ircfiber.com account.") {}
+        SettingsScaffold(title = "Encryption", onBack = onBack, message = "End-to-end encryption is available for the networks of your ircfiber.com account.") {
+            composerLockSection(deviceSettings)
+        }
         return
     }
     when (page) {
-        EncryptionPage.MAIN -> EncryptionMain(service, api, onLink = { page = it }, onBack = onBack)
+        EncryptionPage.MAIN -> EncryptionMain(service, api, deviceSettings, onLink = { page = it }, onBack = onBack)
         EncryptionPage.LINK_OFFER -> LinkOfferScreen(service, onBack = { page = EncryptionPage.MAIN })
         EncryptionPage.LINK_ACCEPT -> LinkAcceptScreen(service, onBack = { page = EncryptionPage.MAIN })
     }
 }
 
+/**
+ * The composer's encryption lock, off by default: most people never encrypt, and a stray tap on the lock turned
+ * encryption on for new users. A conversation that is already encrypted keeps its lock either way.
+ */
+private fun LazyListScope.composerLockSection(deviceSettings: DeviceSettingsStore) {
+    settingsSection(
+        key = "composerLock",
+        footer = "Shows the lock in the message bar, where it turns encryption on for a conversation. Conversations that are already encrypted keep their lock.",
+        rows = listOf<RowContent>(
+            {
+                val device by deviceSettings.settings.collectAsState()
+                SettingsSwitchRow("Encryption Lock in Chats", checked = device.encryptionLockInComposer) { on ->
+                    deviceSettings.update { it.copy(encryptionLockInComposer = on) }
+                }
+            },
+        ),
+    )
+}
+
 @Composable
-private fun EncryptionMain(service: E2eeService, api: SiteApi, onLink: (EncryptionPage) -> Unit, onBack: () -> Unit) {
+private fun EncryptionMain(service: E2eeService, api: SiteApi, deviceSettings: DeviceSettingsStore, onLink: (EncryptionPage) -> Unit, onBack: () -> Unit) {
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -194,6 +217,7 @@ private fun EncryptionMain(service: E2eeService, api: SiteApi, onLink: (Encrypti
     fun saveDefaults(next: E2eeDefaults) = op("Setting not saved") { service.setDefaults(next) }
 
     SettingsScaffold(title = "Encryption", onBack = onBack) {
+        composerLockSection(deviceSettings)
         // ── status ──
         settingsSection(
             key = "status",

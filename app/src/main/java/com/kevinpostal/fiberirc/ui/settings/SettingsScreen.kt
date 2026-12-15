@@ -139,7 +139,7 @@ fun SettingsFlow(
         }
         SettingsRoute.HIGHLIGHTS -> HighlightWordsScreen(accountSettings, notificationPolicy, onBack = pop)
         SettingsRoute.BLOCKED -> BlockedUsersScreen(blockList, onBack = pop)
-        SettingsRoute.ENCRYPTION -> EncryptionSettingsScreen(sessionActions.e2ee, api, onBack = pop)
+        SettingsRoute.ENCRYPTION -> EncryptionSettingsScreen(sessionActions.e2ee, api, deviceSettings, onBack = pop)
     }
 }
 
