@@ -79,6 +79,7 @@ internal const val RUNTIME_DOCUMENT = "runtime.html"
  */
 enum class E2eeOp(val wire: String) {
     Bootstrap("bootstrap"),
+    Transport("transport"),
     SetContext("setContext"),
     Status("status"),
     Policy("policy"),
@@ -135,6 +136,7 @@ enum class E2eeHostOp(val wire: String) {
     PrefsSetLocal("prefs.setLocal"),
     IrcSendWho("irc.sendWho"),
     TransportSendWire("transport.sendWire"),
+    TransportWatchPeers("transport.watchPeers"),
     PasskeyPrf("passkey.prf"),
     ;
 

@@ -23,7 +23,7 @@ class E2eeEventsFramesTest {
         assertTrue(types("""{"type":"mls_commit"""").isEmpty())
         assertTrue(types("""{"type":1,"x":"mls_commit"}""").isEmpty())
         assertEquals(
-            setOf("mls_commit", "mls_welcome", "mls_join_request", "mls_device_removed", "mls_device_reset", "mls_link"),
+            setOf("mls_commit", "mls_welcome", "mls_join_request", "mls_device_removed", "mls_device_reset", "mls_link", "mls_peers"),
             MLS_EVENT_TYPES,
         )
     }

@@ -401,6 +401,8 @@ class E2eeService(
                 // A rebuilt runtime's status isn't current until its reconnect context lands (below).
                 contextSettled = !rebuild
                 adoptStatus(gen, status)
+                // A WebView reload loses the runtime's transport state: resend the socket's current state.
+                reportTransport(events.transportEpoch, events.isOpen, events.transportPushReady)
             } catch (e: E2eeBridgeException) {
                 if (runtime === rt) {
                     Log.w(TAG, "encryption bootstrap failed: ${e.code}")
@@ -525,6 +527,8 @@ class E2eeService(
             // Pub/sub events since the last connection are lost: reconcile held groups, then resubmit rows.
             scheduleContext(0, reconnect = true, resubmit = true)
         }
+
+        override fun onTransport(epoch: Long, open: Boolean, pushReady: Boolean) = reportTransport(epoch, open, pushReady)
 
         override fun onEvents(events: List<JsonObject>) {
             val queue = eventQueue ?: return
@@ -722,6 +726,7 @@ class E2eeService(
             E2eeHostOp.PrefsSetLocal -> setLocalPref(args)
             E2eeHostOp.IrcSendWho -> sendWho(args)
             E2eeHostOp.TransportSendWire -> sendWire(args)
+            E2eeHostOp.TransportWatchPeers -> watchPeers(args)
             E2eeHostOp.PasskeyPrf -> passkeyPrf(args)
             else -> storageCall(call.op, args, call.generation)
         }
@@ -956,6 +961,31 @@ class E2eeService(
         return JsonNull
     }
 
+    /**
+     * `transport.watchPeers`: replaces the peer-push watch set of one network on the events socket. Writes the exact
+     * frame when the socket is open (`sent:true`); a closed socket reports `sent:false` without queueing — the
+     * runtime re-sends after the next ready. A bad shape is `bad_request`.
+     */
+    private fun watchPeers(a: JsonObject): JsonElement {
+        val watch = peersWatchOf(a) ?: throw bad("transport.watchPeers needs a networkId and up to 256 channels")
+        val sent = events.send(watch.frame())
+        return buildJsonObject { put("sent", sent) }
+    }
+
+    /**
+     * Reports the events socket's peer-push transport state to the runtime (session-less and idempotent, so no
+     * generation fence: a WebView reload that lost it gets the current state after the next bootstrap). Sent when
+     * the socket opens, turns push-ready or closes/stops, and with the socket's current state after every successful
+     * bootstrap. Error replies (an older runtime's `unknown_op`, `bad_request`) are debug-logged, never retried.
+     */
+    private fun reportTransport(epoch: Long, open: Boolean, pushReady: Boolean) {
+        val rt = runtime ?: return
+        val gen = generation
+        scope.launch {
+            sendTransportReport { rt.dispatch(gen, E2eeOp.Transport, transportArgs(epoch, open, pushReady)) }
+        }
+    }
+
     private suspend fun passkeyPrf(a: JsonObject): JsonElement {
         val mode = a.req("mode")
         if (mode != "create" && mode != "get") throw bad("mode must be create or get")
@@ -1159,6 +1189,7 @@ class E2eeService(
             val status = rt.dispatch(next, E2eeOp.Bootstrap, contextArgs(acct, reconnect = false))
             contextSettled = true
             adoptStatus(next, status)
+            reportTransport(events.transportEpoch, events.isOpen, events.transportPushReady)
         } catch (e: E2eeBridgeException) {
             Log.w(TAG, "encryption restart failed: ${e.code}")
             dropRuntime()
@@ -1212,7 +1243,7 @@ class E2eeService(
         /** Meta records holding key material or plaintext (the runtime's `SECRET_META_PREFIXES`). */
         private val SECRET_META_PREFIXES = listOf("pgp:", "sent:", "linkRx:")
 
-        private val SERVICE_OWNED_OPS = setOf(E2eeOp.Bootstrap, E2eeOp.SetContext, E2eeOp.HandleWsEvent, E2eeOp.Shutdown)
+        private val SERVICE_OWNED_OPS = setOf(E2eeOp.Bootstrap, E2eeOp.Transport, E2eeOp.SetContext, E2eeOp.HandleWsEvent, E2eeOp.Shutdown)
         private val STATUS_OPS = setOf(E2eeOp.Status, E2eeOp.SetDefaults, E2eeOp.Unlock)
 
         /** Operations that may present a passkey sheet (`passkey.prf`). */
@@ -1247,5 +1278,29 @@ class E2eeService(
             }
             return name == context.packageName
         }
+    }
+}
+
+/** The current `transport` report args (`pushReady` only with `open`). Pure: unit-tested on the JVM. */
+internal fun transportArgs(epoch: Long, open: Boolean, pushReady: Boolean): JsonObject = buildJsonObject {
+    put("epoch", epoch)
+    put("open", open)
+    put("pushReady", pushReady && open)
+}
+
+/**
+ * Runs one best-effort `transport` report; error replies (an older runtime's `unknown_op`, `bad_request`) and any
+ * other failure of the send itself are debug-logged, never retried and never thrown — a report must never fail
+ * encryption closed. Cancellation still cancels. Pure except the log sink.
+ */
+internal suspend fun sendTransportReport(send: suspend () -> Unit) {
+    try {
+        send()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: E2eeBridgeException) {
+        Log.d("E2eeService", "transport report ignored: ${e.code}")
+    } catch (e: Exception) {
+        Log.d("E2eeService", "transport report failed: ${e.javaClass.simpleName}")
     }
 }
