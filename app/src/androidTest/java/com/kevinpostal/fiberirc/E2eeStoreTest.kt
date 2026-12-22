@@ -1,6 +1,7 @@
 package com.kevinpostal.fiberirc
 
 import android.database.sqlite.SQLiteDatabase
+import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kevinpostal.fiberirc.data.e2ee.E2EE_FILES_DIR
@@ -28,6 +29,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.security.KeyStore
+import kotlin.random.Random
 
 /**
  * The account-scoped encrypted store on this device's real SQLite and Android Keystore: committed round trips,
@@ -79,6 +81,22 @@ class E2eeStoreTest {
     fun tearDown() {
         wipe(userA)
         wipe(userB)
+    }
+
+    /** Android reads at most 2 MB per row through a cursor; an MLS state with its key packages is larger than that. */
+    @Test
+    fun aStateLargerThanACursorWindowIsReadBack() = runBlocking {
+        val bytes = Random(7).nextBytes(5 * 1024 * 1024 + 123)
+        val state = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val store = open(userA)
+        store.saveMlsState(state)
+        assertEquals(state, store.loadMlsState())
+        store.close()
+        val reopened = open(userA)
+        assertEquals(state, reopened.loadMlsState())
+        reopened.saveMlsState("AQIDBA==")
+        assertEquals("AQIDBA==", reopened.loadMlsState())
+        reopened.close()
     }
 
     @Test

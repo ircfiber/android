@@ -2,6 +2,7 @@ package com.kevinpostal.fiberirc.data.e2ee
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
@@ -180,7 +181,7 @@ class E2eeStore private constructor(
 
     /** The MLS state blob (standard base64), or null on a fresh device. */
     suspend fun loadMlsState(): String? = io {
-        val sealed = d1Blob(requireDb(), "SELECT sealed FROM mls WHERE slot = ?", MLS_SLOT) ?: return@io null
+        val sealed = blob(requireDb(), "mls", "slot", MLS_SLOT) ?: return@io null
         Base64.encodeToString(unseal(sealed, aad("mls", MLS_SLOT), "MLS state"), Base64.NO_WRAP)
     }
 
@@ -349,7 +350,7 @@ class E2eeStore private constructor(
             }
             helper = h
             db = d
-            val wrapped = d1Blob(d, "SELECT value FROM header WHERE name = ?", HEADER_DATA_KEY)
+            val wrapped = blob(d, "header", "name", HEADER_DATA_KEY, "value")
             dataKey = if (wrapped == null) initialize(d) else unlockExisting(d, wrapped)
         } catch (e: E2eeRecoveryRequired) {
             closeQuietly()
@@ -397,7 +398,7 @@ class E2eeStore private constructor(
         val key = SecretKeySpec(raw, "AES")
         raw.fill(0)
         dataKey = key
-        val check = d1Blob(d, "SELECT value FROM header WHERE name = ?", HEADER_CHECK)
+        val check = blob(d, "header", "name", HEADER_CHECK, "value")
             ?: throw E2eeRecoveryRequired("encryption store key check is missing")
         if (!unseal(check, aad("header", HEADER_CHECK), "key check").contentEquals(CHECK_VALUE)) {
             throw E2eeRecoveryRequired("encryption store key check mismatch")
@@ -467,7 +468,7 @@ class E2eeStore private constructor(
     }
 
     private fun readMeta(d: SQLiteDatabase, key: String): JsonElement? {
-        val sealed = d1Blob(d, "SELECT sealed FROM meta WHERE key = ?", key) ?: return null
+        val sealed = blob(d, "meta", "key", key) ?: return null
         val text = unseal(sealed, aad("meta", key), "meta record").decodeToString()
         return try {
             Json.parseToJsonElement(text)
@@ -612,6 +613,7 @@ class E2eeStore private constructor(
         private const val HEADER_CHECK = "check"
         private val CHECK_VALUE = "ircfiber-e2ee-store-check".encodeToByteArray()
         private const val MAX_KEY_LENGTH = 1024
+        private const val BLOB_SLICE_BYTES = 512 * 1024
 
         const val PGP_OWN_KEY_META = "pgp:ownKey"
         const val PGP_OLD_KEYS_META = "pgp:oldKeys"
@@ -658,8 +660,21 @@ class E2eeStore private constructor(
             null
         }
 
-        private fun d1Blob(d: SQLiteDatabase, sql: String, arg: String): ByteArray? =
-            d.rawQuery(sql, arrayOf(arg)).use { if (it.moveToFirst()) it.getBlob(0) else null }
+        /**
+         * The value stored under [key], null without one. Read in slices: a cursor window holds 2 MB, which the MLS state
+         * (key packages, groups) outgrows within hours of use, and then a whole read fails for good. All on the one
+         * storage thread, so nothing changes in between.
+         */
+        private fun blob(d: SQLiteDatabase, table: String, keyColumn: String, key: String, valueColumn: String = "sealed"): ByteArray? {
+            fun <T> read(what: String, value: (Cursor) -> T): T? =
+                d.rawQuery("SELECT $what FROM $table WHERE $keyColumn = ?", arrayOf(key)).use { if (it.moveToFirst()) value(it) else null }
+            val out = ByteArray(read("length($valueColumn)") { it.getInt(0) } ?: return null)
+            for (at in out.indices step BLOB_SLICE_BYTES) {
+                val slice = read("substr($valueColumn, ${at + 1}, $BLOB_SLICE_BYTES)") { it.getBlob(0) }
+                (slice ?: throw SQLiteException("$table read failed")).copyInto(out, at)
+            }
+            return out
+        }
 
         /** Keys of [table] starting with [prefix], ascending: SQLite's BINARY order keeps a prefix contiguous. */
         private fun prefixedKeys(d: SQLiteDatabase, table: String, column: String, prefix: String): List<String> {
