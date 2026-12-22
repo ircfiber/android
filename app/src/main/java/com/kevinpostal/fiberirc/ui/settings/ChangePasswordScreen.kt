@@ -1,14 +1,14 @@
 package com.kevinpostal.fiberirc.ui.settings
 
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.NavTextButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,7 +19,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -29,7 +28,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.kevinpostal.fiberirc.data.api.SiteApi
 import com.kevinpostal.fiberirc.data.api.changePassword
 import com.kevinpostal.fiberirc.data.irc.LinkOpener
-import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.launch
 
@@ -80,7 +78,7 @@ fun ChangePasswordScreen(api: SiteApi, baseUrl: String, openLinksInApp: Boolean,
 
     @Composable
     fun field(value: String, placeholder: String, last: Boolean, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
-        TextField(
+        OutlinedTextField(
             value = value,
             onValueChange = onChange,
             placeholder = { Text(placeholder) },
@@ -93,22 +91,14 @@ fun ChangePasswordScreen(api: SiteApi, baseUrl: String, openLinksInApp: Boolean,
                 imeAction = if (last) ImeAction.Done else ImeAction.Next,
             ),
             keyboardActions = KeyboardActions(onDone = { save() }),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Color.Transparent,
-                unfocusedContainerColor = Color.Transparent,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                focusedTextColor = c.chatText,
-                unfocusedTextColor = c.chatText,
-            ),
-            modifier = modifier.fillMaxWidth().padding(horizontal = Grid.unit),
+            modifier = modifier.fillMaxWidth(),
         )
     }
 
     SettingsScaffold(
         title = "Change Password",
         onBack = onBack,
-        actions = { TextButton(onClick = ::save, enabled = !saving) { Text("Save") } },
+        actions = { NavTextButton("Save", ::save, prominent = true, enabled = !saving) },
     ) {
         settingsSection(
             key = "fields",
@@ -137,7 +127,7 @@ fun ChangePasswordScreen(api: SiteApi, baseUrl: String, openLinksInApp: Boolean,
         AlertDialog(
             onDismissRequest = { ended = null; onBack() },
             title = { Text("Password Changed") },
-            text = if (n > 0) ({ Text("Signed out of $n other sessions.") }) else null,
+            text = if (n > 0) ({ AlertMessage("Signed out of $n other sessions.") }) else null,
             confirmButton = { TextButton(onClick = { ended = null; onBack() }) { Text("OK") } },
         )
     }

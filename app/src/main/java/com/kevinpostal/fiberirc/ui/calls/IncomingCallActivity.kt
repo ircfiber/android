@@ -58,8 +58,11 @@ class IncomingCallActivity : ComponentActivity() {
             }
         }
 
+        val appearance = deps.displaySettings.appearance
         setContent {
-            FiberIrcTheme {
+            // The user's chosen appearance, through the same theme entry point as MainActivity.
+            val look by appearance.collectAsState()
+            FiberIrcTheme(look) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = LocalFiberIrcColors.current.background,

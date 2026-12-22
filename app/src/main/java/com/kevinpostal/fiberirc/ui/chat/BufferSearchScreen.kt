@@ -3,26 +3,17 @@ package com.kevinpostal.fiberirc.ui.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -36,16 +27,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcClientListener
@@ -55,14 +45,22 @@ import com.kevinpostal.fiberirc.data.prefs.AccountSettingsStore
 import com.kevinpostal.fiberirc.data.prefs.BlockListStore
 import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
 import com.kevinpostal.fiberirc.data.prefs.TimestampFormat
+import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.NavBackButton
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.OutlinedButton
+import com.kevinpostal.fiberirc.ui.components.SearchField
+import com.kevinpostal.fiberirc.ui.components.Separator
+import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import com.kevinpostal.fiberirc.ui.theme.nickColor
-import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlinx.coroutines.delay
 
 /** Page requests one "Search older messages" run may send. */
 private const val OLDER_PAGE_BUDGET = 10
@@ -164,44 +162,30 @@ fun BufferSearchScreen(
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
 
-    Scaffold(
-        topBar = {
-            TextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search ${buffer.name}") },
-                leadingIcon = {
-                    IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-                trailingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = colors.panel,
-                    unfocusedContainerColor = colors.panel,
-                ),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "bufferSearchField" },
-            )
-        },
-        containerColor = colors.background,
-    ) { padding ->
-        val blank = query.isBlank()
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
+    val blank = query.isBlank()
+    Column(Modifier.fillMaxSize().background(colors.background)) {
+        NavBar(
+            "Search",
+            leading = { NavBackButton(onClose) },
+            below = {
+                SearchField(
+                    query,
+                    { query = it },
+                    "Search ${buffer.name}",
+                    Modifier.padding(horizontal = Grid.margin, vertical = Grid.unit).focusRequester(focus).testTag("bufferSearchField"),
+                )
+            },
+        )
+        if (results.isEmpty() && blank) {
+            Box(Modifier.weight(1f).fillMaxWidth().imePadding(), contentAlignment = Alignment.Center) { EmptyText("Search the messages in ${buffer.name}.") }
+            return@Column
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = LocalBottomBarInset.current)) {
             items(results) { match ->
                 ResultRow(match, display.timestampFormat, device.showSeconds) { onSelect(match.line) }
-                HorizontalDivider(color = colors.borderDark)
+                Separator(start = Grid.margin, color = colors.borderDark)
             }
-            if (results.isEmpty()) {
-                item {
-                    Text(
-                        if (blank) "Search the messages in ${buffer.name}." else "No messages match “$query”.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(24.dp),
-                    )
-                }
-            }
+            if (results.isEmpty()) item { EmptyText("No messages match “$query”.", Modifier.padding(vertical = Grid.section)) }
             if (!blank) {
                 item {
                     chromeRevision // the footer follows the link and paging state
@@ -217,23 +201,18 @@ fun BufferSearchScreen(
                         else -> note = "Only messages on this device are searched."
                     }
                     // With no results the empty state says so; the footer keeps the note and the older-history control.
-                    val count = if (results.isEmpty()) null else "${results.size} results"
+                    val count = if (results.isEmpty()) null else if (results.size == 1) "1 result" else "${results.size} results"
                     val status = listOfNotNull(count, note).joinToString(" · ")
                     Column(
-                        Modifier.fillMaxWidth().padding(12.dp),
+                        Modifier.fillMaxWidth().padding(Grid.margin),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(Grid.gutter),
                     ) {
                         if (status.isNotEmpty()) {
-                            Text(
-                                status,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textTertiary,
-                                textAlign = TextAlign.Center,
-                            )
+                            Text(status, style = MaterialTheme.typography.labelMedium, color = colors.textTertiary, textAlign = TextAlign.Center)
                         }
                         if (canPage) {
-                            FilledTonalButton(onClick = {
+                            OutlinedButton(onClick = {
                                 pagingOlder = true
                                 olderPagesLeft = OLDER_PAGE_BUDGET
                                 resultsBeforeOlder = results.size
@@ -246,6 +225,17 @@ fun BufferSearchScreen(
             }
         }
     }
+}
+
+@Composable
+private fun EmptyText(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = LocalFiberIrcColors.current.textSecondary,
+        textAlign = TextAlign.Center,
+        modifier = modifier.fillMaxWidth().padding(horizontal = Grid.section),
+    )
 }
 
 /** One search result: sender and time, then the message around the match with every match marked. */
@@ -271,9 +261,9 @@ private fun ResultRow(match: BufferSearch.Match, format: TimestampFormat, showSe
             .fillMaxWidth()
             .background(colors.background)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = Grid.margin, vertical = Grid.gutter)
             .semantics { contentDescription = listOf(sender, match.text).filter { it.isNotEmpty() }.joinToString(": ") },
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(Grid.unit),
     ) {
         Text(header, style = typography.labelMedium)
         Text(body, style = typography.bodyMedium, color = colors.chatText, maxLines = 3, overflow = TextOverflow.Ellipsis)

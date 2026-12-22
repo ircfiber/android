@@ -204,7 +204,7 @@ class SettingsE2eTest {
             body = """{"displayPrefs":{"displayPrefsSet":true,"showTimestamps":false,"showUserIcons":true}}""",
         )
         compose.onNodeWithText("Display").performClick()
-        waitForText("MESSAGE LAYOUT")
+        waitForText("Message Layout")
 
         scrollTo("Show Timestamps")
         switchOf("Show Timestamps").assertIsOn()
@@ -275,7 +275,7 @@ class SettingsE2eTest {
         assertEquals(2, requestsTo("POST", "/api/me/password").size)
         compose.onNodeWithText("OK").performClick()
         // Popped back to Account.
-        waitForText("IRC ACCOUNT")
+        waitForText("IRC Account")
         compose.onNodeWithText("Password Changed").assertDoesNotExist()
     }
 
@@ -406,7 +406,7 @@ class SettingsE2eTest {
         val policy = session.deps.notificationPolicy
         try {
             compose.onNodeWithText("Notifications").performClick()
-            waitForText("NOTIFY ME ABOUT")
+            waitForText("Notify Me About")
             compose.onNodeWithTag("notifications.preset.focused").assert(hasContentDescription("Selected"))
 
             compose.onNodeWithTag("notifications.preset.everything").performClick()
@@ -463,7 +463,7 @@ class SettingsE2eTest {
         assertTrue(updates.state.value is UpdateState.Available)
         assertNull(updates.notice.value)
         assertEquals("apk:$NEWER_CODE", updatesPrefs.getString(AppUpdates.KEY_LAST_OFFERED_RELEASE, null))
-        waitForText("Version 1.0.2 available")
+        waitForText("Update available")
         row.assertHasClickAction()
 
         // A manual recheck ignores the suppression and offers the same release again.
@@ -509,7 +509,8 @@ class SettingsE2eTest {
         compose.onNodeWithText(UpdateTexts.UP_TO_DATE).assertDoesNotExist()
         compose.onNodeWithTag(UpdateTags.PRIMARY).performClick()
         waitForNoUpdateDialog()
-        waitForText("Couldn't check")
+        compose.waitUntil(timeoutMillis = 5_000) { updates.state.value is UpdateState.Unavailable }
+        row.assertHasClickAction()
 
         apkLookup = { ApkRelease(NEWER_CODE, "1.0.2", Build.VERSION.SDK_INT + 1, PINNED_APK_URL) }
         row.performClick()

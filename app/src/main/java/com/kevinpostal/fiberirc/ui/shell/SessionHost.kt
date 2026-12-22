@@ -1,22 +1,22 @@
 package com.kevinpostal.fiberirc.ui.shell
 
+import android.content.Context
 import android.util.LruCache
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.Column
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -34,8 +34,12 @@ import com.kevinpostal.fiberirc.data.irc.MediaItem
 import com.kevinpostal.fiberirc.data.irc.MediaLinks
 import com.kevinpostal.fiberirc.data.media.MediaNetwork
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
+import com.kevinpostal.fiberirc.ui.actions.Uploads
 import com.kevinpostal.fiberirc.ui.chat.BufferSearchScreen
 import com.kevinpostal.fiberirc.ui.chat.ChatLink
+import com.kevinpostal.fiberirc.ui.components.PageSheet
+import com.kevinpostal.fiberirc.ui.encryption.ConversationEncryptionScreen
+import com.kevinpostal.fiberirc.ui.encryption.EncryptionSessionHost
 import com.kevinpostal.fiberirc.ui.management.ChannelInfoScreen
 import com.kevinpostal.fiberirc.ui.management.ChannelListScreen
 import com.kevinpostal.fiberirc.ui.management.ChannelModeListScreen
@@ -46,19 +50,25 @@ import com.kevinpostal.fiberirc.ui.management.ReorderScreen
 import com.kevinpostal.fiberirc.ui.management.WhoisScreen
 import com.kevinpostal.fiberirc.ui.media.ImageViewerScreen
 import com.kevinpostal.fiberirc.ui.media.InlineMediaCard
-import com.kevinpostal.fiberirc.ui.voice.VoiceRoomScreen
-import com.kevinpostal.fiberirc.ui.voice.VoiceRoomsScreen
-import com.kevinpostal.fiberirc.ui.voice.fiberVoiceClient
 import com.kevinpostal.fiberirc.ui.media.MediaTap
 import com.kevinpostal.fiberirc.ui.media.mediaTap
 import com.kevinpostal.fiberirc.ui.settings.BlockedUsersScreen
 import com.kevinpostal.fiberirc.ui.settings.SettingsFlow
 import com.kevinpostal.fiberirc.ui.settings.SettingsRoute
-import com.kevinpostal.fiberirc.ui.encryption.ConversationEncryptionScreen
-import com.kevinpostal.fiberirc.ui.encryption.EncryptionSessionHost
+import com.kevinpostal.fiberirc.ui.voice.VoiceRoomScreen
+import com.kevinpostal.fiberirc.ui.voice.VoiceRoomsScreen
+import com.kevinpostal.fiberirc.ui.voice.fiberVoiceClient
 
-/** A screen pushed over the shell (iOS pushes or presents these over the session). */
+/** A screen over the shell: pushed on the current tab under the tab bar, or presented as a [PageSheet] when [isSheet]. */
 private sealed interface SessionRoute {
+    /** iOS presents these modally; the others it pushes. */
+    val isSheet: Boolean
+        get() = when (this) {
+            is Network, is BrowseChannels, is Whois, is DisplayOptions, ConversationCleanup, is ChannelInfo, is Reorder,
+            is ConversationEncryption -> true
+            is Settings, is BanList, is Search, BlockedUsers, is Audio -> false
+        }
+
     data class Settings(val start: SettingsRoute = SettingsRoute.ROOT) : SessionRoute
     data class Network(val info: NetworkInfo?, val prefill: NetworkPrefill?) : SessionRoute
     data class BrowseChannels(val client: IrcClient) : SessionRoute
@@ -75,38 +85,46 @@ private sealed interface SessionRoute {
     data class Audio(val roomId: String? = null) : SessionRoute
 }
 
+/** A [SessionRoute] and the tab it was opened on: a pushed screen belongs to that tab's stack. */
+private class OpenRoute(val route: SessionRoute, val tab: HubTab)
+
 /**
  * The signed-in session (ports `SessionViewController`'s ownership of the chat and the screens it presents): the
  * [HubScaffold] over [manager], with the chat's composer and inline media supplied through [ChatSlots], every
- * [ShellNavigation] screen pushed over it (Back pops), and this install's push registration refreshed on each resume.
+ * [ShellNavigation] screen pushed on its tab or presented as a sheet (Back closes either), and this install's push
+ * registration refreshed on each resume.
  * Leaving (sign-out, rejected credentials) is [sessionActions]' and the activity's job: they stop [manager].
  */
 @Composable
 fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionActions) {
     val context = LocalContext.current
-    val routes = remember(manager) { mutableStateListOf<SessionRoute>() }
+    val router = remember(manager) { HubRouter(context.getSharedPreferences(ShellController.PREFS_FILE, Context.MODE_PRIVATE)) }
+    val routes = remember(manager) { mutableStateListOf<OpenRoute>() }
+    fun open(route: SessionRoute) {
+        routes += OpenRoute(route, router.tab)
+    }
     var viewer by remember(manager) { mutableStateOf<MediaTap.Viewer?>(null) }
 
     val navigation = remember(manager) {
         ShellNavigation(
-            openSettings = { routes += SessionRoute.Settings() },
-            openHighlightWords = { routes += SessionRoute.Settings(SettingsRoute.HIGHLIGHTS) },
-            addNetwork = { prefill -> routes += SessionRoute.Network(null, prefill) },
-            editNetwork = { info -> routes += SessionRoute.Network(info, null) },
-            browseChannels = { client -> routes += SessionRoute.BrowseChannels(client) },
-            whois = { client, nick -> routes += SessionRoute.Whois(client, nick) },
-            displayOptions = { client, buffer -> routes += SessionRoute.DisplayOptions(client, buffer) },
-            conversationCleanup = { routes += SessionRoute.ConversationCleanup },
-            channelInfo = { client, buffer -> routes += SessionRoute.ChannelInfo(client, buffer) },
-            reorder = { title, items, save -> routes += SessionRoute.Reorder(title, items, save) },
-            conversationEncryption = { client, buffer -> routes += SessionRoute.ConversationEncryption(client, buffer) },
+            openSettings = { open(SessionRoute.Settings()) },
+            openHighlightWords = { open(SessionRoute.Settings(SettingsRoute.HIGHLIGHTS)) },
+            addNetwork = { prefill -> open(SessionRoute.Network(null, prefill)) },
+            editNetwork = { info -> open(SessionRoute.Network(info, null)) },
+            browseChannels = { client -> open(SessionRoute.BrowseChannels(client)) },
+            whois = { client, nick -> open(SessionRoute.Whois(client, nick)) },
+            displayOptions = { client, buffer -> open(SessionRoute.DisplayOptions(client, buffer)) },
+            conversationCleanup = { open(SessionRoute.ConversationCleanup) },
+            channelInfo = { client, buffer -> open(SessionRoute.ChannelInfo(client, buffer)) },
+            reorder = { title, items, save -> open(SessionRoute.Reorder(title, items, save)) },
+            conversationEncryption = { client, buffer -> open(SessionRoute.ConversationEncryption(client, buffer)) },
             encryptionSettings = {
-                if ((routes.lastOrNull() as? SessionRoute.Settings)?.start != SettingsRoute.ENCRYPTION) {
-                    routes += SessionRoute.Settings(SettingsRoute.ENCRYPTION)
+                if ((routes.lastOrNull()?.route as? SessionRoute.Settings)?.start != SettingsRoute.ENCRYPTION) {
+                    open(SessionRoute.Settings(SettingsRoute.ENCRYPTION))
                 }
             },
             voice = deps.voice,
-            openAudio = { id -> routes += SessionRoute.Audio(id) },
+            openAudio = { id -> open(SessionRoute.Audio(id)) },
         )
     }
     val controller = rememberShellController(
@@ -115,12 +133,17 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
 
     val voiceState by deps.voice.state.collectAsState()
     LaunchedEffect(voiceState.openAudio) {
-        if (voiceState.openAudio) { routes += SessionRoute.Audio(); deps.voice.audioOpened() }
+        if (voiceState.openAudio) { open(SessionRoute.Audio()); deps.voice.audioOpened() }
     }
     VoicePermissionHost(deps.voice)
-    CompositionLocalProvider(LocalVoiceOverlay provides { VoiceDock(deps.voice, open = { routes += SessionRoute.Audio() }, onCameraToggle = {
-        deps.voice.perform { deps.voice.setCameraEnabled(!(deps.voice.state.value.session?.camera == true)) }
-    }) }) {
+    CompositionLocalProvider(LocalVoiceOverlay provides {
+        VoiceDock(
+            deps.voice,
+            calls = deps.callCenter,
+            open = { open(SessionRoute.Audio(deps.voice.state.value.session?.roomId)) },
+            onCameraToggle = { deps.voice.perform { deps.voice.setCameraEnabled(deps.voice.state.value.session?.camera != true) } },
+        )
+    }) {
     // Pushes for the buffer on screen stay quiet; each resume (the first included) registers this install's token.
     val activity = context as? ComponentActivity
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -146,6 +169,8 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
     val mediaLinks = remember(manager) { LruCache<String, List<MediaItem>>(MEDIA_CACHE_SIZE) }
     // The site the session's API talks to: inline previews' image proxy, snippet text and "is this a site upload".
     val siteBase = deps.apiBaseUrl
+    val scope = rememberCoroutineScope()
+    val uploads = remember(manager) { Uploads(deps.media, scope) }
 
     val slots = ChatSlots(
         composer = { shown, thread ->
@@ -154,10 +179,11 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
                 thread = thread,
                 controller = controller,
                 deps = deps,
+                uploads = uploads,
                 actions = BufferComposerActions(
-                    banList = { c, b -> routes += SessionRoute.BanList(c, b) },
-                    search = { c, b -> routes += SessionRoute.Search(c, b) },
-                    ignoreList = { routes += SessionRoute.BlockedUsers },
+                    banList = { c, b -> open(SessionRoute.BanList(c, b)) },
+                    search = { c, b -> open(SessionRoute.Search(c, b)) },
+                    ignoreList = { open(SessionRoute.BlockedUsers) },
                     signOut = sessionActions::signOut,
                 ),
             )
@@ -189,24 +215,27 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
         },
     )
 
-    Column(Modifier.fillMaxSize()) {
-    Box(Modifier.weight(1f)) {
-        HubScaffold(controller, deps.api, deps.accountStores, deps.deviceSettings, slots, deps.voice, siteBase, deps.push.pendingBadges, deps.people, deps.callCenter)
-        val route = routes.lastOrNull()
-        if (route != null) {
-            val pop: () -> Unit = { routes.remove(route) }
-            BackHandler(onBack = pop)
-            key(route) {
-                Surface(Modifier.fillMaxSize()) { RouteScreen(route, deps, controller, sessionActions, pop, openVoiceRoom = { routes += SessionRoute.Audio(it) }) }
+    @Composable
+    fun Screen(entry: OpenRoute) {
+        val pop: () -> Unit = { routes.remove(entry) }
+        key(entry) { RouteScreen(entry.route, deps, controller, sessionActions, pop, openVoiceRoom = { open(SessionRoute.Audio(it)) }) }
+    }
+    // A screen opened from a sheet stays on it, so everything from the first sheet up is presented.
+    val firstSheet = routes.indexOfFirst { it.route.isSheet }.let { if (it < 0) routes.size else it }
+    val pushed = routes.subList(0, firstSheet).lastOrNull { it.tab == router.tab }
+    HubScaffold(
+        controller, deps.api, deps.accountStores, deps.deviceSettings, slots, deps.voice, siteBase, deps.push.pendingBadges,
+        deps.people, deps.callCenter, router,
+        pushed = pushed?.let { entry ->
+            {
+                BackHandler { routes.remove(entry) }
+                Surface(Modifier.fillMaxSize()) { Screen(entry) }
             }
-        }
-    }
-    // The hub draws its own Live pill above the tab bar; this dock covers the routed screens laid over it.
-    if (routes.isNotEmpty()) {
-        VoiceDock(deps.voice, open = { routes += SessionRoute.Audio() }, onCameraToggle = {
-            deps.voice.perform { deps.voice.setCameraEnabled(!(deps.voice.state.value.session?.camera == true)) }
-        })
-    }
+        },
+        onPopToRoot = { tab -> routes.removeAll { it.tab == tab && !it.route.isSheet } },
+    )
+    for (entry in routes.subList(firstSheet, routes.size).toList()) {
+        key(entry) { PageSheet(onDismiss = { routes.remove(entry) }) { Screen(entry) } }
     }
     viewer?.let { v -> ImageViewerScreen(v.url, v.source, deps.media, onClose = { viewer = null }) }
     EncryptionSessionHost(

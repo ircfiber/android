@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -25,6 +23,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
+import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -181,7 +180,7 @@ fun HistoryHeader(state: HistoryHeaderState, style: ChatRowStyle, modifier: Modi
     Box(modifier.fillMaxWidth().height(Grid.tapTarget).testTag("historyHeader"), contentAlignment = Alignment.Center) {
         when (state) {
             HistoryHeaderState.LOADING ->
-                CircularProgressIndicator(Modifier.size(20.dp), color = style.colors.textSecondary, strokeWidth = 2.dp)
+                CircularProgressIndicator()
             HistoryHeaderState.EXHAUSTED ->
                 Text("Start of conversation", style = ChatRowStyle.caption, color = style.colors.textTertiary)
             HistoryHeaderState.IDLE -> Unit

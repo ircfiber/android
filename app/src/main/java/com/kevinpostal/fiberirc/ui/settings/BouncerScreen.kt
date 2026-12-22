@@ -1,18 +1,11 @@
 package com.kevinpostal.fiberirc.ui.settings
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.kevinpostal.fiberirc.ui.components.DropdownMenu
+import com.kevinpostal.fiberirc.ui.components.DropdownMenuItem
+import com.kevinpostal.fiberirc.ui.components.Stepper
+import com.kevinpostal.fiberirc.ui.components.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -181,7 +174,8 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Revoke", color = c.error) },
+                                text = { Text("Revoke") },
+                                destructive = true,
                                 onClick = {
                                     passwordMenu = false
                                     confirm(
@@ -221,7 +215,6 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                             SettingsRow(
                                 title = clientName(cl),
                                 subtitle = clientDetail(cl, relativeTime(cl.attachedAt, skew)),
-                                trailing = { TextButton(onClick = { disconnect(cl) }) { Text("Disconnect", color = c.error) } },
                             )
                         }
                     }
@@ -240,7 +233,6 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                             SettingsRow(
                                 title = deviceName(d),
                                 subtitle = d.networks.joinToString(" · ") { "${it.networkName}: ${it.cursor}" }.ifEmpty { null },
-                                trailing = { TextButton(onClick = { reset(d) }) { Text("Reset", color = c.link) } },
                             )
                         }
                     }
@@ -257,7 +249,6 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                         Switch(
                             checked = b?.requireTls ?: false,
                             onCheckedChange = { updateAccess(requireTls = it) },
-                            colors = SwitchDefaults.colors(checkedTrackColor = c.accent),
                         )
                     }
                 },
@@ -265,14 +256,13 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                     val max = b?.maxClients ?: 0
                     val ceiling = b?.maxClientsCeiling ?: 50
                     SettingsRow("Max Connected Clients", value = b?.let { "${it.maxClients}" } ?: "…") {
-                        Row {
-                            IconButton(onClick = { updateAccess(maxClients = max - 1) }, enabled = b != null && max > 0) {
-                                Icon(Icons.Filled.Remove, contentDescription = "Fewer")
-                            }
-                            IconButton(onClick = { updateAccess(maxClients = max + 1) }, enabled = b != null && max < ceiling) {
-                                Icon(Icons.Filled.Add, contentDescription = "More")
-                            }
-                        }
+                        Stepper(
+                            onDecrement = { updateAccess(maxClients = max - 1) },
+                            onIncrement = { updateAccess(maxClients = max + 1) },
+                            canDecrement = b != null && max > 0,
+                            canIncrement = b != null && max < ceiling,
+                            label = "Max Connected Clients",
+                        )
                     }
                 },
             ),

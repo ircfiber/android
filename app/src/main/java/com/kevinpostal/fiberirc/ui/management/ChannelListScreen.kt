@@ -1,21 +1,16 @@
 package com.kevinpostal.fiberirc.ui.management
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -23,23 +18,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.irc.ChannelListEntry
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcFormatting
 import com.kevinpostal.fiberirc.ui.chat.SearchFold
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavCloseButton
+import com.kevinpostal.fiberirc.ui.components.SearchField
+import com.kevinpostal.fiberirc.ui.components.Separator
 import com.kevinpostal.fiberirc.ui.shell.AppRouter
 import com.kevinpostal.fiberirc.ui.shell.BufferLink
+import com.kevinpostal.fiberirc.ui.theme.Grid
+import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import java.text.Collator
 
 /** What the channel list shows for a search (ports `ChannelListing`). */
 object ChannelListing {
     /**
-     * Entries whose name or topic contains [query] (case- and diacritic-insensitive; blank matches all), most users
-     * first, then by name.
+     * Entries whose name or topic contains [query] (case- and diacritic-insensitive; blank matches all),
+     * most users first, then by name.
      */
     fun rows(entries: List<ChannelListEntry>, query: String): List<ChannelListEntry> {
         val q = query.trim(' ', '\t')
@@ -57,8 +59,8 @@ object ChannelListing {
 
 /**
  * The network's channels (`LIST`, from "Browse Channels…" and `/list`; ports `ChannelListViewController`): a search
- * over names and topics, rows `"#chan · N users"` over the topic in two lines, most users first. Tapping a channel
- * closes the screen and joins and selects it ([AppRouter.open] with [BufferLink.Join]).
+ * in the bar over names and topics, rows `"#chan · N users"` over the topic in two lines, most users first. Tapping
+ * a channel closes the screen and joins and selects it ([AppRouter.open] with [BufferLink.Join]).
  */
 @Composable
 fun ChannelListScreen(client: IrcClient, onClose: () -> Unit) {
@@ -76,37 +78,62 @@ fun ChannelListScreen(client: IrcClient, onClose: () -> Unit) {
         onDispose { active = false }
     }
     val rows = remember(entries, query) { ChannelListing.rows(entries, query) }
+    val colors = LocalFiberIrcColors.current
 
-    ManagementScaffold(
-        title = "Channels on ${client.settings.networkName}",
-        navigation = { IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Close") } },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search names and topics") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(rows) { entry ->
-                    ListItem(
-                        headlineContent = { Text("${entry.name} · ${entry.users} users") },
-                        supportingContent = if (entry.topic.isEmpty()) null else {
-                            { Text(entry.topic, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                        },
-                        modifier = Modifier.clickable {
+    BackHandler(onBack = onClose)
+    Column(Modifier.fillMaxSize().background(colors.panelAlt)) {
+        NavBar(
+            "Channels on ${client.settings.networkName}",
+            leading = { NavCloseButton(onClose) },
+            below = {
+                SearchField(
+                    query,
+                    { query = it },
+                    "Search names and topics",
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter),
+                    onSearch = {},
+                )
+            },
+        )
+        LazyColumn(Modifier.fillMaxSize().testTag("channelList")) {
+            items(rows, key = { it.name }) { entry ->
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clickable {
                             onClose()
                             AppRouter.open(BufferLink.Join(client.settings.networkId, entry.name))
-                        },
+                        }
+                        .padding(horizontal = Grid.margin, vertical = Grid.gutter),
+                ) {
+                    Text(
+                        "${entry.name} · ${entry.users} users",
+                        color = colors.chatText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    HorizontalDivider()
+                    if (entry.topic.isNotEmpty()) {
+                        Text(
+                            entry.topic,
+                            color = colors.textSecondary,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
+                Separator(start = Grid.margin)
+            }
+            item(key = "status") {
                 if (loading || rows.isEmpty()) {
-                    item(key = "status") { StatusMessage(if (loading) "Loading channels…" else "No channels") }
+                    Box(Modifier.fillMaxWidth().padding(Grid.section), contentAlignment = Alignment.Center) {
+                        Text(
+                            if (loading) "Loading channels…" else "No channels",
+                            color = colors.textSecondary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         }

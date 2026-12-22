@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -14,16 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -58,6 +54,16 @@ import com.kevinpostal.fiberirc.data.e2ee.setAudience
 import com.kevinpostal.fiberirc.data.e2ee.unlockWithPasskey
 import com.kevinpostal.fiberirc.data.e2ee.unlockWithRecoveryKey
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.Checkbox
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavCloseButton
+import com.kevinpostal.fiberirc.ui.components.NavTextButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.PageSheet
+import com.kevinpostal.fiberirc.ui.components.Separator
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.CancellationException
@@ -103,6 +109,7 @@ fun SafetyDigits(number: String, modifier: Modifier = Modifier) {
  * Unlock when the account or this device requires it: a passkey (PRF) when this device has a passkey provider and an
  * enrolled credential, else the explicit not-supported explanation; a recovery key only when unlock isn't required
  * by the organization and a recovery-key backup exists (the runtime proves the key against that backup).
+ * Ports `EncryptionPrompts.EncryptionUnlock` through the components' `AlertDialog` contract.
  */
 @Composable
 fun UnlockDialog(service: E2eeService, onDismiss: () -> Unit) {
@@ -145,11 +152,11 @@ fun UnlockDialog(service: E2eeService, onDismiss: () -> Unit) {
         title = { Text("Unlock Encryption") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Grid.gutter)) {
-                Text(
+                AlertMessage(
                     if (orgRequired) "Your organization requires a passkey to unlock encrypted messages on this device."
                     else "Encrypted messages on this device are locked until you unlock them.",
                 )
-                if (!passkeys) Text(E2eeTexts.PRF_UNSUPPORTED, color = LocalFiberIrcColors.current.textSecondary)
+                if (!passkeys) AlertMessage(E2eeTexts.PRF_UNSUPPORTED)
                 if (recoveryAllowed) {
                     OutlinedTextField(
                         value = key,
@@ -161,24 +168,22 @@ fun UnlockDialog(service: E2eeService, onDismiss: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().testTag("unlockRecoveryKey"),
                     )
                 } else if (backupLoaded && !orgRequired && !passkeys) {
-                    Text("Without a recovery-key backup this device can't be unlocked here. You can remove this device's keys in Settings → Encryption and link it again.")
+                    AlertMessage("Without a recovery-key backup this device can't be unlocked here. You can remove this device's keys in Settings → Encryption and link it again.")
                 }
-                error?.let { Text(it, color = LocalFiberIrcColors.current.error) }
+                error?.let { AlertMessage(it) }
             }
         },
         confirmButton = {
-            Row {
-                if (recoveryAllowed) {
-                    TextButton(
-                        enabled = !busy && E2eeRecoveryKey.isWellFormed(key),
-                        onClick = { run { service.unlockWithRecoveryKey(key) } },
-                    ) { Text("Unlock with Recovery Key") }
+            if (passkeys) {
+                TextButton(enabled = !busy, onClick = { run { service.unlockWithPasskey(service.unlockCredentialId()) } }) {
+                    Text("Unlock with Passkey")
                 }
-                if (passkeys) {
-                    TextButton(enabled = !busy, onClick = { run { service.unlockWithPasskey(service.unlockCredentialId()) } }) {
-                        Text("Unlock with Passkey")
-                    }
-                }
+            }
+            if (recoveryAllowed) {
+                TextButton(
+                    enabled = !busy && E2eeRecoveryKey.isWellFormed(key),
+                    onClick = { run { service.unlockWithRecoveryKey(key) } },
+                ) { Text("Unlock with Recovery Key") }
             }
         },
         dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") } },
@@ -186,11 +191,11 @@ fun UnlockDialog(service: E2eeService, onDismiss: () -> Unit) {
 }
 
 /**
- * A channel's encrypted audience (web `AudiencePopover`): Everyone / Everyone except… / Only…, over the channel's
- * members that have an IRC account (a member without one can't read encrypted messages). Saved per buffer on this
- * device; the count follows membership changes.
+ * A channel's encrypted audience (web `AudiencePopover`, iOS `AudiencePickerViewController`): Everyone /
+ * Everyone except… / Only…, over the channel's members that have an IRC account (a member without one can't read
+ * encrypted messages). Saved per buffer on this device; the count follows membership changes. Presented as a
+ * [PageSheet] with its own bar and Save.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AudienceSheet(service: E2eeService, networkId: String, buffer: IrcBuffer, ownNick: String, revision: Long, onDismiss: () -> Unit) {
     val c = LocalFiberIrcColors.current
@@ -212,73 +217,116 @@ fun AudienceSheet(service: E2eeService, networkId: String, buffer: IrcBuffer, ow
     val members = remember(revision, buffer) {
         buffer.members.filter { !it.nick.equals(ownNick, ignoreCase = true) && !it.account.equals(self, ignoreCase = true) }
     }
-    ModalBottomSheet(onDismissRequest = { if (!saving) onDismiss() }) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = Grid.margin)) {
-            Text("Who can read", style = MaterialTheme.typography.titleMedium, color = c.heading)
-            val a = audience
-            if (a == null) {
-                Text(error ?: "Loading…", color = if (error != null) c.error else c.textSecondary, modifier = Modifier.padding(vertical = Grid.margin))
+    val a = audience
+    val accounts = members.map { it.account }.filter { it.isNotEmpty() && it != "*" }
+    val readers = if (a == null) emptySet() else E2eeAudience.readers(accounts, a, self)
+    val total = maxOf(members.size + 1, readers.size)
+    val nobody = a != null && a.mode == E2eeAudience.Mode.ONLY && readers.size <= 1
+
+    fun save() {
+        val chosen = audience ?: return
+        saving = true
+        scope.launch {
+            try {
+                service.setAudience(networkId, buffer.name, if (chosen.mode == E2eeAudience.Mode.EVERYONE) E2eeAudience.EVERYONE else chosen)
+                onDismiss()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = E2eeTexts.error(e)
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    PageSheet(onDismiss = { if (!saving) onDismiss() }) {
+        Column(Modifier.fillMaxSize()) {
+            NavBar(
+                "Who Can Read",
+                leading = { NavCloseButton({ if (!saving) onDismiss() }) },
+                trailing = { NavTextButton("Save", ::save, prominent = true, enabled = !saving && a != null && !nobody) },
+            )
+            val current = a
+            if (current == null) {
+                Text(
+                    error ?: "Loading…",
+                    color = if (error != null) c.error else c.textSecondary,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(Grid.margin),
+                )
                 return@Column
             }
-            for (mode in E2eeAudience.Mode.entries) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).clickable { audience = a.copy(mode = mode) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = a.mode == mode, onClick = { audience = a.copy(mode = mode) })
-                    Text(mode.title, color = c.chatText)
-                }
-            }
-            val accounts = members.map { it.account }.filter { it.isNotEmpty() && it != "*" }
-            val readers = E2eeAudience.readers(accounts, a, self)
-            val total = maxOf(members.size + 1, readers.size)
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
-                items(members, key = { it.nick }) { m ->
-                    val account = m.account.lowercase().takeIf { it.isNotEmpty() && it != "*" }
-                    val checked = account != null && account in a.accounts
-                    Row(Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = checked,
-                            enabled = account != null && a.mode != E2eeAudience.Mode.EVERYONE,
-                            onCheckedChange = { on ->
-                                val acct = account ?: return@Checkbox
-                                audience = a.copy(accounts = if (on) (a.accounts + acct).distinct() else a.accounts - acct)
-                            },
-                        )
-                        Column {
-                            Text(m.nick, color = c.chatText)
-                            Text(account ?: "not on ircfiber — can't read encrypted messages", color = c.textSecondary, style = MaterialTheme.typography.bodySmall)
+            LazyColumn(Modifier.fillMaxSize()) {
+                item(key = "modes") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = Grid.margin)) {
+                        for (mode in E2eeAudience.Mode.entries) {
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).clickable { audience = current.copy(mode = mode) },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(mode.title, color = c.chatText, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                                if (current.mode == mode) Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = c.accent)
+                            }
+                            if (mode != E2eeAudience.Mode.entries.last()) Separator(start = Grid.margin)
                         }
                     }
                 }
-            }
-            val nobody = a.mode == E2eeAudience.Mode.ONLY && readers.size <= 1
-            Text(
-                if (nobody) "No one selected can read this" else "${readers.size} of $total can read",
-                color = if (nobody) c.error else c.textSecondary,
-                modifier = Modifier.padding(vertical = Grid.gutter).testTag("audienceCount"),
-            )
-            error?.let { Text(it, color = c.error) }
-            Row(Modifier.fillMaxWidth().padding(bottom = Grid.margin), horizontalArrangement = Arrangement.End) {
-                TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") }
-                Button(
-                    enabled = !saving && !nobody,
-                    onClick = {
-                        saving = true
-                        scope.launch {
-                            try {
-                                service.setAudience(networkId, buffer.name, if (a.mode == E2eeAudience.Mode.EVERYONE) E2eeAudience.EVERYONE else a)
-                                onDismiss()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                error = E2eeTexts.error(e)
-                            } finally {
-                                saving = false
+                if (current.mode != E2eeAudience.Mode.EVERYONE) {
+                    item(key = "membersHeader") {
+                        Text(
+                            if (current.mode == E2eeAudience.Mode.ONLY) "Only These Accounts" else "Everyone Except",
+                            color = c.sectionText,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(start = Grid.margin, end = Grid.margin, top = Grid.section, bottom = Grid.gutter),
+                        )
+                    }
+                    items(members, key = { it.nick }) { m ->
+                        val account = m.account.lowercase().takeIf { it.isNotEmpty() && it != "*" }
+                        val checked = account != null && account in current.accounts
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).clickable(enabled = account != null) {
+                                val acct = account ?: return@clickable
+                                audience = current.copy(accounts = if (checked) current.accounts - acct else (current.accounts + acct).distinct())
+                            }.padding(horizontal = Grid.margin),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                enabled = account != null,
+                                onCheckedChange = { on ->
+                                    val acct = account ?: return@Checkbox
+                                    audience = current.copy(accounts = if (on) (current.accounts + acct).distinct() else current.accounts - acct)
+                                },
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(m.nick, color = c.chatText)
+                                Text(
+                                    account ?: "not on ircfiber — can't read encrypted messages",
+                                    color = c.textSecondary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
+                            if (checked) Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = c.accent)
                         }
-                    },
-                ) { Text("Save") }
+                    }
+                }
+                item(key = "footer") {
+                    Column(Modifier.fillMaxWidth().padding(Grid.margin)) {
+                        Text(
+                            if (nobody) "No one selected can read this" else "$total can read",
+                            color = if (nobody) c.error else c.textSecondary,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.testTag("audienceCount"),
+                        )
+                        Text(
+                            "Only members signed in to an IRC account with an encryption device can read. People left out see that a message wasn't addressed to them.",
+                            color = c.textSecondary,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        error?.let { Text(it, color = c.error, style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
             }
         }
     }

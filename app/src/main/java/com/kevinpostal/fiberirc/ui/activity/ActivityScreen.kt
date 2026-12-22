@@ -5,12 +5,12 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,14 +23,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,16 +35,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.activity.ActivityFilter
 import com.kevinpostal.fiberirc.data.activity.FeedBuffer
@@ -69,13 +70,18 @@ import com.kevinpostal.fiberirc.data.irc.IrcLineKind
 import com.kevinpostal.fiberirc.data.people.PeopleStore
 import com.kevinpostal.fiberirc.data.prefs.AccountStores
 import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
+import com.kevinpostal.fiberirc.ui.components.FilterChip
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavButton
+import com.kevinpostal.fiberirc.ui.components.Separator
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.people.rememberNow
 import com.kevinpostal.fiberirc.ui.shell.BufferKey
 import com.kevinpostal.fiberirc.ui.shell.HubRouter
 import com.kevinpostal.fiberirc.ui.shell.HubTab
 import com.kevinpostal.fiberirc.ui.shell.ShellController
 import com.kevinpostal.fiberirc.ui.theme.Brand
-import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
 /** The feed's assembled inputs: every mention plus the names and words that tint and filter it. */
@@ -219,11 +225,11 @@ private fun displayDays(
 }
 
 /**
- * The Activity feed (ports `ActivityHome`): every mention of you and your highlight words in channels,
- * newest first, with sticky day headers, collapsed same-channel runs, and a filter sheet. A tap switches
- * to Home, opens the channel, and reveals the exact line.
+ * The Activity feed (ports iOS `HubActivityViewController`): every mention of you and your highlight
+ * words in channels, newest first, under sticky day headers, with collapsed same-channel runs, the
+ * 30-day footer, and a filter sheet. A tap switches to Home, opens the channel, and reveals the line.
  */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ActivityScreen(
     controller: ShellController,
@@ -262,32 +268,25 @@ fun ActivityScreen(
     }
 
     Column(modifier.fillMaxSize().background(c.background)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                stringResource(R.string.activity_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = c.textPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            Box {
-                IconButton(onClick = { sheetOpen = true }) {
-                    Icon(Icons.Filled.FilterList, contentDescription = stringResource(R.string.activity_filter))
-                }
-                if (filter != ActivityFilter.All) {
-                    Box(
-                        Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 10.dp)
-                            .size(8.dp).background(Brand.amber, CircleShape),
+        NavBar(
+            title = stringResource(R.string.activity_title),
+            trailing = {
+                Box {
+                    NavButton(
+                        icon = Icons.Outlined.FilterList,
+                        contentDescription = stringResource(R.string.activity_filter),
+                        onClick = { sheetOpen = true },
+                        tint = c.link,
                     )
+                    if (filter != ActivityFilter.All) {
+                        Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(8.dp).background(Brand.amber, CircleShape))
+                    }
                 }
-            }
-        }
+            },
+        )
         if (filter != ActivityFilter.All) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = 4.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -315,18 +314,16 @@ fun ActivityScreen(
             )
         } else {
             val days = remember(filtered, expanded, now) { displayDays(filtered, expanded, now) }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("activityList")) {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth().testTag("activityList"),
+                contentPadding = PaddingValues(bottom = LocalBottomBarInset.current),
+            ) {
                 for (day in days) {
                     stickyHeader(key = "day-${day.label}") {
-                        Text(
-                            day.label.uppercase(),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = c.textSecondary,
-                            modifier = Modifier.fillMaxWidth()
-                                .background(c.background)
-                                .padding(horizontal = Grid.margin, vertical = 4.dp),
-                        )
+                        Box(
+                            Modifier.fillMaxWidth().height(36.dp).background(c.background).padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) { Text(day.label.uppercase(), style = MaterialTheme.typography.labelMedium, color = c.textSecondary) }
                     }
                     items(day.rows, key = { entry ->
                         when (entry) {
@@ -335,33 +332,45 @@ fun ActivityScreen(
                         }
                     }) { entry ->
                         when (entry) {
-                            is DisplayEntry.Row -> ActivityMentionRow(
-                                row = entry.row,
-                                meNick = feed.meNicks[entry.row.networkId] ?: "",
-                                words = feed.words,
-                                networkName = feed.networkNames[entry.row.networkId],
-                                multiNet = feed.multiNet,
-                                now = now,
-                                onOpen = ::openMention,
-                            )
-                            is DisplayEntry.More -> Text(
-                                context.getString(R.string.activity_more_in_channel, entry.count, entry.buffer),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.link,
-                                modifier = Modifier.fillMaxWidth()
-                                    .clickable { expanded = expanded + entry.leadKey }
-                                    .padding(start = Grid.margin + 52.dp, end = Grid.margin, top = 2.dp, bottom = 6.dp),
-                            )
+                            is DisplayEntry.Row -> {
+                                ActivityMentionRow(
+                                    row = entry.row,
+                                    meNick = feed.meNicks[entry.row.networkId] ?: "",
+                                    words = feed.words,
+                                    networkName = feed.networkNames[entry.row.networkId],
+                                    multiNet = feed.multiNet,
+                                    now = now,
+                                    onOpen = ::openMention,
+                                )
+                                Separator(start = 20.dp, end = 16.dp)
+                            }
+                            is DisplayEntry.More -> {
+                                Box(
+                                    Modifier.fillMaxWidth()
+                                        .clickable { expanded = expanded + entry.leadKey }
+                                        .height(52.dp)
+                                        .padding(start = 68.dp, end = 16.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    Text(
+                                        context.getString(R.string.activity_more_in_channel, entry.count, entry.buffer),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = c.link,
+                                    )
+                                }
+                                Separator(start = 68.dp, end = 16.dp)
+                            }
                         }
                     }
                 }
                 item(key = "footer") {
                     Text(
                         stringResource(R.string.activity_history_note),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = c.textSecondary,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
-                            .padding(horizontal = Grid.margin, vertical = 16.dp),
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
                     )
                 }
             }
@@ -398,19 +407,21 @@ private fun ActivityEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.weight(1f))
-        Icon(Icons.Filled.Check, contentDescription = null, tint = c.online, modifier = Modifier.size(40.dp))
+        Icon(Icons.Filled.Check, contentDescription = null, tint = c.online, modifier = Modifier.size(48.dp))
         Spacer(Modifier.height(8.dp))
         Text(
             stringResource(if (filtered) R.string.activity_empty_filtered else R.string.activity_empty),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = c.textPrimary,
+            textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(4.dp))
         Text(
             stringResource(R.string.activity_hint),
             style = MaterialTheme.typography.bodyMedium,
             color = c.textSecondary,
+            textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(12.dp))
         TextButton(onClick = onOpenHighlightWords) {
@@ -420,7 +431,7 @@ private fun ActivityEmptyState(
     }
 }
 
-/** One mention row: avatar, nick in channel, excerpt with amber hits, and time (ports `ActivityHome`). */
+/** One mention row (iOS `MentionCell`): round avatar, nick in channel, network, time, and the excerpt with amber hits. */
 @Composable
 private fun ActivityMentionRow(
     row: MentionRow,
@@ -451,57 +462,40 @@ private fun ActivityMentionRow(
         }.toAnnotatedString()
     }
     Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min)
+        Modifier.fillMaxWidth()
             .clickable { onOpen(row) }
             .testTag("activity.${row.networkId}.${row.buffer}.${row.t}")
-            .padding(vertical = 8.dp),
+            .drawBehind { if (row.unread) drawRect(Brand.amber, size = size.copy(width = 3.dp.toPx())) }
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (row.unread) {
-            Box(Modifier.width(3.dp).fillMaxHeight().background(Brand.amber))
-        } else {
-            Spacer(Modifier.width(3.dp))
-        }
-        Spacer(Modifier.width(8.dp))
-        LetterAvatar(nick = row.nick ?: "?", size = 28.dp)
-        Spacer(Modifier.width(12.dp))
+        LetterAvatar(row.nick ?: row.buffer, 28.dp, Modifier.padding(top = 2.dp), shape = CircleShape)
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val inChannel = context.getString(R.string.activity_in_channel, row.buffer)
                 Text(
-                    row.nick ?: row.buffer,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
+                    buildAnnotatedString {
+                        append(row.nick ?: row.buffer)
+                        if (row.nick != null) withStyle(SpanStyle(color = c.textSecondary, fontSize = 15.sp)) { append(" $inChannel") }
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
                     color = c.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    " " + context.getString(R.string.activity_in_channel, row.buffer),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 if (multiNet && networkName != null) {
-                    Spacer(Modifier.width(4.dp))
                     Text(
                         networkName,
                         style = MaterialTheme.typography.labelSmall,
                         color = c.textSecondary,
                         maxLines = 1,
                         modifier = Modifier.border(1.dp, c.border, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
                     )
                 }
-                if (row.unread) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(Modifier.size(7.dp).background(Brand.amber, CircleShape))
-                }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    activityTime(row.t, now),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.textSecondary,
-                )
+                if (row.unread) Box(Modifier.size(7.dp).background(Brand.amber, CircleShape))
+                Text(activityTime(row.t, now), style = MaterialTheme.typography.labelMedium, color = c.textSecondary)
             }
             Spacer(Modifier.height(2.dp))
             if (excerpt == null) {
@@ -514,13 +508,12 @@ private fun ActivityMentionRow(
             } else {
                 Text(
                     excerpt,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 17.sp),
                     color = if (row.unread) c.textPrimary else c.textSecondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Spacer(Modifier.width(Grid.margin))
     }
 }

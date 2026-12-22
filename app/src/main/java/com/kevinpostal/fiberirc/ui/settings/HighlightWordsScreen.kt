@@ -1,17 +1,28 @@
 package com.kevinpostal.fiberirc.ui.settings
 
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.NavButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.theme.Brand
+import com.kevinpostal.fiberirc.ui.theme.Corners
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -93,36 +104,48 @@ fun HighlightWordsScreen(accountSettings: AccountSettingsStore, notificationPoli
         title = "Highlight Words",
         onBack = onBack,
         actions = {
-            IconButton(onClick = { draft = ""; adding = true }) { Icon(Icons.Filled.Add, contentDescription = "Add Highlight Word") }
+            NavButton(Icons.Filled.Add, "Add Highlight Word", onClick = { draft = ""; adding = true })
         },
         message = if (words.isEmpty()) "No custom highlight words set. Your nickname is highlighted by default." else null,
     ) {
         if (words.isNotEmpty()) {
             settingsSection(
                 key = "words",
-                footer = "Messages containing these words are highlighted like mentions of your nick. Saved to your " +
-                    "account and used on the web too." +
-                    if (policyWords != null) " Starred words are urgent: they come through during quiet hours." else "",
+                footer = if (policyWords != null) {
+                    "Messages containing these words are highlighted like mentions of your nick. Swipe a word to mark " +
+                        "it urgent (★): urgent words break through quiet hours. Saved to your account and used on the " +
+                        "web too."
+                } else {
+                    "Messages containing these words are highlighted like mentions of your nick. Saved to your account " +
+                        "and used on the web too."
+                },
                 rows = words.map { word ->
                     {
                         val urgent = policyWords?.firstOrNull { it.w == word }?.urgent
                         SwipeActionRow("Delete", c.error, onSwipe = { save(words.filter { it != word }) }) {
-                            SettingsRow(word) {
-                                Row {
-                                    if (urgent != null) {
-                                        IconButton(onClick = { perform { notificationPolicy.toggleUrgent(word) } }) {
-                                            Icon(
-                                                if (urgent) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                                                contentDescription = if (urgent) "Urgent: $word" else "Not urgent: $word",
-                                                tint = if (urgent) c.accent else c.textSecondary,
+                            SettingsRow(
+                                word,
+                                leading = if (urgent == null) null else ({
+                                    Box(
+                                        Modifier.clip(Corners.capsule)
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClick = { perform { notificationPolicy.toggleUrgent(word) } },
                                             )
-                                        }
+                                            .semantics {
+                                                contentDescription = if (urgent) "Urgent: $word" else "Not urgent: $word"
+                                            }
+                                            .padding(10.dp).size(24.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            if (urgent) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                            contentDescription = null,
+                                            tint = if (urgent) Brand.amber else c.textSecondary,
+                                        )
                                     }
-                                    IconButton(onClick = { save(words.filter { it != word }) }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Delete $word", tint = c.textSecondary)
-                                    }
-                                }
-                            }
+                                }),
+                            )
                         }
                     }
                 },

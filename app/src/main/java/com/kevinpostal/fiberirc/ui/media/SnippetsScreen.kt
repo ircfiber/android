@@ -13,6 +13,7 @@ import com.kevinpostal.fiberirc.data.media.MediaApi
 import com.kevinpostal.fiberirc.data.media.MediaUrls
 import com.kevinpostal.fiberirc.data.media.Paste
 import com.kevinpostal.fiberirc.data.media.Snippet
+import com.kevinpostal.fiberirc.ui.components.NavDoneButton
 import com.kevinpostal.fiberirc.ui.settings.ErrorDialog
 import com.kevinpostal.fiberirc.ui.settings.SettingsRow
 import com.kevinpostal.fiberirc.ui.settings.SettingsScaffold
@@ -35,7 +36,13 @@ fun SnippetsScreen(media: MediaApi, openLinksInApp: Boolean, onBack: () -> Unit)
     val list = remember { PagedList<Paste>(scope, { it.id }) { o, l -> media.pastebins(o, l) } }
     LaunchedEffect(Unit) { list.loadMore() }
 
-    SettingsScaffold(title = "Text Snippets", onBack = onBack, message = list.message("No snippets yet.")) {
+    SettingsScaffold(
+        title = "Text Snippets",
+        onBack = onBack,
+        navigation = {},
+        actions = { NavDoneButton(onBack) },
+        message = list.message("No snippets yet."),
+    ) {
         pagedRows(list, { it.id }) { paste ->
             SwipeActionRow(
                 label = "Delete",
@@ -52,7 +59,7 @@ fun SnippetsScreen(media: MediaApi, openLinksInApp: Boolean, onBack: () -> Unit)
                 SettingsRow(
                     title = paste.name.ifEmpty { Snippet.DEFAULT_NAME },
                     subtitle = "$lines · ${mediaDate(paste.createdAt)}",
-                    leading = { Icon(Icons.Outlined.Description, contentDescription = null, tint = c.textSecondary) },
+                    leading = { Icon(Icons.Outlined.Description, contentDescription = null, tint = c.link) },
                     onClick = { LinkOpener.open(context, MediaUrls.pasteUrl(paste.id, media.siteBase), openLinksInApp) },
                 )
             }

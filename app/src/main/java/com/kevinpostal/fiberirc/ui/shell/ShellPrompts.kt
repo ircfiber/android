@@ -1,15 +1,11 @@
 package com.kevinpostal.fiberirc.ui.shell
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,8 +16,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcSessionManager
-import com.kevinpostal.fiberirc.ui.theme.Grid
-import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.AlertRole
+import com.kevinpostal.fiberirc.ui.components.LocalAlertRole
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.TextButton
 
 /** Swift `.whitespaces` trim: spaces and tabs, not newlines. */
 private fun String.trimmedField(): String =
@@ -40,14 +40,11 @@ fun ShellPrompts(controller: ShellController) {
         is ShellPrompt.ChooseNetwork -> AlertDialog(
             onDismissRequest = dismiss,
             title = { Text("Which network?") },
-            text = {
-                Column {
-                    for (c in p.clients) {
-                        TextButton(onClick = { dismiss(); p.then(c) }) { Text(c.settings.networkName) }
-                    }
+            confirmButton = {
+                for (c in p.clients) {
+                    TextButton(onClick = { dismiss(); p.then(c) }) { Text(c.settings.networkName) }
                 }
             },
-            confirmButton = {},
             dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
         )
         is ShellPrompt.JoinChannel -> JoinChannelDialog(controller, p.client, dismiss)
@@ -65,22 +62,17 @@ fun ShellPrompts(controller: ShellController) {
             tag = "inviteNickField",
             onDismiss = dismiss,
         ) { nick -> p.client.invite(nick, p.channel) }
-        is ShellPrompt.Confirm -> {
-            val c = LocalFiberIrcColors.current
-            AlertDialog(
-                onDismissRequest = dismiss,
-                title = { Text(p.title) },
-                text = { Text(p.message) },
-                confirmButton = {
-                    TextButton(onClick = { dismiss(); p.perform() }) { Text(p.action, color = c.error) }
-                },
-                dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
-            )
-        }
+        is ShellPrompt.Confirm -> AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text(p.title) },
+            text = { AlertMessage(p.message) },
+            confirmButton = { TextButton(onClick = { dismiss(); p.perform() }, destructive = true) { Text(p.action) } },
+            dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+        )
         is ShellPrompt.Error -> AlertDialog(
             onDismissRequest = dismiss,
             title = { Text(p.title) },
-            text = { Text(p.message) },
+            text = { AlertMessage(p.message) },
             confirmButton = { TextButton(onClick = dismiss) { Text("OK") } },
         )
     }
@@ -101,43 +93,39 @@ private fun JoinChannelDialog(controller: ShellController, client: IrcClient, di
         onDismissRequest = dismiss,
         title = { Text("Join a Channel") },
         text = {
-            Column {
-                Text(client.settings.networkName)
-                Spacer(Modifier.height(Grid.gutter))
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    placeholder = { Text("#channel") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Next,
-                    ),
-                    modifier = Modifier.testTag("joinChannelField"),
-                )
-                Spacer(Modifier.height(Grid.gutter))
-                OutlinedTextField(
-                    value = key,
-                    onValueChange = { key = it },
-                    placeholder = { Text("Key (optional)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Go,
-                    ),
-                    keyboardActions = KeyboardActions(onGo = { join() }),
-                    modifier = Modifier.testTag("joinKeyField"),
-                )
-                TextButton(onClick = {
-                    dismiss()
-                    controller.closeDrawer()
-                    controller.navigation.browseChannels(client)
-                }) { Text("Browse Channels…") }
-            }
+            AlertMessage(client.settings.networkName)
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = { Text("#channel") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Next,
+                ),
+                modifier = Modifier.fillMaxWidth().testTag("joinChannelField"),
+            )
+            OutlinedTextField(
+                value = key,
+                onValueChange = { key = it },
+                placeholder = { Text("Key (optional)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(onGo = { join() }),
+                modifier = Modifier.fillMaxWidth().testTag("joinKeyField"),
+            )
         },
-        confirmButton = { TextButton(onClick = ::join, enabled = canJoin) { Text("Join") } },
+        confirmButton = {
+            CompositionLocalProvider(LocalAlertRole provides AlertRole.PLAIN) {
+                TextButton(onClick = { dismiss(); controller.navigation.browseChannels(client) }) { Text("Browse Channels…") }
+            }
+            TextButton(onClick = ::join, enabled = canJoin) { Text("Join") }
+        },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
     )
 }
@@ -163,23 +151,20 @@ private fun NickDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
-                Text(message)
-                Spacer(Modifier.height(Grid.gutter))
-                OutlinedTextField(
-                    value = nick,
-                    onValueChange = { nick = it },
-                    placeholder = { Text("Nickname") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Go,
-                    ),
-                    keyboardActions = KeyboardActions(onGo = { go() }),
-                    modifier = Modifier.testTag(tag),
-                )
-            }
+            AlertMessage(message)
+            OutlinedTextField(
+                value = nick,
+                onValueChange = { nick = it },
+                placeholder = { Text("Nickname") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(onGo = { go() }),
+                modifier = Modifier.fillMaxWidth().testTag(tag),
+            )
         },
         confirmButton = { TextButton(onClick = ::go, enabled = valid) { Text(action) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

@@ -151,12 +151,12 @@ class PeopleE2eTest {
         waitFor("bob row") { compose.onAllNodesWithTag("person.net1.bob").fetchSemanticsNodes().isNotEmpty() }
 
         // Recency groups: the DM is today's, the friend has no messages yet.
-        waitFor("today group") { compose.onAllNodesWithText("Today (1)").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("No messages yet (1)").assertExists()
-        compose.onNodeWithText("Everyone 2").assertExists()
-        compose.onNodeWithText("Friends 1").assertExists()
-        compose.onNodeWithText("Unread 1").assertExists()
-        compose.onNodeWithText("Needs reply 1").assertExists()
+        waitFor("today group") { compose.onAllNodesWithText("TODAY (1)").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("NO MESSAGES YET (1)").assertExists()
+        compose.onNodeWithText("Everyone (2)").assertExists()
+        compose.onNodeWithText("Friends (1)").assertExists()
+        compose.onNodeWithText("Unread (1)").assertExists()
+        compose.onNodeWithText("Needs reply (1)").assertExists()
 
         compose.onNodeWithTag("peopleFilter.friends").performClick()
         waitFor("friends filter") { compose.onAllNodesWithTag("person.net1.bob").fetchSemanticsNodes().isEmpty() }

@@ -96,7 +96,7 @@ class VoiceE2eTest {
         hostRooms()
         compose.onNodeWithTag("hubVoiceRoom.restricted").performScrollTo().assertIsDisplayed()
         compose.onNode(
-            hasText("Join muted") and hasAnyAncestor(hasTestTag("hubVoiceRoom.restricted")),
+            hasText("Join") and hasAnyAncestor(hasTestTag("hubVoiceRoom.restricted")),
         ).assertIsNotEnabled()
         val restricted = deps.voice.state.value.snapshot!!.rooms.first { it.id == "restricted" }
         assertNull(restricted.participants)
@@ -114,7 +114,7 @@ class VoiceE2eTest {
           "deafened":false,"serverMuted":false,"canSpeak":true,"controlRevision":4,"ownedByThisClient":true}"""
         hostRoom("lobby", active)
         compose.onNodeWithTag("voiceJoinButton").performScrollTo().performClick()
-        compose.onNodeWithText("Replace active session").assertIsDisplayed()
+        compose.onNodeWithText("Move voice session?").assertIsDisplayed()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals("old-session", deps.voice.state.value.session!!.id)
         assertEquals(0, server.count("POST", "/api/voice/sessions"))

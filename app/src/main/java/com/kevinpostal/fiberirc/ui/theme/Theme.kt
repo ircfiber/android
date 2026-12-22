@@ -1,6 +1,10 @@
 package com.kevinpostal.fiberirc.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -8,9 +12,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.floor
 import kotlin.math.max
@@ -18,11 +26,10 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-// Design tokens ported from the web client (`site/frontend/src/styles/themes/_palettes.scss`,
-// via iOS FiberIRC/UI/Theme.swift). `DARK` is the web's midnight theme (parity, kept verbatim);
-// `LIGHT` + `GRUVBOX` + `MONOKAI` + `DRACULA` + `MIRC` are the exact web palette values. The iOS
-// high-contrast (`hcDark`/`hcLight`) variants are omitted: Android has no system "Increase Contrast"
-// signal to drive them.
+// Design tokens ported from iOS FiberIRC/UI/Theme.swift, the design source for this app. `DARK` and `LIGHT` are its
+// two appearances (IRCCloud Midnight / Dawn, verbatim); `GRUVBOX` + `MONOKAI` + `DRACULA` + `MIRC` are the web
+// palettes (`site/frontend/src/styles/themes/_palettes.scss`) under iOS's role mapping. The iOS high-contrast
+// (`hcDark`/`hcLight`) variants are omitted: Android has no system "Increase Contrast" signal to drive them.
 
 /**
  * Device-local theme (iOS `DisplaySettings.appearance`), never synced. Names lowercase to the web
@@ -82,6 +89,9 @@ data class FiberIrcColors(
     val badgeText: Color,
     val accent: Color,
     val accentActive: Color,
+    /** Text and glyphs on an [accent] fill. */
+    val onAccent: Color,
+    val violet: Color,
     /** Letter on a nick-coloured avatar (nick colours are darkened in light appearance). */
     val avatarText: Color,
     /** Which appearance these tokens resolve: feeds [legible], [nickColor], [prefixColor]. */
@@ -91,6 +101,26 @@ data class FiberIrcColors(
     val navBar: Color get() = networkRow
     val offline: Color get() = offlineError
     val error: Color get() = offlineError
+
+    // System materials: UIKit's own fills, separators and glass, the same in every theme.
+    /** Floating glass (tab bar, composer, bar buttons) over the blurred content behind it. */
+    val glass: Color get() = if (dark) Color(0xB82C2C2E) else Color(0x80FCFCFC)
+    /** Glass that has nothing to blur (menus, alerts and sheets live in their own window). */
+    val glassSolid: Color get() = if (dark) Color(0xFF2A2A2C) else Color(0xFFF7F7F8)
+    val glassEdge: Color get() = if (dark) Color(0x2EFFFFFF) else Color(0x1F000000)
+    /** Bar buttons on the opaque navigation bar. */
+    val glassButton: Color get() = if (dark) Color(0x24FFFFFF) else Color(0x66FFFFFF)
+    /** `tertiarySystemFill`: segmented tracks, quiet capsules. */
+    val fill: Color get() = if (dark) Color(0x3D767680) else Color(0x1F767680)
+    /** `systemFill`: alert and action-sheet buttons, the off switch. */
+    val fillStrong: Color get() = if (dark) Color(0x5C787880) else Color(0x3D787880)
+    /** The selected segment's thumb. */
+    val segmentThumb: Color get() = if (dark) Color(0xFF636366) else Color.White
+    /** The selected tab's capsule. */
+    val tabSelection: Color get() = if (dark) Color(0xB0000000) else Color(0x14000000)
+    val separator: Color get() = if (dark) Color(0x99545458) else Color(0xFFE5E5EA)
+    /** Grouped-list section headers and footers (`secondaryLabel`). */
+    val sectionText: Color get() = if (dark) Color(0x99EBEBF5) else Color(0x993C3C43)
 }
 
 private fun hex(rgb: Int): Color = Color(0xFF000000.toInt() or rgb)
@@ -136,12 +166,66 @@ val FiberIrcDarkColors = FiberIrcColors(
     eventNick = hex(0xf59e0b),
     eventTopic = hex(0x67e8f9),
     artBackground = hex(0x000000),
-    badge = hex(0xff1f1a),
+    badge = hex(0xe51c18),
     badgeText = Color.White,
     accent = hex(0x1e72ff),
     accentActive = hex(0x1158cc),
+    onAccent = Color.White,
+    violet = hex(0x8b6ef8),
     avatarText = Color(red = 0f, green = 0f, blue = 0f, alpha = 0.85f),
     dark = true,
+)
+
+/** iOS's light appearance (IRCCloud Dawn), `Theme.dyn` light values verbatim. */
+val FiberIrcLightColors = FiberIrcColors(
+    background = hex(0xffffff),
+    panel = hex(0xf6f8fa),
+    panelAlt = hex(0xeef1f5),
+    inputArea = hex(0xf6f8fa),
+    inputPill = hex(0xffffff),
+    inputPillBorder = hex(0xd0d7de),
+    field = hex(0xffffff),
+    hover = hex(0xf3f4f6),
+    border = hex(0xd0d7de),
+    borderDark = hex(0xe5e8eb),
+    groupedBackground = hex(0xf2f2f7),
+    groupedCell = hex(0xffffff),
+    rowHighlight = hex(0xddf4ff),
+    selfRow = hex(0xe2edff),
+    noticeRow = hex(0xd9e7ff),
+    unreadBar = hex(0xd9e8ff),
+    unreadBarText = hex(0x002179),
+    seenDividerLine = hex(0xd0d7de),
+    seenDividerText = hex(0x57606a),
+    drawerBackground = hex(0xd9e7ff),
+    networkRow = hex(0xf2f7fc),
+    textPrimary = hex(0x1f2328),
+    textSecondary = hex(0x59636e),
+    textTertiary = hex(0x6e7781),
+    heading = hex(0x1f2328),
+    chatText = hex(0x24292f),
+    logText = hex(0x6e7781),
+    logArrow = hex(0x57606a),
+    noticeText = hex(0x57606a),
+    bufferText = hex(0x1d40ff),
+    bufferUnreadText = hex(0x1d40ff),
+    bufferInactiveText = hex(0x436291),
+    link = hex(0x0969da),
+    fiber = hex(0x0891b2),
+    submitGreen = hex(0x1f883d),
+    online = hex(0x1a7f37),
+    offlineError = hex(0xb91c1e),
+    eventNick = hex(0xa36907),
+    eventTopic = hex(0x07809e),
+    artBackground = hex(0x000000),
+    badge = hex(0xe51c18),
+    badgeText = Color.White,
+    accent = hex(0x1e5fd1),
+    accentActive = hex(0x1158cc),
+    onAccent = Color.White,
+    violet = hex(0x8b6ef8),
+    avatarText = Color(red = 1f, green = 1f, blue = 1f, alpha = 0.92f),
+    dark = false,
 )
 
 /** Linear 8-bit mix of two opaque colours (Sass `color.mix($a, $b, $weight)`). */
@@ -153,25 +237,22 @@ internal fun mix(a: Color, b: Color, weight: Double): Color {
 
 /**
  * Builds a [FiberIrcColors] from one web `$palettes` entry
- * (`site/frontend/src/styles/themes/_palettes.scss`). Derived roles follow the web mappings:
- * `--input-bg: ui-surface`, `--row-status-bg: ui-raised`, `--log-fg`/`--prefix-fg: ui-muted`,
- * `--row-notice-fg`/`--row-status-fg: ui-text`, the hub count badge paints `ui-on-accent` on
- * `ui-danger`, and `--row-highlight-bg` mixes 12% accent over chat. ANSI art keeps a black
- * canvas in every theme; the static [Brand] violet is untouched (no per-theme token exists).
+ * (`site/frontend/src/styles/themes/_palettes.scss`) with the roles iOS `Theme.themed` gives it. Chat row tints
+ * follow the web (`--row-status-bg: ui-raised`, `--row-highlight-bg`: 12% accent over chat): iOS keeps its Midnight
+ * greys there, which disappear against these canvases. ANSI art keeps a black canvas in every theme.
  */
 private fun paletteColors(
     canvas: Int, chrome: Int, chat: Int, surface: Int, raised: Int, hover: Int,
     border: Int, controlBorder: Int, text: Int, muted: Int, accent: Int, onAccent: Int,
-    link: Int, success: Int, warning: Int, danger: Int, dark: Boolean,
+    link: Int, success: Int, warning: Int, danger: Int, violet: Int, dark: Boolean,
 ): FiberIrcColors {
     val accentColor = hex(accent)
-    val dangerColor = hex(danger)
     return FiberIrcColors(
-        background = hex(canvas),
-        panel = hex(chrome),
+        background = hex(chat),
+        panel = hex(surface),
         panelAlt = hex(surface),
         inputArea = hex(surface),
-        inputPill = hex(chat),
+        inputPill = hex(surface),
         inputPillBorder = hex(controlBorder),
         field = hex(surface),
         hover = hex(hover),
@@ -195,37 +276,29 @@ private fun paletteColors(
         chatText = hex(text),
         logText = hex(muted),
         logArrow = hex(muted),
-        noticeText = hex(text),
+        noticeText = hex(muted),
         bufferText = hex(text),
         bufferUnreadText = hex(text),
         bufferInactiveText = hex(muted),
         link = hex(link),
-        fiber = hex(link),
+        fiber = accentColor,
         submitGreen = hex(success),
         online = hex(success),
-        offlineError = dangerColor,
+        offlineError = hex(danger),
         eventNick = hex(warning),
         eventTopic = hex(link),
         artBackground = hex(0x000000),
-        badge = dangerColor,
-        badgeText = hex(onAccent),
+        badge = hex(0xe51c18),
+        badgeText = Color.White,
         accent = accentColor,
         accentActive = scaleBrightness(accentColor, 0.8),
+        onAccent = hex(onAccent),
+        violet = hex(violet),
         avatarText = if (dark) Color(red = 0f, green = 0f, blue = 0f, alpha = 0.85f)
         else Color(red = 1f, green = 1f, blue = 1f, alpha = 0.92f),
         dark = dark,
     )
 }
-
-/** Web `light` palette, exact values. */
-val FiberIrcLightColors: FiberIrcColors = paletteColors(
-    canvas = 0xf6f8fa, chrome = 0xeef2f6, chat = 0xffffff,
-    surface = 0xffffff, raised = 0xf0f3f6, hover = 0xe2e8f0,
-    border = 0xb4c9ee, controlBorder = 0x64748b,
-    text = 0x1f2937, muted = 0x526173, accent = 0x1e5fd1, onAccent = 0xffffff,
-    link = 0x075985, success = 0x166534, warning = 0x854d0e,
-    danger = 0xb91c1c, dark = false,
-)
 
 /** Web `gruvbox` palette, exact values (dark scheme). */
 val FiberIrcGruvboxColors: FiberIrcColors = paletteColors(
@@ -234,7 +307,7 @@ val FiberIrcGruvboxColors: FiberIrcColors = paletteColors(
     border = 0x665c54, controlBorder = 0xbdae93,
     text = 0xebdbb2, muted = 0xbdae93, accent = 0xfabd2f, onAccent = 0x282828,
     link = 0xa8c4b5, success = 0xb8bb26, warning = 0xfabd2f,
-    danger = 0xff8a75, dark = true,
+    danger = 0xff8a75, violet = 0xe6a3b7, dark = true,
 )
 
 /** Web `monokai` palette, exact values (dark scheme). */
@@ -244,7 +317,7 @@ val FiberIrcMonokaiColors: FiberIrcColors = paletteColors(
     border = 0x5c5b50, controlBorder = 0xc0c0b5,
     text = 0xf8f8f2, muted = 0xc0c0b5, accent = 0xa6e22e, onAccent = 0x272822,
     link = 0x66d9ef, success = 0xa6e22e, warning = 0xe6db74,
-    danger = 0xff80ab, dark = true,
+    danger = 0xff80ab, violet = 0xc3a1ff, dark = true,
 )
 
 /** Web `dracula` palette, exact values (dark scheme). */
@@ -254,7 +327,7 @@ val FiberIrcDraculaColors: FiberIrcColors = paletteColors(
     border = 0x44475a, controlBorder = 0xb5bccf,
     text = 0xf8f8f2, muted = 0xb5bccf, accent = 0xbd93f9, onAccent = 0x282a36,
     link = 0x8be9fd, success = 0x50fa7b, warning = 0xf1fa8c,
-    danger = 0xff8080, dark = true,
+    danger = 0xff8080, violet = 0xbd93f9, dark = true,
 )
 
 /** Web `mirc` palette, exact values (light scheme). */
@@ -264,7 +337,7 @@ val FiberIrcMircColors: FiberIrcColors = paletteColors(
     border = 0x808080, controlBorder = 0x606060,
     text = 0x000000, muted = 0x404040, accent = 0x000080, onAccent = 0xffffff,
     link = 0x0000a0, success = 0x005800, warning = 0x663300,
-    danger = 0xa00000, dark = false,
+    danger = 0xa00000, violet = 0x800080, dark = false,
 )
 
 fun fiberIrcColors(dark: Boolean): FiberIrcColors = if (dark) FiberIrcDarkColors else FiberIrcLightColors
@@ -288,9 +361,9 @@ object Brand {
     val brandCyan = hex(0x67e8f9) // logo tile
     val fiberHi = hex(0xa5f3fc)
     val fiberDeep = hex(0x0e7490)
-    val violet = hex(0x8b6ef8) // Bouncer tile
     val amber = hex(0xf59e0b) // Highlight Words tile
     val teal = hex(0x2dd4bf) // Blocked Users tile
+    val switchGreen = hex(0x34c759) // Untinted system switches
 }
 
 val LocalFiberIrcColors = staticCompositionLocalOf { FiberIrcDarkColors }
@@ -324,31 +397,59 @@ fun isChatScalePct(value: Int): Boolean = value in 80..140 && value % 5 == 0
 fun chatTextSp(baseSp: Float, preset: TextSizePreset, chatScalePct: Int): Float =
     baseSp * preset.ratio * chatScalePct / 100
 
-/** Provides [LocalFiberIrcColors] for [appearance] plus a Material3 scheme built from the same tokens. */
+/**
+ * The Material3 scheme over the same tokens. Every role is set: a role left out keeps Material's baseline purple, which
+ * then shows in whichever component reads it (navigation bars, chips, fields, dialogs).
+ */
+private fun materialScheme(c: FiberIrcColors): ColorScheme {
+    val raised = c.glassSolid
+    return (if (c.dark) darkColorScheme() else lightColorScheme()).copy(
+        primary = c.accent, onPrimary = c.onAccent,
+        primaryContainer = c.accent, onPrimaryContainer = c.onAccent, inversePrimary = c.accent,
+        secondary = c.link, onSecondary = c.onAccent,
+        secondaryContainer = c.hover, onSecondaryContainer = c.textPrimary,
+        tertiary = c.fiber, onTertiary = c.onAccent,
+        tertiaryContainer = c.hover, onTertiaryContainer = c.textPrimary,
+        background = c.background, onBackground = c.textPrimary,
+        surface = c.groupedCell, onSurface = c.textPrimary,
+        surfaceVariant = c.panel, onSurfaceVariant = c.textSecondary, surfaceTint = Color.Transparent,
+        surfaceDim = c.groupedBackground, surfaceBright = c.groupedCell,
+        surfaceContainerLowest = c.groupedCell, surfaceContainerLow = raised, surfaceContainer = raised,
+        surfaceContainerHigh = raised, surfaceContainerHighest = c.field,
+        inverseSurface = c.inputArea, inverseOnSurface = c.textPrimary,
+        outline = c.border, outlineVariant = c.separator,
+        error = c.offlineError, onError = Color.White, errorContainer = c.offlineError, onErrorContainer = Color.White,
+        scrim = Color.Black,
+    )
+}
+
+/**
+ * Provides [LocalFiberIrcColors] for [appearance] plus a Material3 scheme, type scale and shapes built from the same
+ * tokens, and keeps the system bars' icons readable on the theme (which may differ from the system's own light/dark).
+ */
 @Composable
 fun FiberIrcTheme(appearance: Appearance = Appearance.SYSTEM, content: @Composable () -> Unit) {
     val colors = fiberIrcColors(appearance, isSystemInDarkTheme())
-
-    val scheme = if (colors.dark) {
-        darkColorScheme(
-            primary = colors.accent, onPrimary = colors.badgeText,
-            background = colors.background, onBackground = colors.textPrimary,
-            surface = colors.groupedCell, onSurface = colors.textPrimary,
-            surfaceVariant = colors.panel, onSurfaceVariant = colors.textSecondary,
-            outline = colors.border, error = colors.offlineError,
-        )
-    } else {
-        lightColorScheme(
-            primary = colors.accent, onPrimary = colors.badgeText,
-            background = colors.background, onBackground = colors.textPrimary,
-            surface = colors.groupedCell, onSurface = colors.textPrimary,
-            surfaceVariant = colors.panel, onSurfaceVariant = colors.textSecondary,
-            outline = colors.border, error = colors.offlineError,
-        )
+    val scheme = remember(colors) { materialScheme(colors) }
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !colors.dark
+                isAppearanceLightNavigationBars = !colors.dark
+            }
+        }
     }
     CompositionLocalProvider(LocalFiberIrcColors provides colors) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(colorScheme = scheme, shapes = FiberIrcShapes, typography = FiberIrcTypography, content = content)
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 /**

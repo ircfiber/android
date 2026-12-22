@@ -4,10 +4,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,8 +46,13 @@ import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcSessionManager
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.NavCloseButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.settings.Chevron
 import com.kevinpostal.fiberirc.ui.settings.Confirmation
-import com.kevinpostal.fiberirc.ui.settings.ConfirmDialog
 import com.kevinpostal.fiberirc.ui.settings.ErrorDialog
 import com.kevinpostal.fiberirc.ui.settings.PopUpRow
 import com.kevinpostal.fiberirc.ui.settings.SettingsRow
@@ -63,9 +72,11 @@ import kotlin.coroutines.resume
 private data class PeerSafety(val account: String, val directory: E2eePeerDirectory, val number: String)
 
 /**
- * One channel's or conversation's encryption (opened from the composer's lock menu, the gear menu or a member):
- * the lock, a channel's audience and compliance archive, a conversation's mode (IRC Fiber MLS or OpenPGP), the
- * peer's safety number and key-transparency credentials, and their pinned OpenPGP key.
+ * One channel's or conversation's encryption (opened from the composer's lock menu, the gear menu or a member;
+ * presented as a page sheet). Ports `ConversationEncryptionViewController`: the lock, a channel's audience and
+ * compliance archive, a conversation's mode (IRC Fiber MLS or OpenPGP), the peer's safety number and
+ * key-transparency credentials to compare with them, and their pinned OpenPGP key. Key transparency alerts and
+ * the organization's compliance archive show here and are never dismissed silently.
  */
 @Composable
 fun ConversationEncryptionScreen(
@@ -83,7 +94,7 @@ fun ConversationEncryptionScreen(
     val networkId = client.settings.networkId
     val title = buffer.name
     if (service == null || networkId.isEmpty()) {
-        SettingsScaffold(title = title, onBack = onBack, message = "Encryption isn't available on this network.") {}
+        SettingsScaffold(title = title, onBack = onBack, navigation = { NavCloseButton(onBack) }, message = "Encryption isn't available on this network.") {}
         return
     }
     val state by service.state.collectAsState()
@@ -157,103 +168,146 @@ fun ConversationEncryptionScreen(
         }
     }
 
-    SettingsScaffold(title = title, onBack = onBack) {
+    SettingsScaffold(title = title, onBack = onBack, navigation = { NavCloseButton(onBack) }) {
         settingsSection(
             key = "lock",
             footer = E2eeComposerLock.label(lock, buffer.name.takeIf { !channel }) ?: "Messages here are not encrypted.",
             footerColor = if (lock is ComposerLock.Partial || lock == ComposerLock.NoPeer || lock is ComposerLock.Unavailable) c.error else null,
             rows = listOf<RowContent>(
                 {
-                    SettingsSwitchRow("End-to-End Encryption", checked = lock.encrypting, enabled = !busy && status != null) { on ->
-                        op("Encryption not changed") { service.setLock(networkId, buffer.name, on) }
-                    }
+                    SettingsSwitchRow(
+                        "Encrypt Messages",
+                        checked = lock.encrypting,
+                        enabled = !busy && status != null && lock != ComposerLock.Locked && lock !is ComposerLock.Unavailable,
+                    ) { on -> op("Encryption not changed") { service.setLock(networkId, buffer.name, on) } }
                 },
-            ),
-        )
-        status?.archivedBy(key)?.let { org ->
-            settingsSection(key = "archived", footer = "This conversation is archived by $org for compliance.", rows = emptyList())
-        }
-        if (channel) {
-            settingsSection(
-                key = "audience",
-                header = "Who Can Read",
-                footer = "Only members signed in to an IRC account with an encryption device can read encrypted messages.",
-                rows = listOf<RowContent>(
-                    {
-                        SettingsRow(
-                            title = "Audience",
-                            value = chip ?: "Everyone in group",
-                            onClick = if (lock.encrypting && usable && !busy) ({ audienceOpen = true }) else null,
-                        )
-                    },
-                ),
-            )
-        } else {
-            settingsSection(
-                key = "mode",
-                header = "Encryption Mode",
-                footer = "OpenPGP mode talks to people using other OpenPGP software; both of you need each other's keys.",
-                rows = listOf<RowContent>(
+            ) + if (!channel) {
+                listOf<RowContent>(
                     {
                         PopUpRow(
-                            title = "Mode",
+                            title = "Encryption Type",
                             options = BufferPrefsStore.E2eeMode.entries,
                             selected = mode,
                             label = { if (it == BufferPrefsStore.E2eeMode.MLS) "IRC Fiber (MLS)" else "OpenPGP" },
+                            subtitle = {
+                                if (it == BufferPrefsStore.E2eeMode.MLS) "Forward secrecy, every device"
+                                else "Signed, for other OpenPGP clients"
+                            },
                         ) { next -> op("Mode not changed") { prefs.setE2eeMode(next, networkId, buffer.name) } }
                     },
-                ),
+                )
+            } else {
+                listOfNotNull<RowContent>(
+                    {
+                        SettingsRow(
+                            title = "Who Can Read",
+                            value = chip ?: "Everyone",
+                            onClick = if (lock.encrypting && usable && !busy) ({ audienceOpen = true }) else null,
+                            trailing = { Chevron() },
+                        )
+                    },
+                    status?.archivedBy(key)?.let { org ->
+                        {
+                            SettingsRow(
+                                title = "Compliance archive",
+                                subtitle = "Messages here are also encrypted to $org's compliance archive.",
+                                leading = { Icon(Icons.Filled.Archive, contentDescription = null, tint = c.textSecondary) },
+                            )
+                        }
+                    },
+                    if (status?.ktAlarm == true) {
+                        {
+                            SettingsRow(
+                                title = "Key transparency alert",
+                                titleColor = c.error,
+                                subtitle = "A key change couldn't be verified. Check your devices and compare safety numbers before trusting new keys.",
+                                leading = { Icon(Icons.Filled.Warning, contentDescription = null, tint = c.error) },
+                            )
+                        }
+                    } else null,
+                )
+            },
+        )
+
+        if (!channel) {
+            settingsSection(
+                key = "pgp",
+                header = "Their OpenPGP Key",
+                footer = "OpenPGP mode signs and encrypts to this key. Compare the fingerprint with them before marking it verified.",
+                rows = buildList<RowContent> {
+                    val pk = peerKey
+                    add {
+                        SettingsRow(
+                            title = when {
+                                pk == null -> "No key yet"
+                                pk.verified -> "Verified"
+                                else -> "Not verified"
+                            },
+                            subtitle = pk?.let { formatFingerprint(it.fingerprint) }
+                                ?: "Paste their public key to send them OpenPGP messages.",
+                            leading = {
+                                Icon(
+                                    if (pk?.verified == true) Icons.Filled.Lock else Icons.Filled.Key,
+                                    contentDescription = null,
+                                    tint = if (pk?.verified == true) c.submitGreen else c.textTertiary,
+                                )
+                            },
+                        )
+                    }
+                    add {
+                        SettingsRow(
+                            title = if (pk == null) "Paste Their Public Key…" else "Replace Their Key…",
+                            titleColor = if (usable) c.link else null,
+                            onClick = if (usable && !busy) ({ pasteOpen = true }) else null,
+                        )
+                    }
+                    if (pk != null && !pk.verified) {
+                        add {
+                            SettingsRow(title = "Mark as Verified…", titleColor = if (usable) c.link else null, onClick = if (usable && !busy) ({
+                                confirmation = Confirmation(
+                                    "Verify ${buffer.name}'s Key?",
+                                    "Mark as verified only if ${buffer.name} confirmed this fingerprint to you directly:\n\n${formatFingerprint(pk.fingerprint)}",
+                                    "It Matches",
+                                ) { op("Not verified") { service.markPeerVerified(networkId, buffer.name) } }
+                            }) else null)
+                        }
+                    }
+                },
             )
             settingsSection(
                 key = "safety",
                 header = "Safety Number",
-                footer = safetyError ?: "Compare this number with ${buffer.name} in person or over another channel. If it matches, nobody is in between.",
+                footer = safetyError ?: "Compare this number with ${buffer.name} in person or by another channel you trust. " +
+                    "If it matches, no one is intercepting your encrypted messages. It changes when either of you adds or resets a device.",
                 footerColor = safetyError?.let { c.error },
                 rows = safety?.let { s ->
                     listOf<RowContent>(
                         {
-                            Column(Modifier.fillMaxWidth().padding(Grid.margin), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Grid.gutter)) {
+                            SettingsRow(
+                                title = s.number,
+                                subtitle = "Shown as a QR code below",
+                            )
+                        },
+                        {
+                            Column(Modifier.fillMaxWidth().padding(Grid.margin), horizontalAlignment = Alignment.CenterHorizontally) {
                                 QrImage(s.number)
                                 SafetyDigits(s.number)
                             }
                         },
                         {
                             SettingsRow(
-                                title = s.account,
-                                value = (if (s.directory.orgCertificate) "Org certificate" else "KT ✓ seq ${s.directory.maxSeq}") +
-                                    " · ${s.directory.devices.size} device" + if (s.directory.devices.size == 1) "" else "s",
+                                title = "${s.account}'s devices",
+                                value = "${s.directory.devices.size}",
                             )
                         },
-                    )
-                } ?: emptyList(),
-            )
-            settingsSection(
-                key = "pgp",
-                header = "${buffer.name}'s OpenPGP Key",
-                footer = if (peerKey?.verified == true) "You verified this key." else
-                    "A pasted key is trusted on first use. Mark it verified after comparing the fingerprint with ${buffer.name}.",
-                rows = buildList<RowContent> {
-                    add { SettingsRow(title = "Fingerprint", value = if (!usable) "Locked" else peerKey?.let { formatFingerprint(it.fingerprint) } ?: "None", modifier = Modifier.testTag("peerFingerprint")) }
-                    add {
-                        SettingsRow(
-                            title = if (peerKey == null) "Paste Their Public Key…" else "Replace Their Public Key…",
-                            titleColor = if (usable) c.link else null,
-                            onClick = if (usable && !busy) ({ pasteOpen = true }) else null,
-                        )
-                    }
-                    val pk = peerKey
-                    if (pk != null && !pk.verified) {
-                        add {
-                            SettingsRow(title = "Mark as Verified…", titleColor = if (usable) c.link else null, onClick = if (usable && !busy) ({
-                                confirmation = Confirmation(
-                                    "Mark as Verified",
-                                    "Only if ${buffer.name} confirmed this fingerprint to you over another channel:\n\n${formatFingerprint(pk.fingerprint)}",
-                                    "Verified",
-                                ) { op("Not marked verified") { service.markPeerVerified(networkId, buffer.name) } }
-                            }) else null)
+                    ) + s.directory.devices.map { d ->
+                        {
+                            var detail = "Key log entry ${d.ktSeq}"
+                            if (d.service) detail += " · Organization archive"
+                            SettingsRow(title = d.deviceId, subtitle = detail)
                         }
                     }
-                },
+                } ?: emptyList(),
             )
         }
     }
@@ -267,7 +321,17 @@ fun ConversationEncryptionScreen(
             op("Key not saved") { service.pinPeerKey(networkId, buffer.name, armored) }
         }
     }
-    ConfirmDialog(confirmation) { confirmation = null }
+    confirmation?.let { ask ->
+        AlertDialog(
+            onDismissRequest = { confirmation = null },
+            title = { Text(ask.title) },
+            text = { AlertMessage(ask.message ?: "") },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton(onClick = { confirmation = null; ask.perform() }) { Text(ask.button) }
+            },
+        )
+    }
     ErrorDialog(alerts)
 }
 
@@ -286,14 +350,17 @@ private fun PeerKeyDialog(peer: String, onDismiss: () -> Unit, onSave: (String) 
         onDismissRequest = onDismiss,
         title = { Text("$peer's Public Key") },
         text = {
-            OutlinedTextField(
-                value = armored,
-                onValueChange = { armored = it },
-                label = { Text("-----BEGIN PGP PUBLIC KEY BLOCK-----") },
-                minLines = 3,
-                maxLines = 8,
-                modifier = Modifier.fillMaxWidth().testTag("peerArmored"),
-            )
+            Column {
+                AlertMessage("Paste $peer's armored OpenPGP public key.")
+                OutlinedTextField(
+                    value = armored,
+                    onValueChange = { armored = it },
+                    label = { Text("-----BEGIN PGP PUBLIC KEY BLOCK-----") },
+                    minLines = 3,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth().testTag("peerArmored"),
+                )
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         confirmButton = { TextButton(enabled = armored.isNotBlank(), onClick = { onSave(armored.trim()) }) { Text("Save") } },

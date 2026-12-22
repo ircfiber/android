@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.kevinpostal.fiberirc.data.api.SiteJson
 import com.kevinpostal.fiberirc.data.irc.ComposeStyle
 import com.kevinpostal.fiberirc.data.irc.ComposeStyleRecent
+import com.kevinpostal.fiberirc.ui.theme.TextSizePreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +61,8 @@ data class DeviceSettings(
     val saveToCameraRoll: Boolean = true,
     /** Longest side of a shared photo in pixels; 0 sends the original. */
     val photoMaxDimension: Int = 1024,
+    /** Device-local preset, applied on top of the per-install slider and Android's system font scale. */
+    val textSize: TextSizePreset = TextSizePreset.M,
 ) {
     companion object {
         const val MAX_RECENTS = 8
@@ -127,6 +130,7 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
                 videosInBrowser = b("videosInBrowser", d.videosInBrowser),
                 saveToCameraRoll = b("saveToCameraRoll", d.saveToCameraRoll),
                 photoMaxDimension = if (prefs.contains(key("photoMaxDimension"))) prefs.getInt(key("photoMaxDimension"), d.photoMaxDimension) else d.photoMaxDimension,
+                textSize = TextSizePreset.decode(prefs.getString(key("textSize"), null)),
             ),
         )
     }
@@ -162,6 +166,7 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
         b("videosInBrowser", s.videosInBrowser)
         b("saveToCameraRoll", s.saveToCameraRoll)
         e.putInt(key("photoMaxDimension"), s.photoMaxDimension)
+        e.putString(key("textSize"), s.textSize.name)
         e.apply()
     }
 

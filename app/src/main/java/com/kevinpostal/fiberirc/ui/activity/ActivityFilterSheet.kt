@@ -1,37 +1,26 @@
 package com.kevinpostal.fiberirc.ui.activity
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,8 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.activity.ActivityFilter
@@ -55,7 +44,17 @@ import com.kevinpostal.fiberirc.data.activity.sameActivityFilter
 import com.kevinpostal.fiberirc.data.api.PolicyHighlightWord
 import com.kevinpostal.fiberirc.data.prefs.AccountStores
 import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavDoneButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.PageSheet
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.people.badgeText
+import com.kevinpostal.fiberirc.ui.settings.SettingsRow
+import com.kevinpostal.fiberirc.ui.settings.settingsSection
+import com.kevinpostal.fiberirc.ui.theme.Brand
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.CancellationException
@@ -65,10 +64,11 @@ import kotlinx.coroutines.launch
 private const val MAX_WORD_CHARS = 64
 
 /**
- * The Activity filter sheet (ports `ActivitySidebar`): Views with counts, Where with a 24 h heat
- * sparkline, Who (top 8), and Watch words with add. Tapping the active filter resets to All.
+ * The Activity filter sheet (ports iOS `ActivityFilterViewController`): a `NavBar` with Done in a
+ * `PageSheet`, then inset grouped cards for Views (with counts), Where (with a 24 h heat sparkline),
+ * Who (avatars kept clear of the names), and Watch words with add. Tapping the active filter
+ * resets to All.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ActivityFilterSheet(
     active: ActivityFilter,
@@ -87,10 +87,10 @@ fun ActivityFilterSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val me: (String) -> String = remember(meNicks) { { meNicks[it] ?: "" } }
-    val meCount = remember(rows, words) { filterMentions(rows, ActivityFilter.Me, words, me).size }
-    val wordsCount = remember(rows, words) { filterMentions(rows, ActivityFilter.Words, words, me).size }
-    val multiNet = remember(networkNames) { networkNames.values.toSet().size > 1 }
-    val maxHeat = remember(facets) { facets.first.flatMap { it.heat }.maxOrNull()?.coerceAtLeast(1) ?: 1 }
+    val meCount = remember(rows, words, me) { filterMentions(rows, ActivityFilter.Me, words, me).size }
+    val wordsCount = remember(rows, words, me) { filterMentions(rows, ActivityFilter.Words, words, me).size }
+    val maxHeat = remember(facets.first) { facets.first.maxOfOrNull { it.heat.maxOrNull() ?: 0 }?.coerceAtLeast(1) ?: 1 }
+    val channelCounts = remember(facets.first) { facets.first.groupingBy { it.buffer.lowercase() }.eachCount() }
     var adding by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var addError by remember { mutableStateOf<String?>(null) }
@@ -99,261 +99,200 @@ fun ActivityFilterSheet(
         onPick(if (filter != ActivityFilter.All && sameActivityFilter(active, filter)) ActivityFilter.All else filter)
     }
 
-    fun save(list: List<String>) {
-        scope.launch {
-            try {
-                val policyWords = stores.notificationPolicy.view.value?.policy?.highlight?.words
-                if (policyWords == null) {
-                    stores.accountSettings.setHighlightWords(list)
-                } else {
-                    stores.notificationPolicy.setHighlightWords(
-                        list.map { w ->
-                            PolicyHighlightWord(
-                                w,
-                                policyWords.firstOrNull { it.w.equals(w, ignoreCase = true) }?.urgent ?: false,
-                            )
-                        },
-                    )
-                }
-                addError = null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                addError = e.message ?: context.getString(R.string.activity_save_failed)
-            }
-        }
+    fun closeAdd() {
+        adding = false
+        draft = ""
+        addError = null
     }
 
     fun submitWord() {
         val word = draft.trim()
-        if (word.isEmpty()) {
-            adding = false
-            return
+        when {
+            word.isEmpty() -> return closeAdd()
+            word.length > MAX_WORD_CHARS -> addError = context.getString(R.string.activity_word_too_long)
+            words.any { it.equals(word, ignoreCase = true) } -> addError = context.getString(R.string.activity_word_duplicate, word)
+            else -> scope.launch {
+                try {
+                    val policyWords = stores.notificationPolicy.view.value?.policy?.highlight?.words
+                    if (policyWords == null) {
+                        stores.accountSettings.setHighlightWords(words + word)
+                    } else {
+                        stores.notificationPolicy.setHighlightWords(policyWords + PolicyHighlightWord(word, false))
+                    }
+                    closeAdd()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    addError = e.message ?: context.getString(R.string.activity_save_failed)
+                }
+            }
         }
-        if (word.length > MAX_WORD_CHARS) {
-            addError = context.getString(R.string.activity_word_too_long)
-            return
-        }
-        if (words.any { it.equals(word, ignoreCase = true) }) {
-            addError = context.getString(R.string.activity_word_duplicate, word)
-            return
-        }
-        save(words + word)
-        draft = ""
-        adding = false
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        modifier = modifier,
-    ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = Grid.margin).padding(bottom = 24.dp),
-        ) {
-            SheetSection(stringResource(R.string.activity_filter))
-            FilterRow(
-                label = stringResource(R.string.activity_all),
-                count = if (unreadCount > 0) null else rows.size,
-                badge = if (unreadCount > 0) unreadCount else null,
-                active = active == ActivityFilter.All,
-                onClick = { pick(ActivityFilter.All) },
+    PageSheet(onDismiss = onDismiss) {
+        Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
+            NavBar(
+                title = stringResource(R.string.activity_filter),
+                trailing = { NavDoneButton(onClick = onDismiss) },
             )
-            FilterRow(
-                label = stringResource(R.string.activity_me),
-                count = meCount,
-                active = active == ActivityFilter.Me,
-                onClick = { pick(ActivityFilter.Me) },
-            )
-            FilterRow(
-                label = stringResource(R.string.activity_words),
-                count = wordsCount,
-                active = active == ActivityFilter.Words,
-                onClick = { pick(ActivityFilter.Words) },
-            )
-            if (facets.first.isNotEmpty()) {
-                SheetSection(stringResource(R.string.activity_where))
-                for (channel in facets.first) {
-                    val channelFilter = ActivityFilter.Channel(channel.key)
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .background(if (sameActivityFilter(active, channelFilter)) c.rowHighlight else c.background)
-                            .clickable { pick(channelFilter) }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            channel.buffer,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (sameActivityFilter(active, channelFilter)) FontWeight.Bold else null,
-                            color = c.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (multiNet) {
-                            val net = networkNames[channel.key.substringBefore(':')]
-                            if (net != null) {
-                                Spacer(Modifier.width(6.dp))
-                                Text(net, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
-                            }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            for ((index, n) in channel.heat.withIndex()) {
-                                Box(
-                                    Modifier.width(3.dp)
-                                        .height(if (n == 0) 1.dp else (3 + (n * 9f / maxHeat).toInt()).dp)
-                                        .background(c.textSecondary),
+            val where = stringResource(R.string.activity_where)
+            val who = stringResource(R.string.activity_who)
+            val watchWords = stringResource(R.string.activity_watch_words)
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(start = Grid.margin, end = Grid.margin, bottom = Grid.section),
+            ) {
+                settingsSection(
+                    key = "views",
+                    rows = listOf(
+                        {
+                            FilterPickRow(
+                                title = stringResource(R.string.activity_all),
+                                count = unreadCount.takeIf { it > 0 }?.let(::badgeText),
+                                active = active == ActivityFilter.All,
+                                onClick = { pick(ActivityFilter.All) },
+                            )
+                        },
+                        {
+                            FilterPickRow(
+                                title = stringResource(R.string.activity_me),
+                                count = meCount.takeIf { it > 0 }?.toString(),
+                                active = active == ActivityFilter.Me,
+                                onClick = { pick(ActivityFilter.Me) },
+                            )
+                        },
+                        {
+                            FilterPickRow(
+                                title = stringResource(R.string.activity_words),
+                                count = wordsCount.takeIf { it > 0 }?.toString(),
+                                active = active == ActivityFilter.Words,
+                                onClick = { pick(ActivityFilter.Words) },
+                            )
+                        },
+                    ),
+                )
+                if (facets.first.isNotEmpty()) {
+                    settingsSection(
+                        key = "where",
+                        header = where,
+                        rows = facets.first.map<_, @Composable () -> Unit> { channel ->
+                            {
+                                ChannelPickRow(
+                                    channel = channel,
+                                    network = if (channelCounts.getValue(channel.buffer.lowercase()) > 1) {
+                                        networkNames[channel.key.substringBefore(':')]
+                                    } else null,
+                                    maxHeat = maxHeat,
+                                    active = sameActivityFilter(active, ActivityFilter.Channel(channel.key)),
+                                    onClick = { pick(ActivityFilter.Channel(channel.key)) },
                                 )
-                                if (index < channel.heat.size - 1) Spacer(Modifier.width(1.dp))
                             }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        if (channel.unread > 0) {
-                            CountBadge(channel.unread)
-                        } else {
-                            Text(
-                                channel.count.toString(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.textSecondary,
+                        },
+                    )
+                }
+                if (facets.second.isNotEmpty()) {
+                    settingsSection(
+                        key = "who",
+                        header = who,
+                        rows = facets.second.map<_, @Composable () -> Unit> { person ->
+                            {
+                                val filter = ActivityFilter.Who(person.nick)
+                                SettingsRow(
+                                    title = person.nick,
+                                    value = person.count.toString(),
+                                    leading = {
+                                        LetterAvatar(person.nick, 20.dp, shape = CircleShape)
+                                    },
+                                    trailing = checkmark(sameActivityFilter(active, filter)),
+                                    onClick = { pick(filter) },
+                                )
+                            }
+                        },
+                    )
+                }
+                settingsSection(
+                    key = "words",
+                    header = watchWords,
+                    rows = facets.third.map<_, @Composable () -> Unit> { facet ->
+                        {
+                            val word = ActivityFilter.Word(facet.word)
+                            SettingsRow(
+                                title = facet.word,
+                                value = facet.count.toString(),
+                                trailing = checkmark(sameActivityFilter(active, word)),
+                                onClick = { pick(word) },
                             )
                         }
-                    }
-                }
+                    } + listOf(
+                        {
+                            SettingsRow(
+                                title = "＋ ${stringResource(R.string.activity_add)}",
+                                titleColor = c.link,
+                                onClick = { adding = true },
+                            )
+                        },
+                    ),
+                )
             }
-            if (facets.second.isNotEmpty()) {
-                SheetSection(stringResource(R.string.activity_who))
-                for (person in facets.second) {
-                    val whoFilter = ActivityFilter.Who(person.nick)
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .background(if (sameActivityFilter(active, whoFilter)) c.rowHighlight else c.background)
-                            .clickable { pick(whoFilter) }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LetterAvatar(nick = person.nick, size = 24.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            person.nick,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (sameActivityFilter(active, whoFilter)) FontWeight.Bold else null,
-                            color = c.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            person.count.toString(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.textSecondary,
-                        )
-                    }
-                }
-            }
-            SheetSection(stringResource(R.string.activity_watch_words))
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (facet in facets.third) {
-                    val wordFilter = ActivityFilter.Word(facet.word)
-                    FilterChip(
-                        selected = sameActivityFilter(active, wordFilter),
-                        onClick = { pick(wordFilter) },
-                        label = { Text("${facet.word} ${facet.count}") },
-                    )
-                }
-                if (!adding) {
-                    FilterChip(
-                        selected = false,
-                        onClick = { adding = true },
-                        label = { Text("＋ ${stringResource(R.string.activity_add)}") },
-                    )
-                }
-            }
-            if (adding) {
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it; addError = null },
-                        label = { Text(stringResource(R.string.activity_add_word_label)) },
-                        singleLine = true,
-                        isError = addError != null,
-                        supportingText = addError?.let { { Text(it) } },
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = { adding = false; draft = ""; addError = null }) {
-                        Icon(Icons.Filled.Close, contentDescription = null)
-                    }
-                    TextButton(onClick = ::submitWord) {
-                        Text(stringResource(R.string.activity_add))
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
         }
+    }
+
+    if (adding) {
+        AlertDialog(
+            onDismissRequest = ::closeAdd,
+            title = { Text(stringResource(R.string.activity_add_word_label)) },
+            text = {
+                addError?.let { AlertMessage(it, color = c.error) }
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it; addError = null },
+                    singleLine = true,
+                    isError = addError != null,
+                    keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitWord() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = { TextButton(onClick = ::submitWord) { Text(stringResource(R.string.activity_add_word_action)) } },
+            dismissButton = { TextButton(onClick = ::closeAdd) { Text(stringResource(R.string.people_cancel)) } },
+        )
     }
 }
 
+/** A Views row: title with the count below it and a checkmark when active. */
 @Composable
-private fun SheetSection(label: String) {
+private fun FilterPickRow(title: String, count: String?, active: Boolean, onClick: () -> Unit) =
+    SettingsRow(title, subtitle = count, onClick = onClick, trailing = checkmark(active))
+
+private fun checkmark(active: Boolean): (@Composable () -> Unit)? = if (!active) null else {
+    { Icon(Icons.Rounded.Check, contentDescription = null, tint = LocalFiberIrcColors.current.link) }
+}
+
+/**
+ * A Where row: the channel, its unread (amber) or total count, and its 24 h heat bars, scaled to [maxHeat], or the
+ * checkmark. [network] tells two channels of one name apart.
+ */
+@Composable
+private fun ChannelPickRow(channel: ChannelFacet, network: String?, maxHeat: Int, active: Boolean, onClick: () -> Unit) {
     val c = LocalFiberIrcColors.current
-    Text(
-        label.uppercase(),
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.Bold,
-        color = c.textSecondary,
-        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
+    SettingsRow(
+        title = channel.buffer,
+        subtitle = network,
+        value = (if (channel.unread > 0) channel.unread else channel.count).toString(),
+        valueColor = if (channel.unread > 0) Brand.amber else null,
+        onClick = onClick,
+        trailing = checkmark(active) ?: if (channel.heat.all { it == 0 }) null else {
+            {
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    for (n in channel.heat) {
+                        Box(
+                            Modifier.width(4.dp)
+                                .height(if (n == 0) 1.dp else (3 + (n * 9f / maxHeat).toInt()).dp)
+                                .background(c.textTertiary, RoundedCornerShape(1.dp)),
+                        )
+                    }
+                }
+            }
+        },
     )
-}
-
-@Composable
-private fun FilterRow(
-    label: String,
-    count: Int?,
-    badge: Int? = null,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
-    val c = LocalFiberIrcColors.current
-    Row(
-        Modifier.fillMaxWidth()
-            .background(if (active) c.rowHighlight else c.background)
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (active) FontWeight.Bold else null,
-            color = c.textPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        if (badge != null && badge > 0) {
-            CountBadge(badge)
-        } else if (count != null) {
-            Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = c.textSecondary)
-        }
-    }
-}
-
-@Composable
-private fun CountBadge(count: Int) {
-    val c = LocalFiberIrcColors.current
-    Box(
-        Modifier.background(c.badge, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            badgeText(count),
-            style = MaterialTheme.typography.labelSmall,
-            color = c.badgeText,
-        )
-    }
 }

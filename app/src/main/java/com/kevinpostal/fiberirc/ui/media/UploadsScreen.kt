@@ -5,11 +5,13 @@ import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,23 +24,12 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -49,31 +40,43 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kevinpostal.fiberirc.data.media.FiberImageLoader
 import com.kevinpostal.fiberirc.data.media.MediaApi
 import com.kevinpostal.fiberirc.data.media.MediaPage
 import com.kevinpostal.fiberirc.data.media.Upload
 import com.kevinpostal.fiberirc.data.media.UploadCategory
 import com.kevinpostal.fiberirc.data.media.category
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavCloseButton
+import com.kevinpostal.fiberirc.ui.components.NavDoneButton
+import com.kevinpostal.fiberirc.ui.components.Separator
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.components.glass
 import com.kevinpostal.fiberirc.ui.settings.ErrorDialog
 import com.kevinpostal.fiberirc.ui.settings.SettingsMessage
 import com.kevinpostal.fiberirc.ui.settings.SettingsRow
 import com.kevinpostal.fiberirc.ui.settings.SwipeActionRow
 import com.kevinpostal.fiberirc.ui.settings.rememberAlertState
+import com.kevinpostal.fiberirc.ui.theme.Corners
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /** Rows per page of File Uploads / Text Snippets. */
 private const val PAGE_SIZE = 25
@@ -153,8 +156,12 @@ internal fun <T> LazyListScope.pagedRows(
 ) {
     itemsIndexed(items, key = { _, it -> key(it) }) { index, item ->
         LaunchedEffect(index, items.size) { if (index >= items.size - 5) list.loadMore() }
-        if (index > 0) HorizontalDivider(color = LocalFiberIrcColors.current.border, thickness = 0.5.dp)
-        row(item)
+        val top = if (index == 0) 26.dp else 0.dp
+        val bottom = if (index == items.lastIndex) 26.dp else 0.dp
+        Column(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom))) {
+            if (index > 0) Separator(start = Grid.margin, end = Grid.margin)
+            row(item)
+        }
     }
 }
 
@@ -179,7 +186,7 @@ private enum class UploadsMode { Grid, List }
  * more pages until a page's worth match or all are in). A tap previews the upload (Share and Delete there); a long
  * press starts selecting, then taps toggle and Delete (N) deletes them one by one. In the list, swipe to delete.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun UploadsScreen(media: MediaApi, onBack: () -> Unit) {
     val c = LocalFiberIrcColors.current
@@ -240,121 +247,107 @@ fun UploadsScreen(media: MediaApi, onBack: () -> Unit) {
         }
     }
 
-    BackHandler { if (selecting) selected = emptySet() else onBack() }
-    Scaffold(
-        containerColor = c.groupedBackground,
-        topBar = {
-            TopAppBar(
-                title = { Text(if (selecting) "${selected.size} selected" else "File Uploads") },
-                navigationIcon = {
-                    if (selecting) {
-                        TextButton(onClick = { selected = emptySet() }) { Text("Cancel", color = c.link) }
-                    } else {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+    BackHandler(onBack = { if (selecting) selected = emptySet() else onBack() })
+    Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
+        NavBar(
+            title = "File Uploads",
+            leading = {
+                if (selecting) NavCloseButton({ selected = emptySet() })
+            },
+            trailing = {
+                if (selecting) {
+                    TextButton(destructive = true, onClick = ::deleteSelected, enabled = !deleting) {
+                        Text("Delete (${selected.size})")
                     }
-                },
-                actions = {
-                    if (selecting) {
-                        TextButton(onClick = ::deleteSelected, enabled = !deleting) {
-                            Text("Delete (${selected.size})", color = if (deleting) c.textTertiary else c.offlineError)
-                        }
-                    } else {
-                        SingleChoiceSegmentedButtonRow(Modifier.padding(end = Grid.margin)) {
-                            UploadsMode.entries.forEachIndexed { i, m ->
-                                SegmentedButton(
-                                    selected = mode == m,
-                                    onClick = { mode = m },
-                                    shape = SegmentedButtonDefaults.itemShape(i, UploadsMode.entries.size),
-                                    colors = SegmentedButtonDefaults.colors(
-                                        activeContainerColor = c.accent,
-                                        activeContentColor = Color.White,
-                                        activeBorderColor = c.border,
-                                        inactiveContainerColor = Color.Transparent,
-                                        inactiveContentColor = c.link,
-                                        inactiveBorderColor = c.border,
-                                    ),
-                                    icon = {},
-                                ) {
-                                    Icon(
-                                        if (m == UploadsMode.Grid) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
-                                        contentDescription = m.name,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = c.groupedBackground,
-                    titleContentColor = c.heading,
-                    navigationIconContentColor = c.link,
-                    actionIconContentColor = c.link,
-                ),
-            )
-        },
-    ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            UploadFilterChips(filter, onSelect = { filter = it })
-            Box(Modifier.weight(1f).fillMaxSize()) {
-                if (filtered.isNotEmpty()) {
-                    when (mode) {
-                        UploadsMode.Grid -> LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(Grid.margin),
-                            horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
-                            verticalArrangement = Arrangement.spacedBy(Grid.gutter),
+                } else {
+                    NavDoneButton(onBack)
+                }
+            },
+            titleContent = {
+                Row(Modifier.glass(Corners.capsule).padding(Grid.unit)) {
+                    for (option in UploadsMode.entries) {
+                        val active = option == mode
+                        val tint = if (active) c.onAccent else c.heading
+                        Row(
+                            Modifier.clip(Corners.capsule)
+                                .then(if (active) Modifier.background(c.accent) else Modifier)
+                                .clickable(role = Role.Tab) { mode = option }
+                                .semantics { this.selected = active }
+                                .padding(horizontal = Grid.margin, vertical = Grid.gutter),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Grid.unit),
                         ) {
-                            pagedGridItems(list, { it.id }, filtered) { upload, _ ->
-                                UploadTile(
-                                    upload = upload,
-                                    selected = upload.id in selected,
-                                    selecting = selecting,
-                                    density = density,
-                                    onClick = { tap(upload) },
-                                    onLongClick = { toggle(upload) },
+                            Icon(
+                                if (option == UploadsMode.Grid) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.List,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(option.name, color = tint, fontSize = 15.sp, maxLines = 1)
+                        }
+                    }
+                }
+            },
+        )
+        UploadFilterChips(filter, onSelect = { filter = it })
+        Box(Modifier.weight(1f).fillMaxSize()) {
+            if (filtered.isNotEmpty()) {
+                when (mode) {
+                    UploadsMode.Grid -> LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier.fillMaxSize().testTag("uploadsGrid"),
+                        contentPadding = PaddingValues(Grid.margin),
+                        horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
+                        verticalArrangement = Arrangement.spacedBy(Grid.gutter),
+                    ) {
+                        pagedGridItems(list, { it.id }, filtered) { upload, _ ->
+                            UploadTile(
+                                upload = upload,
+                                selected = upload.id in selected,
+                                selecting = selecting,
+                                density = density,
+                                onClick = { tap(upload) },
+                                onLongClick = { toggle(upload) },
+                            )
+                        }
+                    }
+                    UploadsMode.List -> LazyColumn(
+                        modifier = Modifier.fillMaxSize().testTag("uploadsList"),
+                        contentPadding = PaddingValues(start = Grid.margin, end = Grid.margin, bottom = Grid.section),
+                    ) {
+                        pagedRows(list, { it.id }, filtered) { upload ->
+                            SwipeActionRow(
+                                label = "Delete",
+                                color = c.offlineError,
+                                enabled = !selecting,
+                                onSwipe = { deleteOne(upload) {} },
+                            ) {
+                                SettingsRow(
+                                    title = upload.name,
+                                    modifier = Modifier
+                                        .background(c.groupedCell)
+                                        .combinedClickable(onClick = { tap(upload) }, onLongClick = { toggle(upload) }),
+                                    subtitle = "${Formatter.formatFileSize(context, upload.size)} · ${mediaDate(upload.createdAt)}",
+                                    leading = { UploadThumbnail(upload, density) },
+                                    trailing = if (selecting) {
+                                        {
+                                            val on = upload.id in selected
+                                            Icon(
+                                                if (on) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                                                contentDescription = if (on) "Selected" else "Not selected",
+                                                tint = if (on) c.accent else c.textTertiary,
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 )
-                            }
-                        }
-                        UploadsMode.List -> LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = Grid.margin, end = Grid.margin, bottom = Grid.section),
-                        ) {
-                            pagedRows(list, { it.id }, filtered) { upload ->
-                                SwipeActionRow(
-                                    label = "Delete",
-                                    color = c.offlineError,
-                                    enabled = !selecting,
-                                    onSwipe = { deleteOne(upload) {} },
-                                ) {
-                                    SettingsRow(
-                                        title = upload.name,
-                                        modifier = Modifier
-                                            .background(c.groupedCell)
-                                            .combinedClickable(onClick = { tap(upload) }, onLongClick = { toggle(upload) }),
-                                        subtitle = "${Formatter.formatFileSize(context, upload.size)} · ${mediaDate(upload.createdAt)}",
-                                        leading = { UploadThumbnail(upload, density) },
-                                        trailing = if (selecting) {
-                                            {
-                                                val on = upload.id in selected
-                                                Icon(
-                                                    if (on) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                                                    contentDescription = if (on) "Selected" else "Not selected",
-                                                    tint = if (on) c.accent else c.textTertiary,
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                    )
-                                }
                             }
                         }
                     }
                 }
-                emptyMessage(list, filter, filtered.isEmpty())?.let { SettingsMessage(it) }
             }
+            emptyMessage(list, filter, filtered.isEmpty())?.let { SettingsMessage(it) }
         }
     }
 

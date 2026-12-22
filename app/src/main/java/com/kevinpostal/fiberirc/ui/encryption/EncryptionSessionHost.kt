@@ -7,9 +7,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -419,17 +419,15 @@ private fun PendingDraftDialog(
             }
         },
         dismissButton = {
-            Column {
-                TextButton(enabled = !sending, onClick = {
-                    confirmation = Confirmation("Discard Message", "Delete this unsent message? It can't be recovered.", "Discard") {
-                        scope.launch {
-                            runCatching { delete(discard = true) }.onFailure { error = "Couldn't discard: ${it.message}" }
-                            if (error == null) onFinished()
-                        }
+            TextButton(enabled = !sending, onClick = {
+                confirmation = Confirmation("Discard Message", "Delete this unsent message? It can't be recovered.", "Discard") {
+                    scope.launch {
+                        runCatching { delete(discard = true) }.onFailure { error = "Couldn't discard: ${it.message}" }
+                        if (error == null) onFinished()
                     }
-                }) { Text("Discard", color = c.error) }
-                TextButton(enabled = !sending, onClick = onLater) { Text(if (uncertain) "Keep Draft" else "Later") }
-            }
+                }
+            }, destructive = true) { Text("Discard") }
+            TextButton(enabled = !sending, onClick = onLater) { Text(if (uncertain) "Keep Draft" else "Later") }
         },
     )
     if (unlockOpen) UnlockDialog(service, onDismiss = { unlockOpen = false })
@@ -472,16 +470,14 @@ fun SignOutKeysDialog(actions: SessionActions) {
             title = { Text("Sign Out") },
             text = { Text("This device has encrypted messages and keys for your account. Keep them for the next time you sign in here, or remove them?") },
             confirmButton = {
-                Column {
-                    TextButton(onClick = { answer(SignOutKeysChoice.KEEP) }, modifier = Modifier.testTag("signOutKeep")) {
-                        Text("Keep Encrypted History on This Device")
-                    }
-                    TextButton(onClick = { step = SignOutStep.CONFIRM_REMOVE }, modifier = Modifier.testTag("signOutRemove")) {
-                        Text("Remove This Device's Keys…", color = c.error)
-                    }
-                    TextButton(onClick = { answer(SignOutKeysChoice.CANCEL) }) { Text("Cancel") }
+                TextButton(onClick = { answer(SignOutKeysChoice.KEEP) }, modifier = Modifier.testTag("signOutKeep")) {
+                    Text("Keep Encrypted History on This Device")
+                }
+                TextButton(onClick = { step = SignOutStep.CONFIRM_REMOVE }, modifier = Modifier.testTag("signOutRemove"), destructive = true) {
+                    Text("Remove This Device's Keys…")
                 }
             },
+            dismissButton = { TextButton(onClick = { answer(SignOutKeysChoice.CANCEL) }) { Text("Cancel") } },
         )
         SignOutStep.CONFIRM_REMOVE -> AlertDialog(
             onDismissRequest = { answer(SignOutKeysChoice.CANCEL) },
@@ -507,7 +503,7 @@ fun SignOutKeysDialog(actions: SessionActions) {
                             step = SignOutStep.CONFIRM_LOCAL_ONLY
                         }
                     }
-                }) { Text("Remove", color = c.error) }
+                }, destructive = true) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { answer(SignOutKeysChoice.CANCEL) }) { Text("Cancel") } },
         )
@@ -527,25 +523,23 @@ fun SignOutKeysDialog(actions: SessionActions) {
                 )
             },
             confirmButton = {
-                Column {
-                    TextButton(onClick = {
-                        step = SignOutStep.REMOVING
-                        scope.launch {
-                            try {
-                                service.removeLocalStateOnlyAndStop()
-                                answer(SignOutKeysChoice.REMOVED)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                failure = E2eeTexts.error(e)
-                                step = SignOutStep.CONFIRM_LOCAL_ONLY
-                            }
+                TextButton(onClick = {
+                    step = SignOutStep.REMOVING
+                    scope.launch {
+                        try {
+                            service.removeLocalStateOnlyAndStop()
+                            answer(SignOutKeysChoice.REMOVED)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            failure = E2eeTexts.error(e)
+                            step = SignOutStep.CONFIRM_LOCAL_ONLY
                         }
-                    }) { Text("Remove from This Device Only", color = c.error) }
-                    TextButton(onClick = { answer(SignOutKeysChoice.KEEP) }) { Text("Keep Keys and Sign Out") }
-                    TextButton(onClick = { answer(SignOutKeysChoice.CANCEL) }) { Text("Cancel") }
-                }
+                    }
+                }, destructive = true) { Text("Remove from This Device Only") }
+                TextButton(onClick = { answer(SignOutKeysChoice.KEEP) }) { Text("Keep Keys and Sign Out") }
             },
+            dismissButton = { TextButton(onClick = { answer(SignOutKeysChoice.CANCEL) }) { Text("Cancel") } },
         )
     }
 }

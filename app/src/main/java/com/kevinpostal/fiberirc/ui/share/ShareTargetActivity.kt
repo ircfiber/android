@@ -13,34 +13,24 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,8 +43,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
@@ -75,8 +63,18 @@ import com.kevinpostal.fiberirc.data.media.UploadFile
 import com.kevinpostal.fiberirc.data.prefs.DeviceIdentity
 import com.kevinpostal.fiberirc.data.prefs.ShareTarget
 import com.kevinpostal.fiberirc.data.prefs.ShareTargetsStore
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavTextButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.SearchField
+import com.kevinpostal.fiberirc.ui.components.Separator
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.settings.foldedContains
 import com.kevinpostal.fiberirc.ui.theme.FiberIrcTheme
+import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -385,111 +383,77 @@ internal fun ShareSheet(share: ShareSheetController) {
     val rows = remember(targets, query) { ShareForm.filter(targets, query) }
     val sending = share.sending
     val canPost = ShareForm.canPost(share.selected, share.file != null, share.message, share.loading, sending)
-    val noIndication = remember { MutableInteractionSource() }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.4f))
-            .clickable(interactionSource = noIndication, indication = null) { if (!share.sending) share.cancel() }
-            .safeDrawingPadding(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            modifier = Modifier
-                .padding(16.dp)
-                .widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .heightIn(max = 640.dp)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
-            shape = RoundedCornerShape(16.dp),
-            color = colors.background,
-        ) {
-            Column {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = share::cancel, enabled = !sending) { Text("Cancel") }
-                    Text(
-                        "IRC Fiber",
-                        Modifier.weight(1f),
-                        textAlign = TextAlign.Center,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.heading,
-                    )
-                    if (sending) {
-                        Box(Modifier.size(64.dp, 40.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        }
-                    } else {
-                        TextButton(onClick = share::send, enabled = canPost) {
-                            Text("Post", fontWeight = FontWeight.Bold)
-                        }
+
+    Column(Modifier.fillMaxSize().background(colors.groupedBackground).navigationBarsPadding()) {
+        NavBar(
+            title = "IRC Fiber",
+            leading = { NavTextButton("Cancel", share::cancel, enabled = !sending) },
+            trailing = {
+                if (sending) {
+                    Box(Modifier.size(64.dp, 40.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(20.dp))
                     }
-                }
-                HorizontalDivider(color = colors.borderDark)
-                Row(
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = share.message,
-                        onValueChange = { share.message = it },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("Message") },
-                        minLines = 3,
-                        maxLines = 5,
-                        enabled = !sending,
-                    )
-                    val file = share.file
-                    val thumbnail = file?.thumbnail
-                    when {
-                        share.loading -> Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                        }
-                        thumbnail != null -> Image(
-                            bitmap = thumbnail.asImageBitmap(),
-                            contentDescription = file.name,
-                            modifier = Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)),
-                            contentScale = ContentScale.Crop,
-                        )
-                    }
-                }
-                share.fileError?.let {
-                    Text(
-                        it,
-                        Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp),
-                        color = colors.offlineError,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                if (targets.isEmpty()) {
-                    Text(
-                        "Open IRC Fiber and sign in first.",
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
-                        textAlign = TextAlign.Center,
-                        color = colors.textSecondary,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
                 } else {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { share.query = it },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                        placeholder = { Text("Search channels and conversations") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.None,
-                            autoCorrectEnabled = false,
-                        ),
-                    )
-                    LazyColumn(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        items(rows, key = { "${it.networkId}:${it.buffer}" }) { target ->
-                            TargetRow(target, target == share.selected, enabled = !sending) { share.selected = target }
-                            HorizontalDivider(color = colors.borderDark)
-                        }
-                    }
+                    NavTextButton("Post", share::send, enabled = canPost, prominent = true)
+                }
+            },
+            below = {
+                SearchField(
+                    value = query,
+                    onValueChange = { share.query = it },
+                    placeholder = "Search channels and conversations",
+                    modifier = Modifier.padding(start = Grid.margin, end = Grid.margin, bottom = Grid.gutter),
+                )
+            },
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(Grid.margin),
+            horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
+        ) {
+            OutlinedTextField(
+                value = share.message,
+                onValueChange = { share.message = it },
+                modifier = Modifier.weight(1f).testTag("shareMessage"),
+                placeholder = { Text("Message") },
+                minLines = 3,
+                maxLines = 5,
+                enabled = !sending,
+            )
+            val file = share.file
+            val thumbnail = file?.thumbnail
+            when {
+                share.loading -> Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(24.dp))
+                }
+                thumbnail != null -> Image(
+                    bitmap = thumbnail.asImageBitmap(),
+                    contentDescription = file.name,
+                    modifier = Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+        }
+        share.fileError?.let {
+            Text(
+                it,
+                Modifier.padding(horizontal = Grid.margin).padding(bottom = Grid.gutter),
+                color = colors.offlineError,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (targets.isEmpty()) {
+            Text(
+                "Open IRC Fiber and sign in first.",
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
+                textAlign = TextAlign.Center,
+                color = colors.textSecondary,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        } else {
+            LazyColumn(Modifier.fillMaxWidth().testTag("shareTargets")) {
+                items(rows, key = { "${it.networkId}:${it.buffer}" }) { target ->
+                    TargetRow(target, target == share.selected, enabled = !sending) { share.selected = target }
+                    Separator()
                 }
             }
         }
@@ -498,7 +462,7 @@ internal fun ShareSheet(share: ShareSheetController) {
         AlertDialog(
             onDismissRequest = { share.sendError = null },
             title = { Text("Couldn't send") },
-            text = { Text(error) },
+            text = { AlertMessage(error) },
             confirmButton = { TextButton(onClick = { share.sendError = null }) { Text("OK") } },
         )
     }
@@ -507,7 +471,7 @@ internal fun ShareSheet(share: ShareSheetController) {
             onDismissRequest = share::dismissUploadDisclosure,
             title = { Text("The file isn't end-to-end encrypted") },
             text = {
-                Text(
+                AlertMessage(
                     "This conversation may be end-to-end encrypted. Only your message and the file's link will be " +
                         "encrypted — the file itself is uploaded to ircfiber.com without end-to-end encryption. " +
                         "IRC Fiber then opens so you can send it.",

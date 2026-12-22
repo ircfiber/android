@@ -1,0 +1,120 @@
+package com.kevinpostal.fiberirc.ui.voice
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.kevinpostal.fiberirc.R
+import com.kevinpostal.fiberirc.data.voice.VoiceParticipant
+import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.NavBackButton
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.Separator
+import com.kevinpostal.fiberirc.ui.components.Slider
+import com.kevinpostal.fiberirc.ui.settings.Chevron
+import com.kevinpostal.fiberirc.ui.settings.SettingsRow
+import com.kevinpostal.fiberirc.ui.shell.VoiceModeration
+import com.kevinpostal.fiberirc.ui.theme.Grid
+import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
+import kotlin.math.roundToInt
+
+/** `VoiceParticipantsListViewController`: who is in the room and what their microphone is doing. */
+@Composable
+internal fun VoiceParticipantsScreen(owner: VoiceRoomOwner, roomId: String, onOpen: (VoiceParticipant) -> Unit, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val state by owner.state.collectAsState()
+    val c = LocalFiberIrcColors.current
+    val room = state.snapshot?.rooms?.firstOrNull { it.id == roomId }
+    val people = room?.participants.orEmpty()
+    Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
+        NavBar(stringResource(R.string.voice_participants), leading = { NavBackButton(onBack) })
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = LocalBottomBarInset.current)) {
+            if (people.isEmpty()) {
+                item { SettingsRow(stringResource(R.string.voice_no_participants), Modifier.background(c.groupedCell)) }
+            }
+            items(people, key = { it.sessionId }) { person ->
+                val speaking = person.sessionId in state.speakers
+                // Your own row has a page only when you may moderate yourself.
+                val opens = person.sessionId != state.session?.id || room?.canModerate == true
+                Column(Modifier.background(c.groupedCell)) {
+                    SettingsRow(
+                        title = person.username,
+                        modifier = Modifier.testTag("voiceParticipant.${person.accountId}"),
+                        subtitle = stringResource(
+                            when {
+                                person.serverMuted -> R.string.voice_server_muted
+                                person.deafened -> R.string.voice_deafened
+                                person.muted -> R.string.voice_muted_short
+                                speaking -> R.string.voice_speaking_short
+                                else -> R.string.voice_listening
+                            },
+                        ),
+                        leading = {
+                            Icon(
+                                when {
+                                    person.serverMuted || person.muted -> Icons.Outlined.MicOff
+                                    speaking -> Icons.Outlined.GraphicEq
+                                    else -> Icons.Outlined.Person
+                                },
+                                contentDescription = null,
+                                tint = if (speaking) c.online else c.textSecondary,
+                            )
+                        },
+                        onClick = if (opens) ({ onOpen(person) }) else null,
+                        trailing = if (opens) ({ Chevron() }) else null,
+                    )
+                    Separator(start = Grid.margin)
+                }
+            }
+        }
+    }
+}
+
+/** `VoiceParticipantVolumeViewController`: how loud one participant plays here, and moderating them. */
+@Composable
+internal fun VoiceParticipantScreen(owner: VoiceRoomOwner, roomId: String, person: VoiceParticipant, onBack: () -> Unit) {
+    val state by owner.state.collectAsState()
+    val session = state.session
+    var moderating by remember { mutableStateOf(false) }
+    VoicePage(person.username, onBack) {
+        if (session?.ownedByThisClient == true && session.roomId == roomId && state.phase == "connected" && person.sessionId != session.id) {
+            val gain = state.participantVolumes[person.accountId] ?: 1f
+            val description = stringResource(R.string.voice_participant_volume)
+            Text("${(gain * 100).roundToInt()}%", color = LocalFiberIrcColors.current.textPrimary, style = MaterialTheme.typography.bodyLarge)
+            Slider(
+                value = gain,
+                onValueChange = { owner.setParticipantVolume(person.accountId, it) },
+                valueRange = 0f..2f,
+                modifier = Modifier.fillMaxWidth().testTag("voiceParticipantVolume").semantics { contentDescription = description },
+            )
+            LinkButton(stringResource(R.string.voice_reset_volume)) { owner.resetParticipantVolume(person.accountId) }
+        }
+        if (state.snapshot?.rooms?.firstOrNull { it.id == roomId }?.canModerate == true) {
+            LinkButton(stringResource(R.string.voice_moderate)) { moderating = true }
+        }
+    }
+    if (moderating) VoiceModeration(owner, roomId, person.accountId, person.username, onDismiss = { moderating = false })
+}

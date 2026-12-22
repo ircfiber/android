@@ -3,18 +3,23 @@ package com.kevinpostal.fiberirc.ui.actions
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Reply
-import androidx.compose.material.icons.filled.ClearAll
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material.icons.filled.Report
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.outlined.BackHand
+import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DisabledByDefault
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Feedback
+import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -22,7 +27,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.api.SiteApi
 import com.kevinpostal.fiberirc.data.irc.ClientTagFeatures
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
@@ -33,6 +41,11 @@ import com.kevinpostal.fiberirc.data.irc.IrcLine
 import com.kevinpostal.fiberirc.data.irc.IrcLineKind
 import com.kevinpostal.fiberirc.data.irc.IrcSendState
 import com.kevinpostal.fiberirc.ui.chat.EncryptedRowText
+import com.kevinpostal.fiberirc.ui.components.ContextMenu
+import com.kevinpostal.fiberirc.ui.components.DropdownMenuItem
+import com.kevinpostal.fiberirc.ui.components.MenuSeparator
+import com.kevinpostal.fiberirc.ui.theme.Grid
+import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -100,8 +113,11 @@ object MessageMenu {
     }
 }
 
-/** What was long-pressed: a line (or art row), the URL under the press if any, or one of its inline previews. */
-data class MessageMenuTarget(val line: IrcLine, val url: String? = null, val preview: Boolean = false)
+/**
+ * What was long-pressed: a line (or art row), the URL under the press if any, or one of its inline previews. [row] is
+ * the pressed row's area on the screen, which the menu lifts.
+ */
+data class MessageMenuTarget(val line: IrcLine, val url: String? = null, val preview: Boolean = false, val row: Rect? = null)
 
 /** One per chat screen: rows call [open] on long-press; [MessageMenuHost] shows the menu and its confirmations. */
 @Stable
@@ -147,7 +163,7 @@ fun MessageMenuHost(
     when (val step = state.step) {
         null -> Unit
         is MessageMenuState.Step.Menu -> {
-            val (line, url, preview) = step.target
+            val (line, url, preview, row) = step.target
             val networkId = client.settings.networkId
             val items = MessageMenu.items(
                 line = line,
@@ -161,56 +177,73 @@ fun MessageMenuHost(
             val nick = line.sender.orEmpty()
             val actions = items.mapNotNull { item ->
                 when (item) {
-                    MessageMenu.Item.RETRY_SEND -> SheetAction("Retry Sending", icon = Icons.Filled.Refresh) {
+                    MessageMenu.Item.RETRY_SEND -> SheetAction("Retry Sending", icon = Icons.Rounded.Refresh) {
                         client.retryEncryptedSend(line, buffer)
                     }
                     MessageMenu.Item.DISCARD_SEND -> SheetAction(
                         if (line.send is IrcSendState.Uncertain) "Dismiss" else "Discard Message",
                         destructive = true,
-                        icon = Icons.Filled.Delete,
+                        icon = Icons.Outlined.Cancel,
                     ) { client.discardEncryptedSend(line, buffer) }
                     MessageMenu.Item.COPY_URL -> url?.let {
-                        SheetAction("Copy URL", icon = Icons.Filled.Link) { copyText(context, "URL", it) }
+                        SheetAction("Copy URL", icon = Icons.Outlined.Link) { copyText(context, "URL", it) }
                     }
                     MessageMenu.Item.SHARE_URL -> url?.let {
-                        SheetAction("Share URL", icon = Icons.Filled.Share) { shareText(context, it) }
+                        SheetAction("Share URL", icon = Icons.Outlined.IosShare) { shareText(context, it) }
                     }
                     MessageMenu.Item.CLOSE_PREVIEW -> url?.let {
-                        SheetAction("Close Preview", icon = Icons.Filled.VisibilityOff) {
+                        SheetAction("Close Preview", icon = Icons.Outlined.VisibilityOff) {
                             buffer.hiddenMedia.add(it)
                             onPreviewClosed(it)
                         }
                     }
-                    MessageMenu.Item.COPY_MESSAGE -> SheetAction("Copy Message", icon = Icons.Filled.ContentCopy) {
+                    MessageMenu.Item.COPY_MESSAGE -> SheetAction("Copy Message", icon = Icons.Outlined.ContentCopy) {
                         copyText(context, "Message", IrcFormatting.strip(line.text))
                     }
-                    MessageMenu.Item.REPLY -> SheetAction("Reply", icon = Icons.AutoMirrored.Filled.Reply) { onReply(line) }
-                    MessageMenu.Item.EDIT_MESSAGE -> SheetAction("Edit Message", icon = Icons.Filled.Edit) { onEdit(line) }
+                    MessageMenu.Item.REPLY -> SheetAction("Reply", icon = Icons.AutoMirrored.Outlined.Reply) { onReply(line) }
+                    MessageMenu.Item.EDIT_MESSAGE -> SheetAction("Edit Message", icon = Icons.Outlined.Edit) { onEdit(line) }
                     MessageMenu.Item.DELETE_MESSAGE -> line.msgid?.let { msgid ->
-                        SheetAction("Delete Message", destructive = true, icon = Icons.Filled.Delete) {
+                        SheetAction("Delete Message", destructive = true, icon = Icons.Outlined.Delete) {
                             state.step = MessageMenuState.Step.ConfirmDelete(msgid)
                         }
                     }
-                    MessageMenu.Item.REPORT -> SheetAction("Report Message…", icon = Icons.Filled.Report) {
+                    MessageMenu.Item.REPORT -> SheetAction("Report Message…", icon = Icons.Outlined.Feedback) {
                         moderation.reportMessage(line, nick, buffer.name, client.settings.networkName)
                     }
-                    MessageMenu.Item.BLOCK -> SheetAction("Block $nick", destructive = true, icon = Icons.Filled.PanTool) {
+                    MessageMenu.Item.BLOCK -> SheetAction("Block $nick", destructive = true, icon = Icons.Outlined.BackHand) {
                         moderation.confirmBlock(nick)
                     }
                     MessageMenu.Item.CLEAR_BACKLOG ->
-                        SheetAction("Clear Backlog", destructive = true, icon = Icons.Filled.ClearAll) {
+                        SheetAction("Clear Backlog", destructive = true, icon = Icons.Outlined.DisabledByDefault) {
                             state.step = MessageMenuState.Step.ConfirmClearBacklog
                         }
                 }
             }
-            ActionSheet(
+            ContextMenu(onDismiss = state::dismiss, row = row) {
                 // An encrypted row says how it was protected and who the runtime says sent it.
-                title = EncryptedRowText.details(line),
-                subtitle = null,
-                actions = actions,
-                // A row that moved on to a confirmation has already replaced `step`.
-                onDismiss = { if (state.step === step) state.dismiss() },
-            )
+                EncryptedRowText.details(line)?.let {
+                    Text(
+                        it,
+                        color = LocalFiberIrcColors.current.textSecondary,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = Grid.gutter),
+                    )
+                    MenuSeparator()
+                }
+                for (a in actions) {
+                    DropdownMenuItem(
+                        text = { Text(a.title) },
+                        onClick = {
+                            a.onClick()
+                            // An action that moved on to a confirmation has already replaced `step`.
+                            if (state.step === step) state.dismiss()
+                        },
+                        leadingIcon = a.icon?.let { icon -> { Icon(icon, contentDescription = null) } },
+                        enabled = a.enabled,
+                        destructive = a.destructive,
+                    )
+                }
+            }
         }
         is MessageMenuState.Step.ConfirmDelete -> ConfirmDialog(
             title = "Delete this message?",

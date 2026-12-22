@@ -4,6 +4,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Archive
@@ -19,30 +20,33 @@ import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Pending
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Unarchive
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
-import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
+import com.kevinpostal.fiberirc.ui.components.DropdownMenu
+import com.kevinpostal.fiberirc.ui.components.DropdownMenuItem
+import com.kevinpostal.fiberirc.ui.components.MenuSeparator
 
 /**
  * IRCCloud's gear menu (`MainViewController.m:3707-3768`), ported from `ios/UI/Actions/BufferActionSheet.swift`:
  * Pin/Unpin, then the buffer kind's actions, then the ones every buffer has, then Sign Out and Settings together.
- * Unlike iOS's `UIMenu` (which opens upward and renders its sections reversed), the Compose dropdown opens
- * downward from the gear, so the sections render in declared order.
  */
 enum class BufferActionItem(val title: String) {
     PIN("Pin"),
@@ -235,10 +239,11 @@ class BufferActionCallbacks(
 }
 
 /**
- * The gear's dropdown. Place it inside the gear button's `Box` (pass it as `ComposerBar(gearMenu = { … })`) so it
- * anchors there. Items are rebuilt from [context] every time it opens; empty sections are skipped and a divider
- * separates the rest. An item whose `needsLink` is true is disabled while [linkUp] is false. Picking an item
- * dismisses the menu, then calls [callbacks].
+ * The gear's menu. Place it inside the gear button's `Box` (pass it as `ComposerBar(gearMenu = { … })`) so it anchors
+ * there. It opens upward, so as in a `UIMenu` the first section ends up nearest the button. The items every buffer has
+ * are behind "More", which keeps the buffer's own ones and Settings in reach. Items are rebuilt from [context] every
+ * time it opens. An item whose `needsLink` is true is disabled while [linkUp] is false. Picking an item dismisses the
+ * menu, then calls [callbacks].
  */
 @Composable
 fun BufferActionSheet(
@@ -249,30 +254,52 @@ fun BufferActionSheet(
     callbacks: BufferActionCallbacks,
     modifier: Modifier = Modifier,
 ) {
-    val c = LocalFiberIrcColors.current
+    var more by remember(expanded) { mutableStateOf(false) }
+
+    @Composable
+    fun Rows(items: List<BufferActionItem>) {
+        for (item in items.asReversed()) {
+            DropdownMenuItem(
+                text = { Text(item.title) },
+                onClick = {
+                    onDismissRequest()
+                    callbacks.perform(item)
+                },
+                leadingIcon = { Icon(item.icon, contentDescription = null) },
+                enabled = linkUp || !item.needsLink,
+                destructive = item.isDestructive,
+                modifier = Modifier.testTag("bufferAction_${item.name}"),
+            )
+        }
+    }
+
     DropdownMenu(expanded = expanded, onDismissRequest = onDismissRequest, modifier = modifier.testTag("bufferGearMenu")) {
         if (!expanded) return@DropdownMenu
-        val sections = BufferActionSheet.groups(context).sections.filter { it.isNotEmpty() }
-        sections.forEachIndexed { index, section ->
-            if (index > 0) HorizontalDivider()
-            for (item in section) {
-                val colors = if (item.isDestructive) {
-                    MenuDefaults.itemColors(textColor = c.offlineError, leadingIconColor = c.offlineError)
-                } else {
-                    MenuDefaults.itemColors()
-                }
-                DropdownMenuItem(
-                    text = { Text(item.title) },
-                    onClick = {
-                        onDismissRequest()
-                        callbacks.perform(item)
-                    },
-                    leadingIcon = { Icon(item.icon, contentDescription = null) },
-                    enabled = linkUp || !item.needsLink,
-                    colors = colors,
-                    modifier = Modifier.testTag("bufferAction_${item.name}"),
-                )
-            }
+        val groups = BufferActionSheet.groups(context)
+        if (more) {
+            DropdownMenuItem(
+                text = { Text("More", fontWeight = FontWeight.SemiBold) },
+                onClick = { more = false },
+                leadingIcon = { Icon(Icons.Outlined.Pending, contentDescription = null) },
+                trailingIcon = { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null) },
+            )
+            MenuSeparator()
+            Rows(groups.common)
+            return@DropdownMenu
+        }
+        Rows(groups.last)
+        MenuSeparator()
+        DropdownMenuItem(
+            text = { Text("More") },
+            onClick = { more = true },
+            leadingIcon = { Icon(Icons.Outlined.Pending, contentDescription = null) },
+            trailingIcon = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.testTag("bufferAction_MORE"),
+        )
+        for (section in listOf(groups.contextual, groups.pinned)) {
+            if (section.isEmpty()) continue
+            MenuSeparator()
+            Rows(section)
         }
     }
 }

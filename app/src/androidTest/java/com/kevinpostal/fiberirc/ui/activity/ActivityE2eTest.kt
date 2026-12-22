@@ -133,7 +133,7 @@ class ActivityE2eTest {
 
         compose.onNodeWithTag(HubTab.ACTIVITY.testTag).performClick()
         waitFor("mention row") { activityRows().fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("bob").assertExists()
+        compose.onNodeWithText("bob in #general").assertExists()
         compose.onNodeWithText("Mentions stay here for 30 days on this device.").assertExists()
 
         // The Mentions-of-you view keeps a nick mention; the active-filter bar appears.

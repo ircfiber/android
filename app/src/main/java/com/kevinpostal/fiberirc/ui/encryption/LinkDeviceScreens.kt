@@ -9,11 +9,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -41,14 +42,77 @@ import com.kevinpostal.fiberirc.data.e2ee.cancelLinkOffer
 import com.kevinpostal.fiberirc.data.e2ee.createLinkOffer
 import com.kevinpostal.fiberirc.data.e2ee.link
 import com.kevinpostal.fiberirc.data.e2ee.reviewLinkOffer
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.Button
+import com.kevinpostal.fiberirc.ui.components.OutlinedButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.settings.Chevron
+import com.kevinpostal.fiberirc.ui.settings.SettingsRow
 import com.kevinpostal.fiberirc.ui.settings.SettingsScaffold
 import com.kevinpostal.fiberirc.ui.settings.copySensitive
+import com.kevinpostal.fiberirc.ui.settings.settingsSection
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+
+private enum class LinkPage { MENU, OFFER, ACCEPT }
+
+/**
+ * Encryption → Link a Device (ports `EncryptionLinkViewController`): a new device shows a link code (QR and
+ * text); a device that already has your history pastes or scans it, compares the fingerprint and sends the
+ * history. Both devices stay open and online; a transfer that stops is reported incomplete, never done.
+ */
+@Composable
+fun LinkDeviceScreen(service: E2eeService, onBack: () -> Unit) {
+    var page by remember { mutableStateOf(LinkPage.MENU) }
+    when (page) {
+        LinkPage.MENU -> LinkMenu(onBack = onBack, onShow = { page = LinkPage.OFFER }, onAdd = { page = LinkPage.ACCEPT })
+        LinkPage.OFFER -> LinkOfferScreen(service, onBack = { page = LinkPage.MENU })
+        LinkPage.ACCEPT -> LinkAcceptScreen(service, onBack = { page = LinkPage.MENU })
+    }
+}
+
+@Composable
+private fun LinkMenu(onBack: () -> Unit, onShow: () -> Unit, onAdd: () -> Unit) {
+    val c = LocalFiberIrcColors.current
+    SettingsScaffold(title = "Link a Device", onBack = onBack) {
+        settingsSection(
+            key = "add",
+            header = "Add This Device",
+            footer = "Show a code here, then scan or paste it on a device that already has your encrypted history.",
+            rows = listOf<RowContent>(
+                {
+                    SettingsRow(
+                        title = "Show Link Code",
+                        leading = { Icon(Icons.Filled.QrCode, contentDescription = null, tint = c.link) },
+                        onClick = onShow,
+                        trailing = { Chevron() },
+                    )
+                },
+            ),
+        )
+        settingsSection(
+            key = "link",
+            header = "Link Another Device",
+            footer = "Scan or paste the code shown on the new device. Keep both devices open and online until linking completes.",
+            rows = listOf<RowContent>(
+                {
+                    SettingsRow(
+                        title = "Add a New Device…",
+                        leading = { Icon(Icons.Filled.QrCode, contentDescription = null, tint = c.link) },
+                        onClick = onAdd,
+                        trailing = { Chevron() },
+                    )
+                },
+            ),
+        )
+    }
+}
 
 /** The transfer's status line (`ui.link`), coloured: incomplete red, complete green, otherwise muted. */
 @Composable
@@ -67,15 +131,14 @@ private fun LinkStatus(progress: E2eeLinkProgress?) {
 }
 
 /**
- * The new device's side: its v2 link code as a QR and as text to copy, its fingerprint to compare, and the history
- * transfer's progress. History is accepted only while this screen is open; leaving it cancels the offer (incomplete
- * staging is discarded). Complete only after the import committed.
+ * The new device's side (ports `LinkOfferViewController`): its link code as a QR and as text to copy, its
+ * fingerprint to compare, and the history transfer's progress. History is accepted only while this screen is
+ * open; leaving it cancels the offer (incomplete staging is discarded). Complete only after the import committed.
  */
 @Composable
 fun LinkOfferScreen(service: E2eeService, onBack: () -> Unit) {
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val state by service.state.collectAsState()
     val progress = (state as? E2eeServiceState.Running)?.status?.link?.takeIf { it.receiving }
     var offer by remember { mutableStateOf<E2eeLinkOffer?>(null) }
@@ -100,7 +163,7 @@ fun LinkOfferScreen(service: E2eeService, onBack: () -> Unit) {
         }
     }
 
-    SettingsScaffold(title = "Link This Device", onBack = onBack) {
+    SettingsScaffold(title = "Link Code", onBack = onBack) {
         item(key = "offer") {
             Column(
                 Modifier.fillMaxWidth().padding(top = Grid.section),
@@ -108,8 +171,7 @@ fun LinkOfferScreen(service: E2eeService, onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(Grid.margin),
             ) {
                 Text(
-                    "On a device that's already set up, open Settings → Encryption → Add a New Device and scan or paste this code. " +
-                        "Keep both devices open and online while your history is sent.",
+                    "Scan this code with a device that already has your history, and check that it shows the same fingerprint. Keep this screen open.",
                     color = c.textSecondary,
                 )
                 val o = offer
@@ -118,7 +180,9 @@ fun LinkOfferScreen(service: E2eeService, onBack: () -> Unit) {
                         Text(error!!, color = c.error)
                         OutlinedButton(onClick = { attempt++ }) { Text("Try Again") }
                     }
-                    o == null -> Text("Preparing link code…", color = c.textSecondary)
+                    o == null -> {
+                        Text("Creating a link code…", color = c.textSecondary)
+                    }
                     else -> {
                         if (o.qrPng != null) QrPng(o.qrPng, size = 240.dp) else QrImage(o.code, size = 240.dp)
                         SelectionContainer {
@@ -136,9 +200,10 @@ fun LinkOfferScreen(service: E2eeService, onBack: () -> Unit) {
 }
 
 /**
- * The device that already has the history: paste the new device's code (or pick a screenshot/photo of its QR with
- * the system photo picker — no camera permission), review the account, device and fingerprint, confirm, then send
- * the history. Complete only after the new device's final acknowledgement.
+ * The device that already has the history (ports `LinkSendViewController`'s confirm-and-send): paste the new
+ * device's code (or pick a screenshot/photo of its QR with the system photo picker — no camera permission),
+ * review the account, device and fingerprint, confirm, then send the history. Complete only after the new
+ * device's final acknowledgement.
  */
 @Composable
 fun LinkAcceptScreen(service: E2eeService, onBack: () -> Unit) {
@@ -152,6 +217,7 @@ fun LinkAcceptScreen(service: E2eeService, onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var sent by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
 
     fun run(block: suspend () -> Unit) {
         busy = true
@@ -218,12 +284,7 @@ fun LinkAcceptScreen(service: E2eeService, onBack: () -> Unit) {
                         color = c.textSecondary,
                     )
                     if (!sent) {
-                        Button(enabled = !busy, onClick = {
-                            run {
-                                service.acceptLinkOffer(raw, r.fingerprint)
-                                sent = true
-                            }
-                        }, modifier = Modifier.testTag("linkAccept")) { Text("Add Device") }
+                        Button(enabled = !busy, onClick = { confirm = true }, modifier = Modifier.testTag("linkAccept")) { Text("Add Device") }
                     }
                 }
                 if (busy && review != null) Text("Linking… keep this screen open.", color = c.textSecondary)
@@ -231,5 +292,30 @@ fun LinkAcceptScreen(service: E2eeService, onBack: () -> Unit) {
                 error?.let { Text(it, color = c.error, modifier = Modifier.testTag("linkError")) }
             }
         }
+    }
+
+    if (confirm) {
+        val r = review
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Link This Device?") },
+            text = {
+                AlertMessage(
+                    "Account: ${r?.account.orEmpty()}\nDevice: ${r?.deviceId.orEmpty()}\n\n" +
+                        "Fingerprint:\n${r?.fingerprint.orEmpty()}\n\n" +
+                        "Check that the new device shows exactly this fingerprint. Linking gives it your encrypted history.",
+                )
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = false
+                    run {
+                        service.acceptLinkOffer(raw, r?.fingerprint.orEmpty())
+                        sent = true
+                    }
+                }) { Text("Fingerprints Match — Link") }
+            },
+        )
     }
 }

@@ -5,10 +5,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,12 +84,6 @@ fun BlockedUsersScreen(blockList: BlockListStore, onBack: () -> Unit) {
                         imeAction = ImeAction.Done,
                     ),
                     keyboardActions = KeyboardActions(onDone = { add() }),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = c.groupedCell,
-                        unfocusedContainerColor = c.groupedCell,
-                        focusedTextColor = c.chatText,
-                        unfocusedTextColor = c.chatText,
-                    ),
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = ::add, enabled = !saving && draft.isNotBlank()) { Text("Add") }

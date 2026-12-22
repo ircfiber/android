@@ -138,7 +138,7 @@ class ChatE2eTest {
         openThread("#general")
         session.transport.clearSent()
 
-        compose.onNodeWithContentDescription("Message").performTextInput("hi everyone")
+        compose.onNodeWithContentDescription("Message #general").performTextInput("hi everyone")
         compose.onNodeWithTag("sendButton").performClick()
 
         compose.waitUntil(timeoutMillis = 5_000) {
@@ -146,6 +146,26 @@ class ChatE2eTest {
         }
         assertTrue(session.transport.sentLines.any { it == "PRIVMSG #general :hi everyone" })
     }
+
+    /** Discard goes through the actual sheet callback, not the Apply transform. */
+    @Test
+    fun finishWithoutApplyLeavesSettingsAlone() {
+        val session = TestSession(app, server, listOf(settings))
+        completionFixture = session
+        val store = session.deps.deviceSettings
+        val before = store.settings.value
+        compose.setContent { SessionHost(session.deps, session.manager, session.sessionActions) }
+        session.joinGeneral()
+        openThread("#general")
+        compose.onNodeWithTag("composerStyleButton").performClick()
+        compose.onNodeWithText("Bold").performClick()
+        compose.onNodeWithContentDescription("Cancel").performClick()
+        compose.onNodeWithText("Discard Changes").performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag("stylePreview").fetchSemanticsNodes().isEmpty() }
+        assertEquals(before.composeStyle, store.settings.value.composeStyle)
+        assertEquals(before.composeStyleRecents, store.settings.value.composeStyleRecents)
+    }
+
     /** A blank bouncer buffer must request history once attach finishes, without requiring a scroll. */
     @Test
     fun bouncerHistoryLoadsAfterAttachCompletes() {
@@ -162,7 +182,7 @@ class ChatE2eTest {
         session.transport.feed(":tester!u@h JOIN #general")
         openThread("#general")
         compose.waitUntil(timeoutMillis = 5_000) {
-            compose.onAllNodesWithContentDescription("Message").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithContentDescription("Message #general").fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue(session.transport.sentLines.none { it == "CHATHISTORY LATEST #general * 100" })
         session.transport.feed(":s PONG s :fiberirc-sync")

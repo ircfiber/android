@@ -12,7 +12,7 @@ class ThemeTest {
 
     private val palettes: Map<Appearance, Palette> = mapOf(
         Appearance.DARK to Palette(accent = 0x1e72ff, onAccent = 0xffffff, danger = 0xf85149),
-        Appearance.LIGHT to Palette(accent = 0x1e5fd1, onAccent = 0xffffff, danger = 0xb91c1c),
+        Appearance.LIGHT to Palette(accent = 0x1e5fd1, onAccent = 0xffffff, danger = 0xb91c1e),
         Appearance.GRUVBOX to Palette(accent = 0xfabd2f, onAccent = 0x282828, danger = 0xff8a75),
         Appearance.MONOKAI to Palette(accent = 0xa6e22e, onAccent = 0x272822, danger = 0xff80ab),
         Appearance.DRACULA to Palette(accent = 0xbd93f9, onAccent = 0x282a36, danger = 0xff8080),
@@ -50,9 +50,9 @@ class ThemeTest {
         assertFalse(FiberIrcMircColors.dark)
     }
 
-    /** Accent/danger tokens are the exact web palette values (the hub strip fills/ring read these). */
+    /** The native light/dark accent and the named themes' web accents drive the hub strip. */
     @Test
-    fun accentAndDangerAreExactWebValues() {
+    fun accentAndDangerMatchEachPalette() {
         for ((appearance, p) in palettes) {
             val c = colorsOf(appearance)
             assertEquals("$appearance accent", opaque(p.accent), c.accent)
@@ -64,7 +64,7 @@ class ThemeTest {
 
     /**
      * Hub-strip rules: the active tile fills with the theme accent, the offline ring uses the theme
-     * danger, the count badge paints `on-accent` on `danger` (web parity) — and no other token is red.
+     * danger, and the count badge is red in every appearance.
      */
     @Test
     fun hubTileRulesAndNothingElseRed() {

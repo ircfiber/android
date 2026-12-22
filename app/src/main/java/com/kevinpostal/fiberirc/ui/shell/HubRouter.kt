@@ -1,15 +1,16 @@
 package com.kevinpostal.fiberirc.ui.shell
 
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /**
  * The hub's destination state (the tab router parallel to [AppRouter], which keeps routing links, not tabs):
- * the selected tab in rail order, one back stack per tab, and the Home strip's network filter. A row tap opens
+ * the selected tab in rail order, one back stack per tab, and the server the Home tab shows. A row tap opens
  * its thread. Main-thread confined, like [ShellController].
  */
-class HubRouter {
+class HubRouter(private val prefs: SharedPreferences? = null) {
     var tab by mutableStateOf(HubTab.HOME)
         private set
 
@@ -17,8 +18,11 @@ class HubRouter {
     var stacks by mutableStateOf(mapOf<HubTab, List<HubRoute>>())
         private set
 
-    /** The Home strip's filter (a network id, or the network name when there is none); null shows all servers. */
-    var selectedNetwork by mutableStateOf<String?>(null)
+    /**
+     * The server whose channels the Home tab lists (a network id, or the network name when there is none), kept across
+     * launches. Null, or a server that has gone, shows the first one ([shownNetwork]).
+     */
+    var selectedNetwork by mutableStateOf(prefs?.getString(KEY_SELECTED_NETWORK, null))
         private set
 
     /** The current tab's top route, or null on its root. */
@@ -28,9 +32,20 @@ class HubRouter {
         tab = t
     }
 
-    fun selectNetwork(id: String?) {
-        selectedNetwork = id
+    /** Empties [t]'s stack: tapping the selected tab returns to its list. */
+    fun popToRoot(t: HubTab = tab) {
+        if (stacks[t].isNullOrEmpty()) return
+        stacks = stacks - t
     }
+
+    fun selectNetwork(id: String) {
+        if (id == selectedNetwork) return
+        selectedNetwork = id
+        prefs?.edit()?.putString(KEY_SELECTED_NETWORK, id)?.apply()
+    }
+
+    /** The server to list among [networks] (rail order): the selected one, else the first. */
+    fun shownNetwork(networks: List<String>): String? = selectedNetwork?.takeIf { it in networks } ?: networks.firstOrNull()
 
     /** Pushes [route] onto the current tab's stack (a row tap, a link, a switcher pick). */
     fun push(route: HubRoute) {
@@ -68,5 +83,9 @@ class HubRouter {
     fun openThread(key: BufferKey): BufferKey {
         push(HubRoute.Thread(key))
         return key
+    }
+
+    private companion object {
+        const val KEY_SELECTED_NETWORK = "hub.selectedNetwork"
     }
 }

@@ -1,190 +1,604 @@
 package com.kevinpostal.fiberirc.ui.shell
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import com.kevinpostal.fiberirc.R
-import com.kevinpostal.fiberirc.data.voice.*
-import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
+import com.kevinpostal.fiberirc.data.voice.VoiceAccount
+import com.kevinpostal.fiberirc.data.voice.VoiceApi
+import com.kevinpostal.fiberirc.data.voice.VoiceMember
+import com.kevinpostal.fiberirc.data.voice.VoiceRoom
+import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
+import com.kevinpostal.fiberirc.data.voice.VoiceSettings
+import com.kevinpostal.fiberirc.ui.actions.ActionSheet
+import com.kevinpostal.fiberirc.ui.actions.SheetAction
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.NavTextButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.SearchField
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.settings.AlertState
+import com.kevinpostal.fiberirc.ui.settings.Chevron
+import com.kevinpostal.fiberirc.ui.settings.ErrorDialog
+import com.kevinpostal.fiberirc.ui.settings.SettingsRow
+import com.kevinpostal.fiberirc.ui.settings.SettingsScaffold
+import com.kevinpostal.fiberirc.ui.settings.rememberAlertState
+import com.kevinpostal.fiberirc.ui.settings.settingsSection
+import com.kevinpostal.fiberirc.ui.theme.Grid
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.*
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
-@OptIn(ExperimentalLayoutApi::class)
+/** One moderation command and how the sheet names it. */
+private enum class Moderation(val command: String, @StringRes val label: Int, val destructive: Boolean = false) {
+    MUTE("server_mute", R.string.voice_mod_mute),
+    CLEAR_MUTE("clear_server_mute", R.string.voice_mod_clear_mute),
+    REMOVE("remove", R.string.voice_mod_remove, destructive = true),
+    BAN("ban", R.string.voice_mod_ban, destructive = true),
+    UNBAN("unban", R.string.voice_mod_unban),
+}
+
+/**
+ * The moderation sheet for one [account] in [room] (`VoiceRoomViewController.moderation`): each command asks before it
+ * runs. A failure shows on the voice status line.
+ */
 @Composable
-fun VoiceModeration(owner: VoiceRoomOwner, room: String, account: String) {
-    var action by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    FlowRow {
-        for ((key, label) in listOf("server_mute" to "Server mute", "clear_server_mute" to "Clear server mute", "remove" to "Remove", "ban" to "Ban", "unban" to "Unban")) {
-            TextButton(enabled = !saving, onClick = { action = key }) { Text(label) }
-        }
+fun VoiceModeration(owner: VoiceRoomOwner, room: String, account: String, name: String, onDismiss: () -> Unit) {
+    var picked by remember(account) { mutableStateOf<Moderation?>(null) }
+    val command = picked
+    if (command == null) {
+        var chosen: Moderation? = null
+        ActionSheet(
+            title = name,
+            subtitle = account.takeIf { it != name },
+            actions = Moderation.entries.map { m -> SheetAction(stringResource(m.label), destructive = m.destructive) { chosen = m } },
+            onDismiss = { if (chosen == null) onDismiss() else picked = chosen },
+        )
+        return
     }
-    if (saving) Text(stringResource(R.string.voice_pending))
-    error?.let { Text(it, color = LocalFiberIrcColors.current.error) }
-    action?.let { command -> VoiceChangeConfirmation(onCancel = { action = null }, onConfirm = {
-        action = null; scope.launch {
-            saving = true
-            try { owner.controlApi.moderate(room, account, command); owner.refresh() }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.message }
-            finally { saving = false }
-        }
-    }) }
+    val label = stringResource(command.label)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(label) },
+        text = { AlertMessage(listOf(name, account).distinct().joinToString("\n")) },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.voice_cancel)) } },
+        confirmButton = {
+            TextButton(onClick = {
+                owner.perform {
+                    owner.controlApi.moderate(room, account, command.command)
+                    owner.refresh()
+                }
+                onDismiss()
+            }) { Text(stringResource(R.string.voice_confirm)) }
+        },
+    )
 }
 
-@Composable
-private fun VoiceChangeConfirmation(onCancel: () -> Unit, onConfirm: () -> Unit) {
-    AlertDialog(onDismissRequest = onCancel, title = { Text(stringResource(R.string.voice_confirm)) },
-        text = { Text(stringResource(R.string.voice_manage_confirmation)) },
-        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.voice_confirm)) } },
-        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.voice_cancel)) } })
+/** A page of the voice administration forms. */
+sealed interface VoiceAdminPage {
+    /** Voice availability and every room, joined or not. */
+    data object Rooms : VoiceAdminPage
+
+    /** The editor of a room, or of a new one without [roomId]. */
+    data class Editor(val roomId: String?) : VoiceAdminPage
+
+    data class Members(val roomId: String) : VoiceAdminPage
+
+    data class Member(val roomId: String, val account: VoiceAccount, val member: VoiceMember?) : VoiceAdminPage
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** The room administration forms (`VoicePolicyViewControllers.swift`), opened at [start]; Back there calls [onBack]. */
 @Composable
-fun VoiceAdministration(owner: VoiceRoomOwner, initialRoom: String?, onBack: () -> Unit) {
+fun VoiceAdministration(owner: VoiceRoomOwner, start: VoiceAdminPage, onBack: () -> Unit) {
+    var pages by remember { mutableStateOf(listOf(start)) }
+    val open = { page: VoiceAdminPage -> pages = pages + page }
+    val back = { if (pages.size > 1) pages = pages.dropLast(1) else onBack() }
     val state by owner.state.collectAsState()
-    val api = owner.controlApi
+    val rooms = state.snapshot?.rooms.orEmpty()
+    key(pages.size) {
+        val page = remember { pages.last() }
+        when (page) {
+            VoiceAdminPage.Rooms -> VoiceSettingsForm(owner, rooms, onOpen = { open(VoiceAdminPage.Editor(it)) }, onBack = back)
+            is VoiceAdminPage.Editor -> {
+                // Pin the revision at open. An absent existing room must never become a new one.
+                val room = remember { rooms.firstOrNull { it.id == page.roomId } }
+                if (page.roomId != null && room == null) {
+                    SettingsScaffold(
+                        title = stringResource(R.string.voice_edit_room),
+                        onBack = back,
+                        message = stringResource(R.string.voice_missing_room),
+                    ) {}
+                } else {
+                    VoiceRoomEditor(owner = owner, room = room, onMembers = { open(VoiceAdminPage.Members(it)) }, onBack = back)
+                }
+            }
+            is VoiceAdminPage.Members -> VoiceMembersList(owner, page.roomId, onSelect = { account, member -> open(VoiceAdminPage.Member(page.roomId, account, member)) }, onBack = back)
+            is VoiceAdminPage.Member -> VoiceMemberForm(owner, page, onBack = back)
+        }
+    }
+}
+
+/** A form (`VoiceFormViewController`): rows of [FormRow]s, saved from the bar; while [save] runs the footer says so. */
+@Composable
+private fun VoiceForm(
+    title: String,
+    footer: String?,
+    save: suspend (VoiceApi) -> Unit,
+    owner: VoiceRoomOwner,
+    alerts: AlertState,
+    onBack: () -> Unit,
+    enabled: Boolean = true,
+    /** Asked before saving. */
+    confirmation: Pair<String, String>? = null,
+    below: (LazyListScope.() -> Unit)? = null,
+    rows: List<@Composable () -> Unit>,
+) {
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    var roomId by remember { mutableStateOf(initialRoom ?: state.snapshot?.defaultRoomId) }
-    val room = state.snapshot?.rooms?.firstOrNull { it.id == roomId }
-    var creating by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf<VoiceSettings?>(null) }
-    var mode by remember { mutableStateOf("off") }
-    var pilots by remember { mutableStateOf("") }
-    var name by remember(room?.id, room?.revision, creating) { mutableStateOf(if (creating) "" else room?.name.orEmpty()) }
-    var slug by remember(room?.id, room?.revision, creating) { mutableStateOf(if (creating) "" else room?.slug.orEmpty()) }
-    var description by remember(room?.id, room?.revision, creating) { mutableStateOf(if (creating) "" else room?.description.orEmpty()) }
-    var capacity by remember(room?.id, room?.revision, creating) { mutableStateOf(if (creating) "12" else room?.capacity?.toString().orEmpty()) }
-    var privateRoom by remember(room?.id, room?.revision, creating) { mutableStateOf(!creating && room?.visibility == VoiceVisibility.PRIVATE) }
-    var restricted by remember(room?.id, room?.revision, creating) { mutableStateOf(!creating && room?.joinPolicy == VoiceJoinPolicy.RESTRICTED) }
-    var speakers by remember(room?.id, room?.revision, creating) { mutableStateOf(!creating && room?.speakPolicy == VoiceSpeakPolicy.SPEAKERS) }
-    var closed by remember(room?.id, room?.revision, creating) { mutableStateOf(!creating && room?.closed == true) }
-    var members by remember(roomId) { mutableStateOf<List<VoiceMember>>(emptyList()) }
-    var nextOffset by remember(roomId) { mutableStateOf<Int?>(null) }
-    var query by remember { mutableStateOf("") }
-    var accounts by remember { mutableStateOf<List<VoiceAccount>>(emptyList()) }
     var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var confirmation by remember { mutableStateOf<(suspend () -> Unit)?>(null) }
-    fun run(action: suspend () -> Unit) {
+    var confirming by remember { mutableStateOf(false) }
+    fun commit() {
         scope.launch {
-            saving = true; error = null
-            try { action(); owner.refresh() }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.message }
-            finally { saving = false }
-        }
-    }
-    suspend fun loadMembers(offset: Int = 0) {
-        val id = roomId ?: return
-        val page = api.members(id, offset)
-        if (id != roomId) return
-        members = if (offset == 0) page.members else members + page.members
-        nextOffset = page.nextOffset
-    }
-    LaunchedEffect(api) { run { settings = api.settings(); settings?.let { mode = it.mode; pilots = it.pilotAccountIds.joinToString("\n") } } }
-    LaunchedEffect(roomId) { if (roomId != null) run { loadMembers() } }
-    Column(Modifier.fillMaxSize().statusBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        TextButton(onClick = onBack) { Text(stringResource(R.string.voice_back)) }
-        Text(stringResource(R.string.voice_manage), style = MaterialTheme.typography.headlineSmall)
-        state.snapshot?.limits?.let { Text(stringResource(R.string.voice_limits, it.maxRoomCapacity, it.maxParticipants)) }
-        if (saving) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(stringResource(R.string.voice_pending)) }
-        error?.let { Text(it, color = LocalFiberIrcColors.current.error) }
-        Text(stringResource(R.string.voice_mode))
-        FlowRow { for (value in listOf("off", "pilot", "on")) FilterChip(selected = mode == value, onClick = { mode = value }, label = { Text(value) }, enabled = !saving) }
-        OutlinedTextField(pilots, { pilots = it }, label = { Text(stringResource(R.string.voice_pilot_accounts)) }, modifier = Modifier.fillMaxWidth(), enabled = !saving)
-        Button(enabled = !saving && settings != null, onClick = { confirmation = {
-            val s = checkNotNull(settings)
-            api.awaitResult(api.request("PUT", "settings", body = buildJsonObject {
-                put("revision", s.revision); put("mode", mode)
-                put("pilotAccountIds", JsonArray(pilots.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().map(::JsonPrimitive)))
-            }))
-            settings = api.settings()
-        } }) { Text(stringResource(R.string.voice_save)) }
-        HorizontalDivider()
-        FlowRow {
-            state.snapshot?.rooms.orEmpty().forEach { r -> TextButton(onClick = { creating = false; roomId = r.id }) { Text(r.name) } }
-            TextButton(onClick = { creating = true }) { Text(stringResource(R.string.voice_create_room)) }
-        }
-        if (room != null || creating) {
-            OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.voice_name)) }, modifier = Modifier.fillMaxWidth(), enabled = !saving)
-            if (creating) OutlinedTextField(slug, { slug = it }, label = { Text(stringResource(R.string.voice_slug)) }, modifier = Modifier.fillMaxWidth(), enabled = !saving)
-            OutlinedTextField(description, { description = it }, label = { Text(stringResource(R.string.voice_description)) }, modifier = Modifier.fillMaxWidth(), enabled = !saving)
-            OutlinedTextField(capacity, { capacity = it }, label = { Text(stringResource(R.string.voice_capacity)) }, modifier = Modifier.fillMaxWidth(), enabled = !saving)
-            VoiceToggle(stringResource(R.string.voice_private), privateRoom, !saving) { privateRoom = it }
-            VoiceToggle(stringResource(R.string.voice_restricted), restricted, !saving) { restricted = it }
-            VoiceToggle(stringResource(R.string.voice_speakers), speakers, !saving) { speakers = it }
-            VoiceToggle(stringResource(R.string.voice_close_room), closed, !saving) { closed = it }
-            Button(enabled = !saving && name.isNotBlank() && name.length <= 64 && description.length <= 500 && capacity.toIntOrNull()?.let { it in 1..(state.snapshot?.limits?.maxRoomCapacity ?: 12) } == true,
-                onClick = { confirmation = {
-                    val body = buildJsonObject {
-                        if (creating) put("slug", slug)
-                        put("name", name); put("description", description); put("capacity", capacity.toInt())
-                        put("visibility", if (privateRoom) "private" else "public")
-                        put("joinPolicy", if (restricted) "restricted" else "members")
-                        put("speakPolicy", if (speakers) "speakers" else "members"); put("closed", closed)
-                    }
-                    if (creating) api.awaitResult(api.request("POST", "rooms", body = body))
-                    else api.awaitResult(api.request("PATCH", "rooms", checkNotNull(room).id, body = body, headers = mapOf("If-Match" to "\"vr-${room.revision}\"")))
-                    creating = false
-                } }) { Text(stringResource(R.string.voice_save)) }
-            if (!creating && room?.closed == true && !room.isDefault) TextButton(enabled = !saving, onClick = { confirmation = {
-                api.awaitResult(api.request("DELETE", "rooms", room.id)); roomId = state.snapshot?.defaultRoomId
-            } }) { Text(stringResource(R.string.voice_delete_room)) }
-            if (!creating && room != null) {
-                HorizontalDivider(); Text(stringResource(R.string.voice_members), style = MaterialTheme.typography.titleMedium)
-                members.forEach { member ->
-                    key(member.accountId, member.revision) { VoiceMemberEditor(member, enabled = !saving, save = { role, join, speak, banned, muted -> confirmation = {
-                        api.awaitResult(api.request("PUT", "rooms", room.id, "members", member.accountId, body = buildJsonObject {
-                            put("revision", member.revision); put("role", role)
-                            put("mayJoin", join?.let(::JsonPrimitive) ?: JsonNull); put("maySpeak", speak?.let(::JsonPrimitive) ?: JsonNull)
-                            put("banned", banned); put("serverMuted", muted)
-                        })); loadMembers()
-                    } }) }
-                }
-                nextOffset?.let { offset -> TextButton(enabled = !saving, onClick = { run { loadMembers(offset) } }) { Text(stringResource(R.string.voice_more)) } }
-                OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.voice_search_accounts)) }, modifier = Modifier.fillMaxWidth())
-                TextButton(enabled = !saving, onClick = { run { accounts = api.accounts(query) } }) { Text(stringResource(R.string.voice_search)) }
-                accounts.filter { a -> members.none { it.accountId == a.accountId } }.forEach { a ->
-                    TextButton(onClick = { members = members + VoiceMember(a.accountId, a.username, a.avatarUrl, VoiceRole.MEMBER, null, null, false, false, "0") }) { Text("${a.username} · ${a.accountId}") }
-                }
+            saving = true
+            try {
+                save(owner.controlApi)
+                owner.refresh()
+                onBack()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                alerts.show(resources.getString(R.string.voice_audio), e)
+            } finally {
+                saving = false
             }
         }
     }
-    confirmation?.let { action -> VoiceChangeConfirmation(onCancel = { confirmation = null }, onConfirm = { confirmation = null; run(action) }) }
+    SettingsScaffold(
+        title = title,
+        onBack = onBack,
+        actions = {
+            NavTextButton(
+                stringResource(R.string.voice_save),
+                onClick = { if (confirmation == null) commit() else confirming = true },
+                prominent = true,
+                enabled = enabled && !saving,
+            )
+        },
+    ) {
+        settingsSection(key = "form", footer = if (saving) resources.getString(R.string.voice_pending) else footer, rows = rows)
+        below?.invoke(this)
+    }
+    ErrorDialog(alerts)
+    if (confirming && confirmation != null) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(confirmation.first) },
+            text = { AlertMessage(confirmation.second) },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.voice_cancel)) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = false
+                    commit()
+                }) { Text(stringResource(R.string.voice_confirm)) }
+            },
+        )
+    }
+}
+
+/** A form's field: its title over the value. A tap edits it in an alert, or picks one of [choices] in an action sheet. */
+@Composable
+private fun FormRow(
+    title: String,
+    value: String,
+    onChange: (String) -> Unit,
+    choices: List<Pair<String, String>> = emptyList(),
+    numeric: Boolean = false,
+) {
+    var editing by remember { mutableStateOf(false) }
+    SettingsRow(
+        title = title,
+        subtitle = (choices.firstOrNull { it.second == value }?.first ?: value).ifEmpty { null },
+        onClick = { editing = true },
+        trailing = { Chevron() },
+    )
+    if (!editing) return
+    if (choices.isNotEmpty()) {
+        ActionSheet(title, null, choices.map { (label, choice) -> SheetAction(label) { onChange(choice) } }, onDismiss = { editing = false })
+        return
+    }
+    var draft by remember { mutableStateOf(value) }
+    val done = {
+        onChange(draft)
+        editing = false
+    }
+    AlertDialog(
+        onDismissRequest = { editing = false },
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { done() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        dismissButton = { TextButton(onClick = { editing = false }) { Text(stringResource(R.string.voice_cancel)) } },
+        confirmButton = { TextButton(onClick = done) { Text(stringResource(R.string.voice_done)) } },
+    )
 }
 
 @Composable
-private fun VoiceToggle(label: String, value: Boolean, enabled: Boolean, changed: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(label, Modifier.weight(1f)); Switch(value, changed, enabled = enabled) }
-}
+private fun choices(vararg options: Pair<Int, String>): List<Pair<String, String>> = options.map { (label, value) -> stringResource(label) to value }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VoiceMemberEditor(member: VoiceMember, enabled: Boolean, save: (String, Boolean?, Boolean?, Boolean, Boolean) -> Unit) {
-    var moderator by remember { mutableStateOf(member.role == VoiceRole.MODERATOR) }
-    var join by remember { mutableStateOf(member.mayJoin) }
-    var speak by remember { mutableStateOf(member.maySpeak) }
-    var banned by remember { mutableStateOf(member.banned) }
-    var muted by remember { mutableStateOf(member.serverMuted) }
-    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-        Text("${member.username} · ${member.accountId}")
-        VoiceToggle("Moderator", moderator, enabled) { moderator = it }
-        FlowRow {
-            TextButton(enabled = enabled, onClick = { join = when (join) { null -> true; true -> false; false -> null } }) { Text("Join: ${join?.toString() ?: "inherit"}") }
-            TextButton(enabled = enabled, onClick = { speak = when (speak) { null -> true; true -> false; false -> null } }) { Text("Speak: ${speak?.toString() ?: "inherit"}") }
+private fun yesNo() = choices(R.string.voice_no to "false", R.string.voice_yes to "true")
+
+@Composable
+private fun access() = choices(R.string.voice_inherit_policy to "inherit", R.string.voice_allow to "true", R.string.voice_deny to "false")
+
+/** Voice availability (`VoiceSettingsViewController`) over the rooms to edit. */
+@Composable
+private fun VoiceSettingsForm(owner: VoiceRoomOwner, rooms: List<VoiceRoom>, onOpen: (String) -> Unit, onBack: () -> Unit) {
+    val resources = LocalResources.current
+    val alerts = rememberAlertState()
+    var settings by remember { mutableStateOf<VoiceSettings?>(null) }
+    var mode by remember { mutableStateOf("") }
+    var pilots by remember { mutableStateOf("") }
+    LaunchedEffect(owner) {
+        try {
+            val value = owner.controlApi.settings()
+            settings = value
+            mode = value.mode
+            pilots = value.pilotAccountIds.joinToString(", ")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            alerts.show(resources.getString(R.string.voice_audio), e)
         }
-        VoiceToggle("Banned", banned, enabled) { banned = it }
-        VoiceToggle("Server muted", muted, enabled) { muted = it }
-        TextButton(enabled = enabled, onClick = { save(if (moderator) "moderator" else "member", join, speak, banned, muted) }) { Text(stringResource(R.string.voice_save)) }
-    } }
+    }
+    val modes = choices(R.string.voice_mode_off to "off", R.string.voice_mode_pilot to "pilot", R.string.voice_mode_on to "on")
+    VoiceForm(
+        title = stringResource(R.string.voice_settings),
+        footer = stringResource(R.string.voice_settings_footer),
+        owner = owner,
+        alerts = alerts,
+        onBack = onBack,
+        enabled = settings != null,
+        confirmation = stringResource(R.string.voice_mode_confirm) to (modes.firstOrNull { it.second == mode }?.first ?: mode),
+        save = { api ->
+            val ids = pilots.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            require(ids.all { runCatching { UUID.fromString(it) }.isSuccess }) { resources.getString(R.string.voice_pilot_invalid) }
+            api.awaitResult(
+                api.request(
+                    "PUT", "settings",
+                    body = buildJsonObject {
+                        put("revision", checkNotNull(settings).revision)
+                        put("mode", mode)
+                        put("pilotAccountIds", JsonArray(ids.map(::JsonPrimitive)))
+                    },
+                ),
+            )
+        },
+        below = {
+            settingsSection(
+                key = "rooms",
+                header = resources.getString(R.string.voice_rooms),
+                rows = rooms.map<_, @Composable () -> Unit> { room ->
+                    { SettingsRow(room.name, subtitle = room.slug, onClick = { onOpen(room.id) }, trailing = { Chevron() }) }
+                },
+            )
+        },
+        rows = if (settings == null) emptyList() else listOf(
+            { FormRow(stringResource(R.string.voice_mode), mode, { mode = it }, modes) },
+            { FormRow(stringResource(R.string.voice_pilot_accounts), pilots, { pilots = it }) },
+        ),
+    )
+}
+
+/** `VoiceRoomEditorViewController`: a room's fields, its access list, and Delete under the card. */
+@Composable
+private fun VoiceRoomEditor(owner: VoiceRoomOwner, room: VoiceRoom?, onMembers: (String) -> Unit, onBack: () -> Unit) {
+    val resources = LocalResources.current
+    val scope = rememberCoroutineScope()
+    val alerts = rememberAlertState()
+    val maxCapacity = owner.state.collectAsState().value.snapshot?.limits?.maxRoomCapacity ?: 12
+    // Seeded once: a snapshot that arrives while editing must not overwrite the fields.
+    var name by remember { mutableStateOf(room?.name.orEmpty()) }
+    var slug by remember { mutableStateOf(room?.slug.orEmpty()) }
+    var description by remember { mutableStateOf(room?.description.orEmpty()) }
+    var capacity by remember { mutableStateOf((room?.capacity ?: 12).toString()) }
+    var visibility by remember { mutableStateOf(room?.visibility?.name?.lowercase() ?: "public") }
+    var joinPolicy by remember { mutableStateOf(room?.joinPolicy?.name?.lowercase() ?: "members") }
+    var speakPolicy by remember { mutableStateOf(room?.speakPolicy?.name?.lowercase() ?: "members") }
+    var closed by remember { mutableStateOf((room?.closed == true).toString()) }
+    var deleting by remember { mutableStateOf(false) }
+    VoiceForm(
+        title = stringResource(if (room == null) R.string.voice_create_room else R.string.voice_edit_room),
+        footer = null,
+        owner = owner,
+        alerts = alerts,
+        onBack = onBack,
+        save = { api ->
+            val places = capacity.toIntOrNull()
+            require(places != null && places in 1..maxCapacity && name.length in 1..64 && description.length <= 500) {
+                resources.getString(R.string.voice_room_invalid)
+            }
+            val body = buildJsonObject {
+                put("name", name)
+                put("slug", slug)
+                put("description", description)
+                put("capacity", places)
+                put("visibility", visibility)
+                put("joinPolicy", joinPolicy)
+                put("speakPolicy", speakPolicy)
+                if (room != null) put("closed", closed == "true")
+            }
+            api.awaitResult(
+                if (room == null) api.request("POST", "rooms", body = body)
+                else api.request("PATCH", "rooms", room.id, body = body, headers = mapOf("If-Match" to "\"vr-${room.revision}\"")),
+            )
+        },
+        below = {
+            if (room != null) {
+                settingsSection(
+                    key = "members",
+                    rows = listOf({ SettingsRow(stringResource(R.string.voice_members), onClick = { onMembers(room.id) }, trailing = { Chevron() }) }),
+                )
+                if (!room.isDefault) {
+                    item(key = "delete") {
+                        Row(Modifier.fillMaxWidth().padding(top = Grid.margin)) {
+                            TextButton(
+                                onClick = {
+                                    if (room.closed) deleting = true
+                                    else alerts.show(resources.getString(R.string.voice_audio), resources.getString(R.string.voice_delete_open))
+                                },
+                                destructive = true,
+                                modifier = Modifier.weight(1f),
+                            ) { Text(stringResource(R.string.voice_delete_room)) }
+                        }
+                    }
+                }
+            }
+        },
+        rows = buildList<@Composable () -> Unit> {
+            add { FormRow(stringResource(R.string.voice_name), name, { name = it }) }
+            add { FormRow(stringResource(R.string.voice_slug), slug, { slug = it }) }
+            add { FormRow(stringResource(R.string.voice_description), description, { description = it }) }
+            add { FormRow(stringResource(R.string.voice_capacity), capacity, { capacity = it }, numeric = true) }
+            add {
+                FormRow(
+                    stringResource(R.string.voice_visibility_row), visibility, { visibility = it },
+                    choices(R.string.voice_public to "public", R.string.voice_private_choice to "private"),
+                )
+            }
+            add {
+                FormRow(
+                    stringResource(R.string.voice_join_policy_row), joinPolicy, { joinPolicy = it },
+                    choices(R.string.voice_join_members to "members", R.string.voice_join_restricted to "restricted"),
+                )
+            }
+            add {
+                FormRow(
+                    stringResource(R.string.voice_speak_policy_row), speakPolicy, { speakPolicy = it },
+                    choices(R.string.voice_speak_members to "members", R.string.voice_speak_approved to "speakers"),
+                )
+            }
+            if (room != null) add { FormRow(stringResource(R.string.voice_room_closed_row), closed, { closed = it }, yesNo()) }
+        },
+    )
+    if (deleting && room != null) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text(stringResource(R.string.voice_delete_title)) },
+            text = { AlertMessage(room.name) },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.voice_cancel)) } },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleting = false
+                        scope.launch {
+                            try {
+                                owner.controlApi.run { awaitResult(request("DELETE", "rooms", room.id)) }
+                                owner.refresh()
+                                onBack()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                alerts.show(resources.getString(R.string.voice_audio), e)
+                            }
+                        }
+                    },
+                    destructive = true,
+                ) { Text(stringResource(R.string.voice_delete)) }
+            },
+        )
+    }
+}
+
+/** `VoiceMembersViewController`: the room's access rows, or the accounts a search finds. */
+@Composable
+private fun VoiceMembersList(owner: VoiceRoomOwner, roomId: String, onSelect: (VoiceAccount, VoiceMember?) -> Unit, onBack: () -> Unit) {
+    val resources = LocalResources.current
+    val scope = rememberCoroutineScope()
+    val alerts = rememberAlertState()
+    var members by remember { mutableStateOf<List<VoiceMember>>(emptyList()) }
+    var nextOffset by remember { mutableStateOf<Int?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var accounts by remember { mutableStateOf<List<VoiceAccount>>(emptyList()) }
+    fun run(action: suspend (VoiceApi) -> Unit) {
+        if (loading) return
+        loading = true
+        scope.launch {
+            try {
+                action(owner.controlApi)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                alerts.show(resources.getString(R.string.voice_audio), e)
+            } finally {
+                loading = false
+            }
+        }
+    }
+    fun load(offset: Int) = run { api ->
+        val page = api.members(roomId, offset)
+        members = if (offset == 0) page.members else members + page.members
+        nextOffset = page.nextOffset
+    }
+    LaunchedEffect(roomId) { load(0) }
+    LaunchedEffect(query) {
+        accounts = emptyList()
+        if (query.isBlank()) return@LaunchedEffect
+        delay(300)
+        try {
+            accounts = owner.controlApi.accounts(query)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            alerts.show(resources.getString(R.string.voice_audio), e)
+        }
+    }
+    SettingsScaffold(
+        title = stringResource(R.string.voice_members),
+        onBack = onBack,
+        below = {
+            SearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = stringResource(R.string.voice_search_accounts),
+                modifier = Modifier.fillMaxWidth().padding(start = Grid.margin, end = Grid.margin, bottom = Grid.gutter),
+            )
+        },
+    ) {
+        if (query.isNotBlank()) {
+            settingsSection(
+                key = "accounts",
+                rows = accounts.map<_, @Composable () -> Unit> { account ->
+                    {
+                        SettingsRow(
+                            title = account.username,
+                            subtitle = account.accountId,
+                            onClick = {
+                                // Their row may be beyond the loaded pages, and saving needs its revision: read on until it turns up.
+                                run { api ->
+                                    var member: VoiceMember? = null
+                                    var offset: Int? = 0
+                                    while (member == null && offset != null) {
+                                        val page = api.members(roomId, offset)
+                                        member = page.members.firstOrNull { it.accountId == account.accountId }
+                                        offset = page.nextOffset
+                                    }
+                                    onSelect(account, member)
+                                }
+                            },
+                            trailing = { Chevron() },
+                        )
+                    }
+                },
+            )
+            return@SettingsScaffold
+        }
+        settingsSection(
+            key = "members",
+            rows = members.map<_, @Composable () -> Unit> { member ->
+                {
+                    SettingsRow(
+                        title = member.username,
+                        subtitle = listOfNotNull(
+                            member.accountId,
+                            member.role.name.lowercase(),
+                            if (member.banned) stringResource(R.string.voice_banned) else null,
+                        ).joinToString(" · "),
+                        onClick = { onSelect(VoiceAccount(member.accountId, member.username, member.avatarUrl), member) },
+                        trailing = { Chevron() },
+                    )
+                }
+            } + listOfNotNull<@Composable () -> Unit>(
+                nextOffset?.let { offset -> { SettingsRow(stringResource(R.string.voice_load_more), onClick = { load(offset) }, trailing = { Chevron() }) } },
+            ),
+        )
+    }
+    ErrorDialog(alerts)
+}
+
+/** One account's role and access in a room (`VoiceMembersViewController.showMember`). */
+@Composable
+private fun VoiceMemberForm(owner: VoiceRoomOwner, page: VoiceAdminPage.Member, onBack: () -> Unit) {
+    val member = page.member
+    var role by remember { mutableStateOf(member?.role?.name?.lowercase() ?: "member") }
+    var mayJoin by remember { mutableStateOf(member?.mayJoin?.toString() ?: "inherit") }
+    var maySpeak by remember { mutableStateOf(member?.maySpeak?.toString() ?: "inherit") }
+    var banned by remember { mutableStateOf((member?.banned == true).toString()) }
+    var serverMuted by remember { mutableStateOf((member?.serverMuted == true).toString()) }
+    fun allowed(value: String): JsonElement = if (value == "inherit") JsonNull else JsonPrimitive(value == "true")
+    VoiceForm(
+        title = page.account.username,
+        footer = page.account.accountId,
+        owner = owner,
+        alerts = rememberAlertState(),
+        onBack = onBack,
+        save = { api ->
+            api.awaitResult(
+                api.request(
+                    "PUT", "rooms", page.roomId, "members", page.account.accountId,
+                    body = buildJsonObject {
+                        put("revision", member?.revision ?: "0")
+                        put("role", role)
+                        put("mayJoin", allowed(mayJoin))
+                        put("maySpeak", allowed(maySpeak))
+                        put("banned", banned == "true")
+                        put("serverMuted", serverMuted == "true")
+                    },
+                ),
+            )
+        },
+        rows = listOf(
+            {
+                FormRow(
+                    stringResource(R.string.voice_role), role, { role = it },
+                    choices(R.string.voice_member to "member", R.string.voice_moderator to "moderator"),
+                )
+            },
+            { FormRow(stringResource(R.string.voice_may_join), mayJoin, { mayJoin = it }, access()) },
+            { FormRow(stringResource(R.string.voice_may_speak), maySpeak, { maySpeak = it }, access()) },
+            { FormRow(stringResource(R.string.voice_banned), banned, { banned = it }, yesNo()) },
+            { FormRow(stringResource(R.string.voice_server_muted), serverMuted, { serverMuted = it }, yesNo()) },
+        ),
+    )
 }

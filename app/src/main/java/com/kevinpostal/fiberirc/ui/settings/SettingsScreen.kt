@@ -17,23 +17,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.FormatSize
-import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PrivacyTip
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,8 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -60,6 +56,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kevinpostal.fiberirc.BuildConfig
 import com.kevinpostal.fiberirc.data.api.SiteApi
+import com.kevinpostal.fiberirc.data.e2ee.E2eeServiceState
 import com.kevinpostal.fiberirc.data.irc.LinkOpener
 import com.kevinpostal.fiberirc.data.prefs.AccountSettingsStore
 import com.kevinpostal.fiberirc.data.prefs.BlockListStore
@@ -67,21 +64,21 @@ import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
 import com.kevinpostal.fiberirc.data.prefs.DisplaySettingsStore
 import com.kevinpostal.fiberirc.data.prefs.NotificationPolicyStore
 import com.kevinpostal.fiberirc.data.prefs.NotificationPrefsStore
-import com.kevinpostal.fiberirc.ui.shell.SessionActions
-import com.kevinpostal.fiberirc.ui.encryption.EncryptionSettingsScreen
 import com.kevinpostal.fiberirc.data.update.AppUpdates
 import com.kevinpostal.fiberirc.data.update.UpdateState
-import com.kevinpostal.fiberirc.ui.update.UpdateTexts
-import com.kevinpostal.fiberirc.data.e2ee.E2eeServiceState
+import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
+import com.kevinpostal.fiberirc.ui.components.SearchField
+import com.kevinpostal.fiberirc.ui.encryption.EncryptionSettingsScreen
+import com.kevinpostal.fiberirc.ui.shell.SessionActions
 import com.kevinpostal.fiberirc.ui.theme.Appearance
 import com.kevinpostal.fiberirc.ui.theme.Brand
 import com.kevinpostal.fiberirc.ui.theme.FiberIrcColors
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
-import com.kevinpostal.fiberirc.ui.theme.nickColor
-import kotlinx.coroutines.launch
+import com.kevinpostal.fiberirc.ui.update.UpdateTexts
 import java.text.Normalizer
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /** Every Settings screen, for [SettingsFlow]'s back stack. */
 enum class SettingsRoute { ROOT, ACCOUNT, CHANGE_PASSWORD, SESSIONS, BOUNCER, THIS_DEVICE, DISPLAY, NOTIFICATIONS, HIGHLIGHTS, BLOCKED, ENCRYPTION }
@@ -147,21 +144,21 @@ private enum class Destination(val title: String, val icon: ImageVector, val rou
     SESSIONS("Login Sessions", Icons.Filled.Devices, SettingsRoute.SESSIONS),
     BOUNCER("Bouncer", Icons.Filled.SettingsInputAntenna, SettingsRoute.BOUNCER),
     THIS_DEVICE("This Device", Icons.Filled.PhoneAndroid, SettingsRoute.THIS_DEVICE),
+    ENCRYPTION("Encryption", Icons.Filled.Lock, SettingsRoute.ENCRYPTION),
     DISPLAY("Display", Icons.Filled.FormatSize, SettingsRoute.DISPLAY),
     NOTIFICATIONS("Notifications", Icons.Filled.NotificationsActive, SettingsRoute.NOTIFICATIONS),
     HIGHLIGHTS("Highlight Words", Icons.Filled.BorderColor, SettingsRoute.HIGHLIGHTS),
-    BLOCKED("Blocked Users", Icons.Filled.PanTool, SettingsRoute.BLOCKED),
-    ENCRYPTION("Encryption", Icons.Filled.Lock, SettingsRoute.ENCRYPTION);
+    BLOCKED("Blocked Users", Icons.Filled.PanTool, SettingsRoute.BLOCKED);
 
     fun tint(c: FiberIrcColors): Color = when (this) {
         SESSIONS -> c.accent
-        BOUNCER -> Brand.violet
+        BOUNCER -> c.violet
         THIS_DEVICE -> c.submitGreen
+        ENCRYPTION -> c.online
         DISPLAY -> c.fiber
         NOTIFICATIONS -> c.error
         HIGHLIGHTS -> Brand.amber
         BLOCKED -> Brand.teal
-        ENCRYPTION -> c.submitGreen
     }
 
     val glyph: Color get() = if (this == DISPLAY) Color(0xFF06222A) else Color.White
@@ -171,7 +168,7 @@ private enum class FooterItem(val title: String, val icon: ImageVector?) {
     SUPPORT("Contact Support", Icons.AutoMirrored.Filled.HelpOutline),
     TERMS("Terms of Use", Icons.AutoMirrored.Filled.Article),
     PRIVACY("Privacy Policy", Icons.Filled.PrivacyTip),
-    DIAGNOSTICS("Export Diagnostics", Icons.Filled.Share),
+    DIAGNOSTICS("Export Diagnostics", Icons.Filled.IosShare),
     VERSION("Version", null),
     CHECK_FOR_UPDATES(UpdateTexts.CHECK_TITLE, Icons.Filled.SystemUpdate),
 }
@@ -292,24 +289,19 @@ fun SettingsScreen(
     val destructive = listOf(signOutTitle, deleteTitle).filter { matches(it) }
     val noResults = searching && destinations.isEmpty() && footerItems.isEmpty() && destructive.isEmpty()
 
-    SettingsScaffold(title = "Settings", onBack = onClose, message = if (noResults) "No results" else null) {
-        item(key = "search") {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search Settings") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                singleLine = true,
-                enabled = !busy,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = c.groupedCell,
-                    unfocusedContainerColor = c.groupedCell,
-                    focusedTextColor = c.chatText,
-                    unfocusedTextColor = c.chatText,
-                ),
-                modifier = Modifier.fillMaxWidth().padding(top = Grid.gutter),
+    SettingsScaffold(
+        title = "Settings",
+        onBack = onClose,
+        below = {
+            SearchField(
+                query,
+                { query = it },
+                "Search Settings",
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter),
             )
-        }
+        },
+        message = if (noResults) "No results" else null,
+    ) {
         if (!searching) {
             settingsSection(
                 key = "profile",
@@ -322,7 +314,7 @@ fun SettingsScreen(
                             is Profile.SignedIn -> p.username
                         },
                         subtitle = (p as? Profile.SignedIn)?.email?.takeIf { it.isNotEmpty() },
-                        leading = (p as? Profile.SignedIn)?.let { { LetterAvatar(it.username) } },
+                        leading = (p as? Profile.SignedIn)?.let { { LetterAvatar(it.username, Grid.leadingColumn, shape = CircleShape) } },
                         onClick = if (p is Profile.SignedIn && !busy) ({ onNavigate(SettingsRoute.ACCOUNT) }) else null,
                         trailing = if (p is Profile.SignedIn) ({ Chevron() }) else null,
                     )
@@ -331,7 +323,7 @@ fun SettingsScreen(
         }
         if (destinations.isNotEmpty()) {
             item(key = "destinations") {
-                Column(Modifier.padding(top = Grid.gutter), verticalArrangement = Arrangement.spacedBy(Grid.gutter)) {
+                Column(Modifier.padding(top = Grid.section), verticalArrangement = Arrangement.spacedBy(Grid.gutter)) {
                     for (row in destinations.chunked(3)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(Grid.gutter)) {
                             for (d in row) {
@@ -358,13 +350,21 @@ fun SettingsScreen(
                 rows = footerItems.map { item ->
                     {
                         if (item == FooterItem.CHECK_FOR_UPDATES) {
+                            val checkingRow = updateChecking
                             SettingsRow(
                                 title = item.title,
+                                titleColor = if (checkingRow) c.textSecondary else null,
                                 modifier = Modifier.testTag(CHECK_FOR_UPDATES_TAG),
-                                leading = { Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = c.link) },
+                                leading = {
+                                    Icon(
+                                        Icons.Filled.SystemUpdate,
+                                        contentDescription = null,
+                                        tint = if (checkingRow) c.textSecondary else c.link,
+                                    )
+                                },
                                 value = updateStatus(updateChecking, updateState),
                                 // A running check disables only this action.
-                                onClick = if (updateChecking || busy) null else ({ select(item) }),
+                                onClick = if (checkingRow || busy) null else ({ select(item) }),
                             )
                         } else {
                             SettingsRow(
@@ -425,19 +425,18 @@ fun SettingsScreen(
 /** Test tag of the Check for updates row (iOS `settings.checkForUpdates`). */
 const val CHECK_FOR_UPDATES_TAG = "settings.checkForUpdates"
 
-/** The Check for updates row's status, from the shared update state. */
+/** The Check for updates row's status, from the shared update state (`SettingsViewController.updateStatus`). */
 private fun updateStatus(checking: Boolean, state: UpdateState): String? = when {
     checking -> "Checking…"
     else -> when (state) {
-        UpdateState.Idle, UpdateState.Checking -> null
+        UpdateState.Checking -> "Checking…"
         UpdateState.UpToDate -> "Up to date"
-        is UpdateState.Available ->
-            state.release.versionName?.let { "Version $it available" } ?: "Build ${state.release.versionCode} available"
+        is UpdateState.Available -> "Update available"
         is UpdateState.Downloading -> state.progress?.let { "Downloading ${(it * 100).roundToInt()}%" } ?: "Downloading…"
         is UpdateState.Downloaded -> "Ready to install"
         is UpdateState.Installing -> "Installing…"
         is UpdateState.RequiresOs -> "Needs newer Android"
-        UpdateState.Unavailable -> "Couldn't check"
+        UpdateState.Idle, UpdateState.Unavailable -> null
     }
 }
 
@@ -481,15 +480,6 @@ private fun DestinationTile(
         if (value != null) {
             Text(value, color = c.textSecondary, fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
         }
-    }
-}
-
-/** Letter avatar in the user's nick colour. */
-@Composable
-internal fun LetterAvatar(name: String) {
-    val c = LocalFiberIrcColors.current
-    Box(Modifier.size(Grid.leadingColumn).clip(CircleShape).background(nickColor(name, c.dark)), contentAlignment = Alignment.Center) {
-        Text(name.take(1).uppercase(), color = c.avatarText, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
     }
 }
 

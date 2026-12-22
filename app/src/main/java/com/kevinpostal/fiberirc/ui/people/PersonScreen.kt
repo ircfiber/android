@@ -1,9 +1,11 @@
 package com.kevinpostal.fiberirc.ui.people
 
+import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,23 +13,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.Pending
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,20 +36,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.calls.CallCenter
+import com.kevinpostal.fiberirc.data.calls.CallError
+import com.kevinpostal.fiberirc.data.calls.CallReach
 import com.kevinpostal.fiberirc.data.calls.CallView
 import com.kevinpostal.fiberirc.data.calls.callErrorText
 import com.kevinpostal.fiberirc.data.calls.callLabel
-import com.kevinpostal.fiberirc.data.calls.CallError
-import com.kevinpostal.fiberirc.data.calls.CallReach
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.people.ContactRef
@@ -64,6 +61,20 @@ import com.kevinpostal.fiberirc.data.prefs.AccountStores
 import com.kevinpostal.fiberirc.data.prefs.BlockListStore
 import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
 import com.kevinpostal.fiberirc.ui.actions.ModerationController
+import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.Button
+import com.kevinpostal.fiberirc.ui.components.DropdownMenu
+import com.kevinpostal.fiberirc.ui.components.DropdownMenuItem
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.NavBackButton
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.SegmentedControl
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.settings.SettingsRow
+import com.kevinpostal.fiberirc.ui.settings.settingsSection
 import com.kevinpostal.fiberirc.ui.shell.BufferScreen
 import com.kevinpostal.fiberirc.ui.shell.ChatSlots
 import com.kevinpostal.fiberirc.ui.shell.HubToasts
@@ -75,10 +86,10 @@ import kotlinx.coroutines.launch
 private val UrlRegex = Regex("""https?://\S+""")
 
 /**
- * One person's screen (Phase 5): header with status subline, network chips for linked members, a
- * call button driven by dial reachability, ⋯ menu, Chat | About segments, the signed-out and
- * on-call banners. Chat embeds [BufferScreen] for the member's query buffer; About lists status,
- * name, networks, calls, the same-person candidate, shared channels, shared links and the note.
+ * One person's screen (ports iOS `PersonViewController`): a `NavBar` with the name, back and menu
+ * buttons, a header with the round avatar, status subline and call button, Chat | About segments,
+ * and the signed-out and on-call banners. Chat embeds [BufferScreen] for the member's query buffer
+ * (its own bar stays off); About is inset grouped cards laid out below the bar.
  */
 @Composable
 fun PersonScreen(
@@ -95,7 +106,6 @@ fun PersonScreen(
     toasts: HubToasts,
     blockList: BlockListStore,
     onOpenChannel: (IrcClient, com.kevinpostal.fiberirc.data.irc.IrcBuffer) -> Unit,
-    onQuickSwitch: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -158,20 +168,74 @@ fun PersonScreen(
     }
 
     Column(modifier.fillMaxSize().background(c.background).testTag("personScreen")) {
+        NavBar(
+            title = row.displayName,
+            leading = { NavBackButton(onClick = onBack) },
+            trailing = {
+                Box {
+                    NavButton(
+                        icon = Icons.Outlined.Pending,
+                        contentDescription = stringResource(R.string.people_more_actions),
+                        onClick = { menuOpen = true },
+                    )
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (friend != null) stringResource(R.string.people_remove_friend)
+                                    else stringResource(R.string.people_add_friend),
+                                )
+                            },
+                            onClick = {
+                                menuOpen = false
+                                scope.launch {
+                                    if (friend != null) {
+                                        val removed = friend
+                                        runCatching { people.remove(removed) }.onSuccess {
+                                            toasts.showUndo(
+                                                scope,
+                                                context.getString(R.string.people_removed_friend, removed.nick),
+                                                context.getString(R.string.people_undo),
+                                            ) { runCatching { people.add(removed.networkId, removed.nick) } }
+                                        }
+                                    } else {
+                                        people.add(member.net.networkId, member.nick)
+                                            .onSuccess { (added, _) ->
+                                                toasts.show(context.getString(R.string.people_added_friend, added.nick))
+                                            }
+                                    }
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.people_view_profile)) },
+                            onClick = {
+                                menuOpen = false
+                                tab = 1
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.people_ignore_nick, member.nick)) },
+                            destructive = true,
+                            onClick = {
+                                menuOpen = false
+                                confirmIgnore = true
+                            },
+                        )
+                    }
+                }
+            },
+        )
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = null)
-            }
-            PersonAvatar(row = row, size = 44.dp)
+            LetterAvatar(row.displayName, 44.dp, shape = CircleShape)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     row.displayName,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
                     color = c.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -180,18 +244,23 @@ fun PersonScreen(
                     personSubline(row, statusText),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (row.members.size > 1) {
                     Box {
-                        TextButton(onClick = { netMenuOpen = true }) {
-                            Text("${member.nick} · ${member.net.name}")
-                        }
+                        Text(
+                            "${member.nick} · ${member.net.name}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.link,
+                            modifier = Modifier.clickable { netMenuOpen = true }
+                                .padding(vertical = 4.dp),
+                        )
                         DropdownMenu(expanded = netMenuOpen, onDismissRequest = { netMenuOpen = false }) {
                             row.members.forEachIndexed { index, m ->
                                 DropdownMenuItem(
                                     text = { Text("${m.nick} · ${m.net.name}") },
+                                    trailingIcon = {
+                                        if (index == memberIndex) Icon(Icons.Rounded.Check, contentDescription = null, tint = c.link)
+                                    },
                                     onClick = {
                                         memberIndex = index
                                         netMenuOpen = false
@@ -202,6 +271,7 @@ fun PersonScreen(
                     }
                 }
             }
+            Spacer(Modifier.width(12.dp))
             PersonCallButton(
                 action = action,
                 outgoingId = outgoing?.id,
@@ -228,90 +298,30 @@ fun PersonScreen(
                     }
                 },
             )
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.people_more_actions))
-                }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                if (friend != null) stringResource(R.string.people_remove_friend)
-                                else stringResource(R.string.people_add_friend),
-                            )
-                        },
-                        onClick = {
-                            menuOpen = false
-                            scope.launch {
-                                if (friend != null) {
-                                    val removed = friend
-                                    runCatching { people.remove(removed) }.onSuccess {
-                                        toasts.showUndo(
-                                            scope,
-                                            context.getString(R.string.people_removed_friend, removed.nick),
-                                            context.getString(R.string.people_undo),
-                                        ) { runCatching { people.add(removed.networkId, removed.nick) } }
-                                    }
-                                } else {
-                                    people.add(member.net.networkId, member.nick)
-                                        .onSuccess { (added, _) ->
-                                            toasts.show(context.getString(R.string.people_added_friend, added.nick))
-                                        }
-                                }
-                            }
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.people_view_profile)) },
-                        onClick = {
-                            menuOpen = false
-                            tab = 1
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.people_ignore_nick, member.nick)) },
-                        onClick = {
-                            menuOpen = false
-                            confirmIgnore = true
-                        },
-                    )
-                }
-            }
         }
 
+        SegmentedControl(
+            options = listOf(
+                stringResource(R.string.people_chat_tab),
+                stringResource(R.string.people_about_tab),
+            ),
+            selectedIndex = tab,
+            onSelect = { tab = it },
+            modifier = Modifier.padding(horizontal = 16.dp).testTag("personTabs"),
+        )
         if (row.status?.signedOut == true) {
-            Text(
+            PersonBanner(
                 context.getString(R.string.people_signed_out_banner, row.primary.nick),
-                style = MaterialTheme.typography.bodySmall,
-                color = c.accent,
-                modifier = Modifier.fillMaxWidth().background(c.inputArea)
-                    .padding(horizontal = Grid.margin, vertical = 8.dp),
             )
         }
         val bannerCall = activeCall?.takeIf { callInvolvesMembers(it, row.members) }
         if (bannerCall != null) {
             val elapsed = callElapsed(bannerCall, nowSec)
-            Text(
+            PersonBanner(
                 context.getString(R.string.people_on_call_with, row.displayName, elapsed),
-                style = MaterialTheme.typography.bodySmall,
-                color = c.online,
-                modifier = Modifier.fillMaxWidth().background(c.inputArea)
-                    .padding(horizontal = Grid.margin, vertical = 8.dp),
             )
         }
-
-        TabRow(selectedTabIndex = tab) {
-            Tab(
-                selected = tab == 0,
-                onClick = { tab = 0 },
-                text = { Text(stringResource(R.string.people_chat_tab)) },
-            )
-            Tab(
-                selected = tab == 1,
-                onClick = { tab = 1 },
-                text = { Text(stringResource(R.string.people_about_tab)) },
-            )
-        }
+        Spacer(Modifier.height(8.dp))
 
         if (tab == 0) {
             val recent = remember(row, recentCalls) { latestCallForRow(row, recentCalls) }
@@ -332,36 +342,40 @@ fun PersonScreen(
                 deviceSettings = deviceSettings,
                 moderation = moderation,
                 slots = slots,
-                onQuickSwitch = onQuickSwitch,
-                onNavigateUp = null,
-                onShowMembers = null,
+                navigationBar = false,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         } else {
-            PersonAbout(
-                row = row,
-                member = member,
-                clients = clients,
-                people = people,
-                allRows = rows,
-                recentCalls = recentCalls,
-                contacts = contacts,
-                now = now,
-                dismissTick = dismissTick,
-                onDismissLink = {
-                    people.dismissLink(it)
-                    dismissTick++
-                },
-                onOpenChannel = onOpenChannel,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
+            val resources = LocalResources.current
+            val dismissedLinks = remember(dismissTick) { people.dismissedLinks }
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth().background(c.groupedBackground),
+                contentPadding = PaddingValues(bottom = LocalBottomBarInset.current),
+            ) {
+                personAbout(
+                    resources = resources,
+                    row = row,
+                    member = member,
+                    clients = clients,
+                    people = people,
+                    allRows = rows,
+                    recentCalls = recentCalls,
+                    contacts = contacts,
+                    now = now,
+                    dismissedLinks = dismissedLinks,
+                    onDismissLink = {
+                        people.dismissLink(it)
+                        dismissTick++
+                    },
+                    onOpenChannel = onOpenChannel,
+                )
+            }
         }
     }
 
     if (confirmIgnore) {
         AlertDialog(
             onDismissRequest = { confirmIgnore = false },
-            title = { Text(stringResource(R.string.people_ignore_nick, member.nick)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -375,6 +389,7 @@ fun PersonScreen(
                             ) { runCatching { blockList.unblock(member.nick) } }
                         }
                     },
+                    destructive = true,
                 ) { Text(stringResource(R.string.people_ignore)) }
             },
             dismissButton = {
@@ -382,8 +397,23 @@ fun PersonScreen(
                     Text(stringResource(R.string.people_cancel))
                 }
             },
+            title = { Text(stringResource(R.string.people_ignore_nick, member.nick)) },
         )
     }
+}
+
+/** The grey rounded banner under the header (signed-out warning, on-call timer). */
+@Composable
+private fun PersonBanner(text: String) {
+    val c = LocalFiberIrcColors.current
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = c.textPrimary,
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp)
+            .background(c.hover, RoundedCornerShape(8.dp))
+            .padding(horizontal = Grid.gutter, vertical = Grid.unit),
+    )
 }
 
 @Composable
@@ -397,34 +427,50 @@ private fun PersonCallButton(
     onActiveTap: () -> Unit,
     onDisabledTap: () -> Unit,
 ) {
+    val c = LocalFiberIrcColors.current
+    val width = Modifier.widthIn(min = 118.dp)
+    // iOS keeps the button tappable while greyed out: the tap explains why it cannot dial.
     when (action) {
-        PersonCallAction.CALL -> Button(onClick = onCall, modifier = Modifier.testTag("personCallButton")) {
+        PersonCallAction.CALL -> Button(
+            onClick = onCall,
+            color = c.online,
+            compact = true,
+            modifier = width.testTag("personCallButton"),
+        ) {
             Text(stringResource(R.string.people_call))
         }
         PersonCallAction.CALLING -> {
             val id = outgoingId
             Button(
                 onClick = { if (id != null) onCancel(id) },
-                modifier = Modifier.testTag("personCallButton"),
+                color = c.textSecondary,
+                compact = true,
+                modifier = width.testTag("personCallButton"),
             ) {
                 Text(stringResource(R.string.people_calling))
             }
         }
         PersonCallAction.ON_CALL -> {
             val elapsed = activeCall?.let { callElapsed(it, now) }.orEmpty()
-            Button(onClick = onActiveTap, modifier = Modifier.testTag("personCallButton")) {
-                Text("● $elapsed")
+            Button(
+                onClick = onActiveTap,
+                color = c.online,
+                compact = true,
+                modifier = width.testTag("personCallButton"),
+            ) {
+                Text("● ${stringResource(R.string.people_on_call)} $elapsed")
             }
         }
         PersonCallAction.DISABLED_OFFLINE, PersonCallAction.DISABLED_NEEDS_FRIEND,
-        PersonCallAction.DISABLED_BUSY -> {
-            // Disabled visuals, but a tap explains why (offline / needs-friend / busy).
-            Box(Modifier.clickable { onDisabledTap() }) {
-                Button(onClick = {}, enabled = false, modifier = Modifier.testTag("personCallButton")) {
-                    Text(stringResource(R.string.people_call))
-                }
+        PersonCallAction.DISABLED_BUSY ->
+            Button(
+                onClick = onDisabledTap,
+                color = c.textSecondary,
+                compact = true,
+                modifier = width.alpha(0.5f).testTag("personCallButton"),
+            ) {
+                Text(stringResource(R.string.people_call))
             }
-        }
     }
 }
 
@@ -443,7 +489,7 @@ private fun PersonRecentCallRow(
 ) {
     val c = LocalFiberIrcColors.current
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = 4.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val label = callLabel(call, displayName, System.currentTimeMillis())
@@ -463,8 +509,9 @@ private fun PersonRecentCallRow(
     }
 }
 
-@Composable
-private fun PersonAbout(
+/** The About tab as inset grouped cards (iOS's plain stack is laid out below the bar instead). */
+private fun LazyListScope.personAbout(
+    resources: Resources,
     row: DirectoryRow,
     member: com.kevinpostal.fiberirc.data.people.DirectoryMember,
     clients: List<IrcClient>,
@@ -473,190 +520,238 @@ private fun PersonAbout(
     recentCalls: List<CallView>,
     contacts: List<com.kevinpostal.fiberirc.data.people.Contact>,
     now: Long,
-    dismissTick: Int,
+    dismissedLinks: Set<String>,
     onDismissLink: (pair: String) -> Unit,
     onOpenChannel: (IrcClient, com.kevinpostal.fiberirc.data.irc.IrcBuffer) -> Unit,
-    modifier: Modifier = Modifier,
+) {
+    val away = row.members.mapNotNull { m ->
+        clients.firstOrNull { it.settings.networkId == m.net.networkId }?.away(m.nick)
+    }.firstOrNull { it.isNotEmpty() }
+    if (!away.isNullOrEmpty()) {
+        settingsSection(
+            key = "status",
+            header = resources.getString(R.string.people_about_status),
+            rows = listOf({
+                Text(
+                    away,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = LocalFiberIrcColors.current.textPrimary,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }),
+        )
+    }
+    if (row.realname.length >= 2) {
+        settingsSection(
+            key = "name",
+            header = resources.getString(R.string.people_about_name),
+            rows = listOf({
+                Text(
+                    row.realname,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = LocalFiberIrcColors.current.textPrimary,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }),
+        )
+    }
+    settingsSection(
+        key = "networks",
+        header = resources.getString(R.string.people_about_networks),
+        rows = row.members.map<_, @Composable () -> Unit> { m ->
+            {
+                PersonNetworkRow(member = m, clients = clients, linkable = row.members.size > 1, people = people)
+            }
+        },
+    )
+    val memberCalls = recentCalls.filter { callInvolvesMembers(it, row.members) }
+        .sortedByDescending { it.endedAt ?: it.answeredAt ?: it.createdAt }.take(10)
+    if (memberCalls.isNotEmpty()) {
+        settingsSection(
+            key = "calls",
+            header = resources.getString(R.string.people_about_calls),
+            rows = memberCalls.map<_, @Composable () -> Unit> { call ->
+                {
+                    val label = callLabel(call, row.displayName, now)
+                    Text(
+                        "📞 ${label.text} · ${activityTime(call.endedAt ?: call.answeredAt ?: call.createdAt, now)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (label.missed) LocalFiberIrcColors.current.error else LocalFiberIrcColors.current.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+            },
+        )
+    }
+    val candidate = linkCandidate(row, allRows, dismissedLinks)
+    if (candidate != null) {
+        settingsSection(
+            key = "link",
+            header = resources.getString(R.string.people_same_person),
+            rows = listOf({
+                PersonLinkCandidate(
+                    row = row,
+                    member = member,
+                    candidate = candidate,
+                    people = people,
+                    onDismissLink = onDismissLink,
+                )
+            }),
+        )
+    }
+    val sharedChannels = clients.flatMap { client ->
+        client.buffers.filter { buffer ->
+            buffer.kind == IrcBufferKind.CHANNEL && buffer.member(member.nick) != null
+        }.map { client to it }
+    }.distinctBy { (client, buffer) -> "${client.settings.networkId}:${buffer.name.lowercase()}" }
+    if (sharedChannels.isNotEmpty()) {
+        settingsSection(
+            key = "channels",
+            header = resources.getString(R.string.people_about_channels),
+            rows = sharedChannels.map<_, @Composable () -> Unit> { (client, buffer) ->
+                {
+                    SettingsRow(
+                        title = buffer.name,
+                        titleColor = LocalFiberIrcColors.current.link,
+                        onClick = { onOpenChannel(client, buffer) },
+                    )
+                }
+            },
+        )
+    }
+    val queryLines = clients.firstOrNull { it.settings.networkId == member.net.networkId }
+        ?.buffer(member.nick)?.lines.orEmpty()
+    val links = queryLines.flatMap { line -> UrlRegex.findAll(line.text).map { it.value } }
+        .takeLast(20).reversed()
+    if (links.isNotEmpty()) {
+        settingsSection(
+            key = "links",
+            header = resources.getString(R.string.people_about_links),
+            rows = links.map<_, @Composable () -> Unit> { link ->
+                {
+                    val uriHandler = LocalUriHandler.current
+                    SettingsRow(
+                        title = link,
+                        titleColor = LocalFiberIrcColors.current.link,
+                        onClick = { runCatching { uriHandler.openUri(link) } },
+                    )
+                }
+            },
+        )
+    }
+    settingsSection(
+        key = "note",
+        header = resources.getString(R.string.people_about_note),
+        footer = resources.getString(R.string.people_note_private),
+        rows = listOf({
+            PersonNoteField(member = member, people = people, contacts = contacts)
+        }),
+    )
+}
+
+@Composable
+private fun PersonNetworkRow(
+    member: com.kevinpostal.fiberirc.data.people.DirectoryMember,
+    clients: List<IrcClient>,
+    linkable: Boolean,
+    people: PeopleStore,
 ) {
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val uriHandler = LocalUriHandler.current
-    val scroll = rememberScrollState()
+    val mClient = clients.firstOrNull { it.settings.networkId == member.net.networkId }
+    val account = member.friend?.account?.takeIf { it.isNotEmpty() }
+        ?: mClient?.buffers?.firstNotNullOfOrNull { buffer ->
+            buffer.takeIf { it.kind == IrcBufferKind.CHANNEL }
+                ?.member(member.nick)?.account?.takeIf { it.isNotEmpty() }
+        }.orEmpty()
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(member.nick, style = MaterialTheme.typography.bodyLarge, color = c.textPrimary)
+            Text(
+                "${member.net.name} · " + if (account.isNotEmpty()) {
+                    "${context.getString(R.string.people_verified)} ✓"
+                } else {
+                    context.getString(R.string.people_not_signed_in) + " ⚠"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = c.textSecondary,
+            )
+            if (!member.net.hasMonitor) {
+                Text(
+                    context.getString(R.string.people_no_monitor, member.net.name),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                )
+            }
+        }
+        if (linkable) {
+            TextButton(
+                onClick = {
+                    scope.launch { people.unlink(member.net.networkId, member.nick) }
+                },
+            ) { Text(stringResource(R.string.people_unlink)) }
+        }
+    }
+}
 
-    val memberCalls = remember(row, recentCalls) {
-        recentCalls.filter { callInvolvesMembers(it, row.members) }
-            .sortedByDescending { it.endedAt ?: it.answeredAt ?: it.createdAt }.take(10)
+@Composable
+private fun PersonLinkCandidate(
+    row: DirectoryRow,
+    member: com.kevinpostal.fiberirc.data.people.DirectoryMember,
+    candidate: DirectoryRow,
+    people: PeopleStore,
+    onDismissLink: (pair: String) -> Unit,
+) {
+    val c = LocalFiberIrcColors.current
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(
+            "Is ${candidate.primary.nick} on ${candidate.primary.net.name} also ${row.displayName}? " +
+                "Linking puts both into one conversation.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.textPrimary,
+        )
+        Row {
+            TextButton(
+                onClick = {
+                    scope.launch {
+                        people.link(
+                            ContactRef(member.net.networkId, member.nick),
+                            ContactRef(candidate.primary.net.networkId, candidate.primary.nick),
+                        )
+                    }
+                },
+            ) { Text(stringResource(R.string.people_link_yes)) }
+            TextButton(onClick = { onDismissLink(linkPairKey(row, candidate)) }) {
+                Text(stringResource(R.string.people_link_no))
+            }
+        }
     }
-    val dismissed = remember(dismissTick) { people.dismissedLinks }
-    val candidate = remember(row, allRows, dismissed) { linkCandidate(row, allRows, dismissed) }
-    val sharedChannels = remember(clients, member) {
-        clients.flatMap { client ->
-            client.buffers.filter { buffer ->
-                buffer.kind == IrcBufferKind.CHANNEL && buffer.member(member.nick) != null
-            }.map { client to it }
-        }.distinctBy { (client, buffer) -> "${client.settings.networkId}:${buffer.name.lowercase()}" }
-    }
-    val queryLines = remember(clients, member) {
-        clients.firstOrNull { it.settings.networkId == member.net.networkId }
-            ?.buffer(member.nick)?.lines.orEmpty()
-    }
-    val links = remember(queryLines) {
-        queryLines.flatMap { line -> UrlRegex.findAll(line.text).map { it.value } }
-            .takeLast(20).reversed()
-    }
+}
+
+@Composable
+private fun PersonNoteField(
+    member: com.kevinpostal.fiberirc.data.people.DirectoryMember,
+    people: PeopleStore,
+    contacts: List<com.kevinpostal.fiberirc.data.people.Contact>,
+) {
     val contact = remember(contacts, member) {
         contacts.firstOrNull {
             it.networkId == member.net.networkId && it.nick.equals(member.nick, ignoreCase = true)
         }
     }
     var noteText by remember(contact?.note, member) { mutableStateOf(contact?.note.orEmpty()) }
-
-    Column(modifier.verticalScroll(scroll).padding(horizontal = Grid.margin, vertical = 8.dp)) {
-        val away = row.members.mapNotNull { m ->
-            clients.firstOrNull { it.settings.networkId == m.net.networkId }?.away(m.nick)
-        }.firstOrNull { it.isNotEmpty() }
-        if (!away.isNullOrEmpty()) {
-            AboutHeader(stringResource(R.string.people_about_status))
-            Text(away, style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
-            Spacer(Modifier.height(12.dp))
-        }
-        if (row.realname.length >= 2) {
-            AboutHeader(stringResource(R.string.people_about_name))
-            Text(row.realname, style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
-            Spacer(Modifier.height(12.dp))
-        }
-        AboutHeader(stringResource(R.string.people_about_networks))
-        for (m in row.members) {
-            val mClient = clients.firstOrNull { it.settings.networkId == m.net.networkId }
-            val account = m.friend?.account?.takeIf { it.isNotEmpty() }
-                ?: mClient?.buffers?.firstNotNullOfOrNull { buffer ->
-                    buffer.takeIf { it.kind == IrcBufferKind.CHANNEL }
-                        ?.member(m.nick)?.account?.takeIf { it.isNotEmpty() }
-                }.orEmpty()
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(m.nick, style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
-                    Text(
-                        "${m.net.name} · " + if (account.isNotEmpty()) {
-                            "${context.getString(R.string.people_verified)} ✓"
-                        } else {
-                            context.getString(R.string.people_not_signed_in) + " ⚠"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.textSecondary,
-                    )
-                    if (!m.net.hasMonitor) {
-                        Text(
-                            context.getString(R.string.people_no_monitor, m.net.name),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.textSecondary,
-                        )
-                    }
-                }
-                if (row.members.size > 1) {
-                    TextButton(
-                        onClick = { scope.launch { people.unlink(m.net.networkId, m.nick) } },
-                    ) { Text(stringResource(R.string.people_unlink)) }
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        if (memberCalls.isNotEmpty()) {
-            AboutHeader(stringResource(R.string.people_about_calls))
-            for (call in memberCalls) {
-                val label = callLabel(call, row.displayName, now)
-                Text(
-                    "📞 ${label.text} · ${activityTime(call.endedAt ?: call.answeredAt ?: call.createdAt, now)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (label.missed) c.error else c.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(vertical = 2.dp),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-        }
-        if (candidate != null) {
-            AboutHeader(stringResource(R.string.people_same_person))
-            Text(
-                context.getString(R.string.people_link_yes) + " / " + context.getString(R.string.people_link_no),
-                style = MaterialTheme.typography.bodySmall,
-                color = c.textSecondary,
-            )
-            Text(
-                "${candidate.displayName} · ${candidate.primary.nick} · ${candidate.primary.net.name}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.textPrimary,
-            )
-            Row {
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            people.link(
-                                ContactRef(member.net.networkId, member.nick),
-                                ContactRef(candidate.primary.net.networkId, candidate.primary.nick),
-                            )
-                        }
-                    },
-                ) { Text(stringResource(R.string.people_link_yes)) }
-                TextButton(onClick = { onDismissLink(linkPairKey(row, candidate)) }) {
-                    Text(stringResource(R.string.people_link_no))
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-        }
-        if (sharedChannels.isNotEmpty()) {
-            AboutHeader(stringResource(R.string.people_about_channels))
-            for ((client, buffer) in sharedChannels) {
-                Text(
-                    buffer.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.link,
-                    modifier = Modifier.clickable { onOpenChannel(client, buffer) }
-                        .padding(vertical = 4.dp),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-        }
-        if (links.isNotEmpty()) {
-            AboutHeader(stringResource(R.string.people_about_links))
-            for (link in links) {
-                Text(
-                    link,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.link,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable { runCatching { uriHandler.openUri(link) } }
-                        .padding(vertical = 2.dp),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-        }
-        AboutHeader(stringResource(R.string.people_about_note))
-        TextField(
-            value = noteText,
-            onValueChange = {
-                noteText = it
-                people.setNote(member.net.networkId, member.nick, it)
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Text(
-            stringResource(R.string.people_note_private),
-            style = MaterialTheme.typography.bodySmall,
-            color = c.textSecondary,
-        )
-    }
-}
-
-@Composable
-private fun AboutHeader(title: String) {
-    Text(
-        title.uppercase(),
-        style = MaterialTheme.typography.labelLarge,
-        color = LocalFiberIrcColors.current.textSecondary,
-        modifier = Modifier.padding(bottom = 4.dp),
+    OutlinedTextField(
+        value = noteText,
+        onValueChange = {
+            noteText = it
+            people.setNote(member.net.networkId, member.nick, it)
+        },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("personNote"),
+        minLines = 3,
     )
 }

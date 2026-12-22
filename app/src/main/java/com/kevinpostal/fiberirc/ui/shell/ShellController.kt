@@ -31,22 +31,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.time.Instant
 
-/** Which drawer: the channel list (left) or the channel's members (right). */
-enum class DrawerSide { LEFT, RIGHT }
-
 /** An `irc(s)://` link's host for Add a Network when the account has no network on it. */
 data class NetworkPrefill(val host: String, val port: Int?, val tls: Boolean)
 
 /** The buffer in the chat: [unreadSince] is the read marker when it was opened with unread rows (New messages). */
 class ShownBuffer(val client: IrcClient, val buffer: IrcBuffer, val unreadSince: Instant?)
-
-/** What the shell's drawer layout does for the controller ([ShellScreen] implements it). */
-interface DrawerHost {
-    /** The open drawer, or null when closed. */
-    val openSide: DrawerSide?
-    fun open(side: DrawerSide)
-    fun close()
-}
 
 /**
  * Screens other milestones own, opened from the drawer, the shell's shortcuts and links. [SessionHost] pushes each
@@ -143,8 +132,6 @@ class ShellController(
     ) : this(manager, api, stores, deviceSettings, shareTargets,
         context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE), scope, navigation)
 
-    var drawer: DrawerHost? = null
-
     /**
      * The hub's hook into user-driven buffer shows (row taps, switcher picks, links): the hub opens a thread
      * for each. Restores and replacements show without it, so launching never opens a thread by itself.
@@ -160,9 +147,6 @@ class ShellController(
     var menuState by mutableStateOf(MenuState.NONE)
         private set
 
-    /** Landscape docking: the channel list sits beside the chat (set by [ShellScreen]). */
-    var docked by mutableStateOf(false)
-        private set
     var prompt by mutableStateOf<ShellPrompt?>(null)
 
     /** Network ids whose Archives group is open (this session only). */
@@ -227,38 +211,13 @@ class ShellController(
         if (tornDown) return
         tornDown = true
         manager.removeListener(this)
-        drawer = null
     }
 
-    // region Drawers
-
-    fun updateDocked(dock: Boolean) {
-        if (dock == docked) return
-        docked = dock
-        if (dock && drawer?.openSide == DrawerSide.LEFT) drawer?.close()
-    }
-
-    /** The channel list floats unless docked; the members drawer needs a joined channel. */
-    fun isAvailable(side: DrawerSide): Boolean = when (side) {
-        DrawerSide.LEFT -> !docked
-        DrawerSide.RIGHT -> current?.let { it.buffer.kind == IrcBufferKind.CHANNEL && it.buffer.joined } ?: false
-    }
-
-    fun toggleDrawer(side: DrawerSide) {
-        if (drawer?.openSide == side) closeDrawer() else openDrawer(side)
-    }
-
-    fun openDrawer(side: DrawerSide) {
-        if (isAvailable(side)) drawer?.open(side)
-    }
-
-    fun closeDrawer() {
-        if (drawer?.openSide != null) drawer?.close()
-    }
+    // region Back and forward
 
     /** Two-finger swipe: right goes back, left goes forward; skips entries whose buffer is gone. */
     fun twoFingerSwipe(back: Boolean) {
-        if (thread != null || drawer?.openSide != null) return
+        if (thread != null) return
         val cur = current ?: return
         val curKey = BufferKey.of(cur.client, cur.buffer)
         while (true) {
@@ -276,7 +235,6 @@ class ShellController(
     /** The thread of [parentMsgid] in the shown buffer, over the chat. */
     fun openThread(parentMsgid: String) {
         if (current == null) return
-        closeDrawer()
         thread = parentMsgid
     }
 
@@ -285,7 +243,6 @@ class ShellController(
     }
 
     fun openSettings() {
-        closeDrawer()
         navigation.openSettings()
     }
 
@@ -293,7 +250,6 @@ class ShellController(
     fun editConnection(c: IrcClient) {
         val id = c.settings.networkId
         if (id.isEmpty()) return
-        closeDrawer()
         manager.networkInfos.value.firstOrNull { it.id == id }?.let { return navigation.editNetwork(it) }
         scope.launch {
             api.networks().fold(
@@ -326,9 +282,8 @@ class ShellController(
     val shownBuffer: BufferKey? get() = current?.let { BufferKey.of(it.client, it.buffer) }
 
     /**
-     * Shows [buffer] in the chat: starts it at its unread rows, marks it read (when it reads automatically), and
-     * points the member drawer at it. A pick by the user also closes the drawer, records history and becomes the
-     * buffer to restore next launch. Picking the buffer already shown returns to its chat (a thread closes).
+     * Shows [buffer] in the chat: starts it at its unread rows and marks it read (when it reads automatically). A
+     * pick by the user also records history and becomes the buffer to restore next launch. Picking the buffer already shown returns to its chat (a thread closes).
      * The composer keeps each buffer's draft in [IrcBuffer.draft] itself.
      */
     fun show(buffer: IrcBuffer, client: IrcClient, userInitiated: Boolean = true, recordHistory: Boolean = true) {
@@ -339,10 +294,7 @@ class ShellController(
         }
         val cur = current
         if (cur != null && cur.buffer === buffer) {
-            if (userInitiated) {
-                thread = null
-                closeDrawer()
-            }
+            if (userInitiated) thread = null
             return
         }
         var switched = false
@@ -355,7 +307,6 @@ class ShellController(
         val since = if (buffer.unreadCount > 0) buffer.readMarker else null
         current = ShownBuffer(client, buffer, since)
         if (client.autoMarksRead(buffer)) client.markRead(buffer)
-        if (userInitiated || (!isAvailable(DrawerSide.RIGHT) && drawer?.openSide == DrawerSide.RIGHT)) closeDrawer()
         updateMenuState()
         val k = BufferKey.of(client, buffer)
         if (userInitiated || !restorePending) sessionPrefs.edit().putString(KEY_LAST_BUFFER, k.string).apply()
@@ -502,7 +453,6 @@ class ShellController(
         if (!manager.networksLoaded.value) return link
         val info = manager.networkInfos.value.firstOrNull { it.host?.equals(route.host, ignoreCase = true) == true }
         if (info == null) {
-            closeDrawer()
             navigation.addNetwork(NetworkPrefill(route.host, route.port, route.tls))
             return null
         }
@@ -886,7 +836,6 @@ class ShellController(
 
     override fun onBufferUpdated(client: IrcClient, buffer: IrcBuffer) {
         updateMenuState()
-        if (buffer === current?.buffer && drawer?.openSide == DrawerSide.RIGHT && !isAvailable(DrawerSide.RIGHT)) closeDrawer()
     }
 
     override fun onAttachReplayFinished(client: IrcClient) {

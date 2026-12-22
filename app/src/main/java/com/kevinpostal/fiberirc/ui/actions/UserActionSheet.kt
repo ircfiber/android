@@ -4,10 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -22,6 +19,9 @@ import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcMember
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.TextButton
 
 /**
  * IRCCloud's user sheet (ports `ios/UI/Actions/UserActionSheet.swift`): what you can do with a channel member —
@@ -200,7 +200,7 @@ private fun KickDialog(nick: String, channel: String, onKick: (reason: String) -
                 modifier = Modifier.fillMaxWidth(),
             )
         },
-        confirmButton = { DestructiveButton("Kick") { onKick(reason.trim()) } },
+        confirmButton = { TextButton(onClick = { onKick(reason.trim()) }, destructive = true) { Text("Kick") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

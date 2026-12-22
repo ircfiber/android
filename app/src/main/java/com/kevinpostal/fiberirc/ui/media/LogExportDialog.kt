@@ -4,10 +4,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,6 +19,10 @@ import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcEncryptionConfig
 import com.kevinpostal.fiberirc.data.irc.LogExport
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.theme.Grid
 
 /**
@@ -41,7 +42,7 @@ fun LogExportDialog(client: IrcClient, buffer: IrcBuffer, onDone: () -> Unit) {
             onDismissRequest = onDone,
             title = { Text("Export Decrypted Messages?") },
             text = {
-                Text(
+                AlertMessage(
                     "${buffer.name} may contain end-to-end encrypted messages. The exported file holds their decrypted " +
                         "text and isn't encrypted; anyone you share it with can read it.",
                 )
@@ -71,7 +72,7 @@ fun LogExportDialog(client: IrcClient, buffer: IrcBuffer, onDone: () -> Unit) {
             title = { Text("Loading history…") },
             text = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(20.dp))
                     Spacer(Modifier.width(Grid.margin))
                     Text(buffer.name)
                 }
@@ -83,7 +84,7 @@ fun LogExportDialog(client: IrcClient, buffer: IrcBuffer, onDone: () -> Unit) {
         AlertDialog(
             onDismissRequest = onDone,
             title = { Text("Couldn't export ${buffer.name}") },
-            text = { Text(message) },
+            text = { AlertMessage(message) },
             confirmButton = { TextButton(onClick = onDone) { Text("OK") } },
         )
     }

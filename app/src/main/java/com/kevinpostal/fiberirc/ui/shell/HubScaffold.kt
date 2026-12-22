@@ -2,33 +2,34 @@ package com.kevinpostal.fiberirc.ui.shell
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Text
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -49,9 +49,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -62,26 +63,39 @@ import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcEncryptionConfig
 import com.kevinpostal.fiberirc.data.irc.IrcSessionManager
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import com.kevinpostal.fiberirc.data.prefs.AccountStores
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
 import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
 import com.kevinpostal.fiberirc.data.prefs.ShareTargetsStore
 import com.kevinpostal.fiberirc.data.push.PendingCounts
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
+import com.kevinpostal.fiberirc.data.voice.miniPlayerTrack
+import com.kevinpostal.fiberirc.ui.actions.ModerationDialogs
+import com.kevinpostal.fiberirc.ui.actions.rememberModerationController
+import com.kevinpostal.fiberirc.ui.activity.ActivityScreen
+import com.kevinpostal.fiberirc.ui.components.FloatingTabBar
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.LocalGlassBackdrop
+import com.kevinpostal.fiberirc.ui.components.LocalLastPress
+import com.kevinpostal.fiberirc.ui.components.LocalScreenBackdrop
+import com.kevinpostal.fiberirc.ui.components.TabBarHeight
+import com.kevinpostal.fiberirc.ui.components.TabItem
+import com.kevinpostal.fiberirc.ui.components.ToastPill
+import com.kevinpostal.fiberirc.ui.components.glassBackdrop
+import com.kevinpostal.fiberirc.ui.components.rememberGlassBackdrop
+import com.kevinpostal.fiberirc.ui.components.trackPress
+import com.kevinpostal.fiberirc.ui.people.PeopleScreen
+import com.kevinpostal.fiberirc.ui.people.PersonScreen
+import com.kevinpostal.fiberirc.ui.theme.Grid
+import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import com.kevinpostal.fiberirc.ui.voice.LiveKitVideoRenderer
 import com.kevinpostal.fiberirc.ui.voice.VoiceMiniPlayer
 import com.kevinpostal.fiberirc.ui.voice.VoiceRoomScreen
 import com.kevinpostal.fiberirc.ui.voice.VoiceRoomsScreen
 import com.kevinpostal.fiberirc.ui.voice.fiberVoiceClient
-import com.kevinpostal.fiberirc.ui.actions.ModerationDialogs
-import com.kevinpostal.fiberirc.ui.actions.rememberModerationController
-import com.kevinpostal.fiberirc.ui.activity.ActivityScreen
-import com.kevinpostal.fiberirc.ui.people.PeopleScreen
-import com.kevinpostal.fiberirc.ui.people.PersonScreen
-import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlin.math.abs
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * The signed-in session's controller over [manager], created once per composition of the session: starts
@@ -110,10 +124,10 @@ fun rememberShellController(
 }
 
 /**
- * The hub (the pitch's tab bar + server strip, replacing the sliding drawer): the four tabs in rail order,
- * each with its own back stack, over [manager]. A row tap opens the thread ([BufferScreen] with ‹ back); a
- * link or switcher pick opens the thread too. The bottom bar badges
- * the DMs and Activity tabs ([HubBadges]) and dots the Voice tab while in a room.
+ * The hub (iOS `HubTabBarController`): the four tabs in rail order, each with its own back stack in [router], under a
+ * floating glass tab bar the content scrolls beneath ([LocalBottomBarInset]). A row tap, link or switcher pick opens the
+ * thread ([BufferScreen]); the channel's members and [pushed] screens open over it with the tab bar still there. The
+ * bar badges Home, People and Activity ([HubBadges]) and dots Voice while in a room.
  */
 @Composable
 fun HubScaffold(
@@ -127,11 +141,15 @@ fun HubScaffold(
     pendingBadges: StateFlow<Map<BufferKey, PendingCounts>>,
     people: com.kevinpostal.fiberirc.data.people.PeopleStore,
     calls: com.kevinpostal.fiberirc.data.calls.CallCenter,
+    router: HubRouter,
+    /** The screen pushed over the current tab (settings, search, …); the tab bar stays, as on iOS. */
+    pushed: (@Composable () -> Unit)?,
+    /** The selected tab was tapped: drop what is pushed over it. */
+    onPopToRoot: (HubTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalFiberIrcColors.current
     val manager = controller.manager
-    val router = remember(manager) { HubRouter() }
     val moderation = rememberModerationController(api, stores.blockList)
     var switcherOpen by rememberSaveable { mutableStateOf(false) }
     var membersFor by remember(manager) { mutableStateOf<Pair<IrcClient, IrcBuffer>?>(null) }
@@ -139,7 +157,12 @@ fun HubScaffold(
 
     // User-driven shows (row taps, switcher picks, links) open their thread; restores don't.
     DisposableEffect(controller, router) {
-        controller.onShown = { client, buffer -> router.openThread(BufferKey.of(client, buffer)) }
+        controller.onShown = { client, buffer ->
+            membersFor = null
+            router.selectNetwork(stripKey(client))
+            onPopToRoot(router.tab)
+            router.openThread(BufferKey.of(client, buffer))
+        }
         onDispose { controller.onShown = null }
     }
 
@@ -199,14 +222,8 @@ fun HubScaffold(
         onDispose { view.keepScreenOn = false }
     }
 
-    /** Opens a buffer's thread: pushes the route, then shows it (history, restore point, read marker). */
-    fun openThread(client: IrcClient, buffer: IrcBuffer) {
-        router.openThread(BufferKey.of(client, buffer))
-        controller.show(buffer, client)
-    }
-
-    /** A list row tap opens its thread. */
-    fun onRowTap(client: IrcClient, buffer: IrcBuffer) = openThread(client, buffer)
+    /** Opens a buffer's thread: `onShown` pushes the route (history, restore point, read marker follow). */
+    fun openThread(client: IrcClient, buffer: IrcBuffer) = controller.show(buffer, client)
 
     // Tab switches move the shown buffer; a dead route (a buffer that went away) pops.
     val tab = router.tab
@@ -224,6 +241,8 @@ fun HubScaffold(
     BackHandler(enabled = controller.thread != null || top != null || tab != HubTab.HOME) {
         if (controller.thread != null) controller.closeThread() else router.pop()
     }
+    // Leaving the thread closes its members page with it.
+    LaunchedEffect(top, tab) { if (top !is HubRoute.Thread) membersFor = null }
 
     // Tab badges over every buffer, muted never badging (ports `hubCounts.ts`); background pushes' noted
     // per-server counts fold in until the gateway recount replaces them.
@@ -256,241 +275,255 @@ fun HubScaffold(
     )
     val flags = folded.map { it.buffer }
     val voiceState by voice.state.collectAsState()
-    val voiceLive = voiceState.session?.ownedByThisClient == true || voiceState.pending
+    val voiceLive = voicePillVisible(voiceState.session?.ownedByThisClient == true, voiceState.pending)
+    // The mini player and the dock open the room of the session.
+    val openVoiceRoom = {
+        router.select(HubTab.VOICE)
+        voiceState.session?.roomId?.let { router.push(HubRoute.Room(it)) } ?: Unit
+    }
     val recentCalls by calls.recent.collectAsState()
     val unseenMissed = recentCalls.count {
         it.direction == com.kevinpostal.fiberirc.data.calls.CallDirection.INCOMING &&
             it.endReason == "missed" && !it.seen
     }
+    // Home sums each server's badge, as iOS does: a mention outranks unreads within its own server only.
+    val homeBadge = HubBadges.format(folded.groupBy { it.key.network }.values.sumOf { net -> HubBadges.networkBadge(net.map { it.buffer }) })
     val peopleBadge = HubBadges.format(HubBadges.peopleBadge(flags, unseenMissed))
     val activityBadge = HubBadges.format(HubBadges.activityBadge(folded))
 
-    val goUp: () -> Unit = { if (!router.pop()) switcherOpen = true }
     val density = LocalDensity.current
+    // The keyboard covers the floating bars, as on iOS; the content then rests on the keyboard instead.
+    val keyboard = WindowInsets.ime.getBottom(density) > 0
+    val backdrop = rememberGlassBackdrop()
+    var dockHeight by remember { mutableStateOf(0.dp) }
+    val systemBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val barsHeight = if (keyboard) 0.dp else TabBarHeight + Grid.gutter * (if (voiceLive) 1 else 2) + systemBar + dockHeight
 
-    Column(
+    Box(
         modifier
             .fillMaxSize()
             .background(c.background)
+            .trackPress(LocalLastPress.current)
             .onPreviewKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown || switcherOpen || controller.prompt != null) return@onPreviewKeyEvent false
                 shortcut(controller, e.key, e.isCtrlPressed, e.isShiftPressed, e.isAltPressed) { switcherOpen = true }
             },
     ) {
-        Box(
-            Modifier.weight(1f).fillMaxSize()
-                // Edge-to-edge: tab roots start below the status bar; the thread screen pads its own top bar.
-                .then(if (top is HubRoute.Thread) Modifier else Modifier.statusBarsPadding())
-                .twoFingerSwipe(with(density) { 60.dp.toPx() }) { back -> controller.twoFingerSwipe(back) },
-        ) {
-            when {
-                top is HubRoute.Thread -> BufferScreen(
-                    controller = controller,
-                    stores = stores,
-                    deviceSettings = deviceSettings,
-                    moderation = moderation,
-                    slots = slots,
-                    onQuickSwitch = { switcherOpen = true },
-                    onNavigateUp = goUp,
-                    onShowMembers = {
-                        controller.current?.let { membersFor = it.client to it.buffer }
-                    },
-                )
-                top is HubRoute.Room && tab == HubTab.VOICE -> VoiceRoomScreen(
-                    owner = voice,
-                    baseUrl = apiBaseUrl,
-                    roomId = top.roomId,
-                    fiberClient = fiberVoiceClient(manager),
-                    calls = calls,
-                    onOpenThread = { client, buffer -> openThread(client, buffer) },
-                    onBack = { router.pop() },
-                )
-                else -> when (tab) {
-                    HubTab.HOME -> HubHomeTab(controller, stores, router, currentKey, ::onRowTap, pendingCounts)
-                    HubTab.PEOPLE -> {
-                        val personTop = top as? HubRoute.Person
-                        val personBadges = folded.filter { it.buffer.isQuery }.associate {
-                            com.kevinpostal.fiberirc.data.people.contactKey(it.key.network, it.key.buffer) to
-                                HubBadges.bufferBadge(it.buffer.unread, it.buffer.highlights, it.buffer.showsUnread)
-                        }
-                        if (personTop != null) {
-                            PersonScreen(
-                                rowKey = personTop.rowKey,
-                                people = people,
-                                calls = calls,
-                                clients = clients,
-                                revision = peopleRevision,
-                                controller = controller,
-                                stores = stores,
-                                deviceSettings = deviceSettings,
-                                moderation = moderation,
-                                slots = slots,
-                                toasts = toasts,
-                                blockList = stores.blockList,
-                                onOpenChannel = { cl, b -> openThread(cl, b) },
-                                onQuickSwitch = { switcherOpen = true },
-                                onBack = { router.pop() },
-                            )
-                        } else {
-                            PeopleScreen(
-                                people = people,
-                                calls = calls,
-                                clients = clients,
-                                revision = peopleRevision,
-                                queryBadges = personBadges,
-                                toasts = toasts,
-                                blockList = stores.blockList,
-                                onOpenPerson = { key -> router.push(HubRoute.Person(key)) },
-                            )
-                        }
-                    }
-                    HubTab.ACTIVITY -> ActivityScreen(controller, stores, people, router)
-                    HubTab.VOICE -> VoiceRoomsScreen(
+        CompositionLocalProvider(LocalBottomBarInset provides barsHeight, LocalScreenBackdrop provides backdrop) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .glassBackdrop(backdrop)
+                    .twoFingerSwipe(with(density) { 60.dp.toPx() }) { back -> controller.twoFingerSwipe(back) },
+            ) {
+                when {
+                    top is HubRoute.Thread -> BufferScreen(
+                        controller = controller,
+                        stores = stores,
+                        deviceSettings = deviceSettings,
+                        moderation = moderation,
+                        slots = slots,
+                        onNavigateUp = { router.pop() },
+                        onQuickSwitch = { switcherOpen = true },
+                        onShowMembers = { controller.current?.let { membersFor = it.client to it.buffer } },
+                    )
+                    top is HubRoute.Room && tab == HubTab.VOICE -> VoiceRoomScreen(
                         owner = voice,
-                        onOpenRoom = { roomId -> router.push(HubRoute.Room(roomId)) },
+                        baseUrl = apiBaseUrl,
+                        roomId = top.roomId,
+                        fiberClient = fiberVoiceClient(manager),
+                        calls = calls,
+                        onOpenThread = { client, buffer -> openThread(client, buffer) },
+                        onBack = { router.pop() },
                     )
-                }
-            }
-            membersFor?.let { (client, buffer) ->
-                controller.membersRevision
-                Box(Modifier.fillMaxSize()) {
-                    Box(
-                        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.4f))
-                            .clickable(interactionSource = null, indication = null) { membersFor = null },
-                    )
-                    Box(
-                        Modifier.align(Alignment.CenterEnd).width(280.dp).fillMaxHeight().background(c.drawerBackground),
-                    ) {
-                        MembersDrawer(
-                            client = client,
-                            buffer = buffer,
-                            showMemberPrefixes = showMemberPrefixes,
-                            moderation = moderation,
-                            onWhois = { cl, nick ->
-                                membersFor = null
-                                controller.navigation.whois(cl, nick)
-                            },
-                            onSendMessage = { cl, nick ->
-                                membersFor = null
-                                controller.open(BufferLink.Buffer(IrcSessionManager.networkKey(cl), nick))
-                            },
-                            onMention = { nick ->
-                                membersFor = null
-                                controller.requestComposer(ComposerRequest.Mention(nick))
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                            onEncryption = if (controller.manager.e2ee == null) null else ({ cl, nick ->
-                                if (cl.encryption is IrcEncryptionConfig.Encrypted && cl.settings.networkId.isNotEmpty()) {
-                                    membersFor = null
-                                    // The conversation's encryption without opening one: a detached buffer names the peer.
-                                    controller.navigation.conversationEncryption(cl, cl.buffer(nick) ?: IrcBuffer(nick, IrcBufferKind.QUERY))
-                                }
-                            }),
+                    else -> when (tab) {
+                        HubTab.HOME -> HubHomeTab(controller, stores, router, currentKey, ::openThread, pendingCounts)
+                        HubTab.PEOPLE -> {
+                            val personTop = top as? HubRoute.Person
+                            val personBadges = folded.filter { it.buffer.isQuery }.associate {
+                                com.kevinpostal.fiberirc.data.people.contactKey(it.key.network, it.key.buffer) to
+                                    HubBadges.bufferBadge(it.buffer.unread, it.buffer.highlights, it.buffer.showsUnread)
+                            }
+                            if (personTop != null) {
+                                PersonScreen(
+                                    rowKey = personTop.rowKey,
+                                    people = people,
+                                    calls = calls,
+                                    clients = clients,
+                                    revision = peopleRevision,
+                                    controller = controller,
+                                    stores = stores,
+                                    deviceSettings = deviceSettings,
+                                    moderation = moderation,
+                                    slots = slots,
+                                    toasts = toasts,
+                                    blockList = stores.blockList,
+                                    onOpenChannel = { cl, b -> openThread(cl, b) },
+                                    onBack = { router.pop() },
+                                )
+                            } else {
+                                PeopleScreen(
+                                    people = people,
+                                    calls = calls,
+                                    clients = clients,
+                                    revision = peopleRevision,
+                                    queryBadges = personBadges,
+                                    toasts = toasts,
+                                    blockList = stores.blockList,
+                                    onOpenPerson = { key -> router.push(HubRoute.Person(key)) },
+                                )
+                            }
+                        }
+                        HubTab.ACTIVITY -> ActivityScreen(controller, stores, people, router)
+                        HubTab.VOICE -> VoiceRoomsScreen(
+                            owner = voice,
+                            onOpenRoom = { roomId -> router.push(HubRoute.Room(roomId)) },
                         )
                     }
                 }
-            }
-            // Foreground ringing: the in-app incoming card over the current tab (the notification covers
-            // the background; the full-screen activity covers the lock screen).
-            val incomingCall by calls.incoming.collectAsState()
-            val ringing = incomingCall
-            if (ringing != null) {
-                val roomName = voiceState.session?.roomId?.let { rid ->
-                    voiceState.snapshot?.rooms?.firstOrNull { it.id == rid }?.name
+                membersFor?.takeIf { top is HubRoute.Thread }?.let { (client, buffer) ->
+                    controller.membersRevision
+                    MembersScreen(
+                        client = client,
+                        buffer = buffer,
+                        showMemberPrefixes = showMemberPrefixes,
+                        moderation = moderation,
+                        onBack = { membersFor = null },
+                        onWhois = { cl, nick -> controller.navigation.whois(cl, nick) },
+                        onSendMessage = { cl, nick ->
+                            membersFor = null
+                            controller.open(BufferLink.Buffer(IrcSessionManager.networkKey(cl), nick))
+                        },
+                        onMention = { nick ->
+                            membersFor = null
+                            controller.requestComposer(ComposerRequest.Mention(nick))
+                        },
+                        onEncryption = if (controller.manager.e2ee == null) null else ({ cl, nick ->
+                            if (cl.encryption is IrcEncryptionConfig.Encrypted && cl.settings.networkId.isNotEmpty()) {
+                                // The conversation's encryption without opening one: a detached buffer names the peer.
+                                controller.navigation.conversationEncryption(cl, cl.buffer(nick) ?: IrcBuffer(nick, IrcBufferKind.QUERY))
+                            }
+                        }),
+                    )
                 }
-                // Centered: the system heads-up for the same call sits at the top of the screen.
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    com.kevinpostal.fiberirc.ui.calls.IncomingCallCard(
-                        call = ringing,
-                        currentRoomName = roomName,
-                        onAccept = {
-                            callScope.launch { runCatching { calls.answer(ringing.id) } }
+                pushed?.invoke()
+            }
+        }
+
+        // The mini player: joined, not on the room screen, ≥1 live remote video track, not dismissed. Remote video
+        // subscribes while joined, so one of the room screen and the mini player always shows it.
+        if (voiceLive) {
+            DisposableEffect(voice) {
+                voice.setVideoVisible(true)
+                onDispose { voice.setVideoVisible(false) }
+            }
+            if (top !is HubRoute.Room && voiceState.videoTracks.any { it.live && !it.local }) {
+                val miniFocus = miniPlayerTrack(voiceState.videoTracks, voiceState.speakers.toList())
+                val miniTitle = miniFocus?.let { key ->
+                    voiceState.snapshot?.rooms?.firstNotNullOfOrNull { room ->
+                        room.participants?.firstOrNull { it.sessionId == key.sessionId }?.username
+                    }
+                }.orEmpty()
+                VoiceMiniPlayer(
+                    visible = true,
+                    tracks = voiceState.videoTracks,
+                    speaking = voiceState.speakers.toList(),
+                    video = { key -> LiveKitVideoRenderer(voice, key.sessionId, key.source, mirror = false) },
+                    title = miniTitle,
+                    onOpen = openVoiceRoom,
+                    modifier = Modifier.statusBarsPadding().padding(bottom = barsHeight),
+                )
+            }
+        }
+
+        // The floating bars: toasts, the voice dock of the owned session on every tab, then the tab bar.
+        CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                SnackbarHost(toasts.host, Modifier.padding(bottom = Grid.gutter)) { ToastPill(it) }
+                if (!keyboard) {
+                    Box(Modifier.onSizeChanged { dockHeight = with(density) { it.height.toDp() } }) {
+                        if (voiceLive) VoiceLivePill(owner = voice, onOpen = openVoiceRoom, calls = calls)
+                    }
+                    FloatingTabBar(
+                        items = HubTab.entries.map { t ->
+                            TabItem(
+                                title = t.title,
+                                icon = when (t) {
+                                    HubTab.HOME -> Icons.Outlined.Home
+                                    HubTab.PEOPLE -> Icons.Outlined.People
+                                    HubTab.ACTIVITY -> Icons.Outlined.Notifications
+                                    HubTab.VOICE -> Icons.Outlined.Phone
+                                },
+                                selectedIcon = when (t) {
+                                    HubTab.HOME -> Icons.Filled.Home
+                                    HubTab.PEOPLE -> Icons.Filled.People
+                                    HubTab.ACTIVITY -> Icons.Filled.Notifications
+                                    HubTab.VOICE -> Icons.Filled.Phone
+                                },
+                                badge = when (t) {
+                                    HubTab.HOME -> homeBadge
+                                    HubTab.PEOPLE -> peopleBadge
+                                    HubTab.ACTIVITY -> activityBadge
+                                    HubTab.VOICE -> "".takeIf { voiceLive }
+                                },
+                                testTag = t.testTag,
+                            )
                         },
-                        onDecline = {
-                            callScope.launch { runCatching { calls.decline(ringing.id) } }
-                        },
-                        onQuickReply = { text ->
-                            callScope.launch {
-                                com.kevinpostal.fiberirc.data.calls.CallQuickReplies.declineAndReply(
-                                    calls,
-                                    send = { net, target, body ->
-                                        val client = clients.firstOrNull { it.settings.networkId == net }
-                                        val buffer = client?.let {
-                                            it.buffer(target) ?: it.queryBuffer(target)
-                                        }
-                                        if (client != null && buffer != null) client.sendInput(body, buffer)
-                                    },
-                                    callId = ringing.id,
-                                    networkId = ringing.networkId,
-                                    nick = ringing.nick,
-                                    text = text,
-                                )
+                        selectedIndex = tab.ordinal,
+                        onSelect = { i ->
+                            val t = HubTab.entries[i]
+                            if (t == tab) {
+                                membersFor = null
+                                onPopToRoot(t)
+                                router.popToRoot(t)
+                            } else {
+                                router.select(t)
                             }
                         },
-                        modifier = Modifier.padding(top = 12.dp).padding(horizontal = 16.dp),
+                        modifier = Modifier.padding(top = if (voiceLive) 0.dp else Grid.gutter, bottom = Grid.gutter).navigationBarsPadding(),
                     )
                 }
             }
-            // Toasts sit at the bottom of the content area, above the Live pill and navigation bar.
-            SnackbarHost(hostState = toasts.host, modifier = Modifier.align(Alignment.BottomCenter))
         }
-        // The pitch's persistent Live pill: the same owned session on every tab, with mute/leave from any
-        // tab (leaving kills the one session everywhere). The Voice tab keeps its dot too. Call rooms
-        // retitle it and swap Leave for End call.
-        if (voiceLive) {
-            VoiceLivePill(owner = voice, onOpen = { router.select(HubTab.VOICE) }, calls = calls)
-        // Remote video subscribes while joined: the Room route shows the room screen, everywhere else the
-        // mini player overlay covers the tab, so one of the two always shows video while a session lives.
-        // Autosubscribe stays off; screen share is view-only.
-        LaunchedEffect(voiceLive) { voice.setVideoVisible(voiceLive) }
-        // The mini player: joined, not on the room screen, ≥1 live remote video track, not dismissed.
-        if (voiceLive && top !is HubRoute.Room && voiceState.videoTracks.any { it.live && !it.local }) {
-            VoiceMiniPlayer(
-                visible = true,
-                tracks = voiceState.videoTracks,
-                speaking = voiceState.speakers.toList(),
-                video = { key ->
-                    LiveKitVideoRenderer(voice, key.sessionId, key.source, mirror = false)
-                },
-                onOpen = {
-                    val roomId = voiceState.session?.roomId
-                    router.select(HubTab.VOICE)
-                    if (roomId != null) router.push(HubRoute.Room(roomId))
-                },
-            )
-        }
-        }
-        NavigationBar {
-            for (t in HubTab.values()) {
-                val badge = when (t) {
-                    HubTab.HOME -> null
-                    HubTab.PEOPLE -> peopleBadge
-                    HubTab.ACTIVITY -> activityBadge
-                    HubTab.VOICE -> null
-                }
-                val dot = t == HubTab.VOICE && voiceLive
-                NavigationBarItem(
-                    selected = tab == t,
-                    onClick = { router.select(t) },
-                    icon = {
-                        BadgedBox(
-                            badge = {
-                                if (badge != null) Badge { Text(badge) } else if (dot) Badge()
-                            },
-                        ) {
-                            Icon(
-                                when (t) {
-                                    HubTab.HOME -> Icons.Filled.Home
-                                    HubTab.PEOPLE -> Icons.AutoMirrored.Filled.Chat
-                                    HubTab.ACTIVITY -> Icons.Filled.Notifications
-                                    HubTab.VOICE -> Icons.Filled.Call
+
+        // Foreground ringing: the in-app incoming card over the current tab (the notification covers
+        // the background; the full-screen activity covers the lock screen).
+        val incomingCall by calls.incoming.collectAsState()
+        val ringing = incomingCall
+        if (ringing != null) {
+            val roomName = voiceState.session?.roomId?.let { rid ->
+                voiceState.snapshot?.rooms?.firstOrNull { it.id == rid }?.name
+            }
+            // Centered: the system heads-up for the same call sits at the top of the screen.
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                com.kevinpostal.fiberirc.ui.calls.IncomingCallCard(
+                    call = ringing,
+                    currentRoomName = roomName,
+                    onAccept = {
+                        callScope.launch { runCatching { calls.answer(ringing.id) } }
+                    },
+                    onDecline = {
+                        callScope.launch { runCatching { calls.decline(ringing.id) } }
+                    },
+                    onQuickReply = { text ->
+                        callScope.launch {
+                            com.kevinpostal.fiberirc.data.calls.CallQuickReplies.declineAndReply(
+                                calls,
+                                send = { net, target, body ->
+                                    val client = clients.firstOrNull { it.settings.networkId == net }
+                                    val buffer = client?.let {
+                                        it.buffer(target) ?: it.queryBuffer(target)
+                                    }
+                                    if (client != null && buffer != null) client.sendInput(body, buffer)
                                 },
-                                contentDescription = null,
+                                callId = ringing.id,
+                                networkId = ringing.networkId,
+                                nick = ringing.nick,
+                                text = text,
                             )
                         }
                     },
-                    label = { Text(t.title) },
-                    modifier = Modifier.testTag(t.testTag),
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
         }

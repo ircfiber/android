@@ -23,6 +23,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -52,10 +54,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kevinpostal.fiberirc.data.irc.IrcEventKind
 import com.kevinpostal.fiberirc.data.irc.IrcFormatting
 import com.kevinpostal.fiberirc.data.irc.IrcLine
 import com.kevinpostal.fiberirc.data.irc.IrcLineKind
-import com.kevinpostal.fiberirc.data.irc.IrcEventKind
 import com.kevinpostal.fiberirc.data.irc.IrcMember
 import com.kevinpostal.fiberirc.data.irc.IrcSendState
 import com.kevinpostal.fiberirc.data.irc.mentions
@@ -69,10 +71,10 @@ import com.kevinpostal.fiberirc.ui.theme.legible
 import com.kevinpostal.fiberirc.ui.theme.nickColor
 import com.kevinpostal.fiberirc.ui.theme.prefixColor
 import com.kevinpostal.fiberirc.ui.theme.serverLogColor
-import kotlinx.coroutines.delay
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 // Port of iOS `UI/Chat/MessageCell.swift` (+ `MessageLayout.swift`): one chat line in IRCCloud's columns.
 
@@ -154,8 +156,9 @@ class ChatRowStyle(
     )
 
     /** Chat text (Settings → Display → Monospace font) at this device's synced Font Size. */
-    val regular: TextStyle = chatTextStyle(display.monospaceFont, bold = false, display.chatFontScale)
-    val bold: TextStyle = chatTextStyle(display.monospaceFont, bold = true, display.chatFontScale)
+    private val scale = display.chatFontScale * device.textSize.ratio
+    val regular: TextStyle = chatTextStyle(display.monospaceFont, bold = false, scale)
+    val bold: TextStyle = chatTextStyle(display.monospaceFont, bold = true, scale)
 
     fun nickColor(nick: String): Color = if (device.colouriseNicknames) nickColor(nick, colors.dark) else colors.heading
 
@@ -270,7 +273,7 @@ private fun fixedSp(value: Float): TextUnit = with(LocalDensity.current) { value
 
 /**
  * IRCCloud's generated avatar: a square in the nick's colour with its first letter, bold, in the background colour.
- * With [glyph]/[fill] it is an event badge instead.
+ * With [glyph]/[fill] it is an event badge instead. Outside the log avatars are round: pass a [shape].
  */
 @Composable
 fun LetterAvatar(
@@ -280,13 +283,14 @@ fun LetterAvatar(
     glyph: String? = null,
     fill: Color? = null,
     colors: FiberIrcColors = LocalFiberIrcColors.current,
+    shape: Shape = RectangleShape,
 ) {
     val letter = glyph ?: nick.firstOrNull()?.let { first ->
         val end = if (Character.isHighSurrogate(first) && nick.length > 1) 2 else 1
         nick.substring(0, end).uppercase()
     } ?: ""
     Box(
-        modifier.size(size).background(fill ?: nickColor(nick, colors.dark)).clearAndSetSemantics {},
+        modifier.size(size).background(fill ?: nickColor(nick, colors.dark), shape).clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         Text(

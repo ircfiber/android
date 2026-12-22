@@ -1,9 +1,12 @@
 package com.kevinpostal.fiberirc.ui.shell
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +36,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
@@ -41,6 +45,9 @@ import com.kevinpostal.fiberirc.data.irc.IrcMember
 import com.kevinpostal.fiberirc.ui.actions.ModerationController
 import com.kevinpostal.fiberirc.ui.actions.UserActionsHost
 import com.kevinpostal.fiberirc.ui.actions.rememberUserActionsState
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.NavBackButton
+import com.kevinpostal.fiberirc.ui.components.NavBar
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import com.kevinpostal.fiberirc.ui.theme.MemberCategory
@@ -60,7 +67,7 @@ fun memberSections(members: List<IrcMember>): List<MemberSection> {
 private fun categoryTitle(k: MemberCategory): String = if (k == MemberCategory.HALFOPS) "Half Ops" else k.title
 
 /**
- * The session's right drawer (ports `ios/UI/MembersViewController.swift`, IRCCloud's `UsersTableView`): the shown
+ * The members page (ports `ios/UI/MembersViewController.swift`, IRCCloud's `UsersTableView`), pushed over the chat: the
  * channel's members in groups — Opers, Owners, Admins, Ops, Half Ops, Voiced, Members — each under a tinted band with
  * its title and count. Away members are dimmed; the prefix glyph shows when [showMemberPrefixes]
  * (`AccountSettingsStore.showMemberPrefixes`) is on. Tapping a member opens the user sheet. Any other buffer shows
@@ -68,11 +75,12 @@ private fun categoryTitle(k: MemberCategory): String = if (k == MemberCategory.H
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun MembersDrawer(
+fun MembersScreen(
     client: IrcClient?,
     buffer: IrcBuffer?,
     showMemberPrefixes: Boolean,
     moderation: ModerationController,
+    onBack: () -> Unit,
     onWhois: (client: IrcClient, nick: String) -> Unit,
     onSendMessage: ((client: IrcClient, nick: String) -> Unit)?,
     onMention: ((nick: String) -> Unit)?,
@@ -96,54 +104,58 @@ fun MembersDrawer(
     val users = rememberUserActionsState()
     val counts = remember { NumberFormat.getInstance() }
 
-    LazyColumn(modifier.fillMaxSize().background(c.panelAlt)) {
-        for (s in sections) {
-            stickyHeader(key = "h:${s.category}") {
-                val heading = s.category.heading(c.dark)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(s.category.background(c.dark))
-                        .heightIn(min = 24.dp)
-                        .padding(horizontal = Grid.margin, vertical = Grid.unit),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
-                ) {
-                    Text(
-                        s.title,
-                        color = heading,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f).semantics { heading() },
-                    )
-                    Text(counts.format(s.members.size), color = heading, style = MaterialTheme.typography.labelSmall)
-                }
-            }
-            items(s.members, key = { "m:${s.category}:${it.nick}" }) { m ->
-                val label = buildAnnotatedString {
-                    val symbol = m.prefixes.firstOrNull()
-                    if (showMemberPrefixes && symbol != null) {
-                        withStyle(
-                            SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = prefixColor(m.prefixes, c)),
-                        ) { append("$symbol ") }
+    BackHandler(onBack = onBack)
+    Column(modifier.fillMaxSize().background(c.panelAlt)) {
+        NavBar(buffer?.name.orEmpty(), leading = { NavBackButton(onBack) })
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = LocalBottomBarInset.current)) {
+            for (s in sections) {
+                stickyHeader(key = "h:${s.category}") {
+                    val heading = s.category.heading(c.dark)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(s.category.background(c.dark))
+                            .heightIn(min = 24.dp)
+                            .padding(horizontal = Grid.margin, vertical = Grid.unit),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
+                    ) {
+                        Text(
+                            s.title,
+                            color = heading,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f).semantics { heading() },
+                        )
+                        Text(counts.format(s.members.size), color = heading, style = MaterialTheme.typography.labelMedium)
                     }
-                    withStyle(SpanStyle(color = if (m.away) c.textTertiary else c.chatText)) { append(m.nick) }
                 }
-                Text(
-                    label,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(role = Role.Button) {
-                            if (client != null && channel != null) users.open(m, channel, client)
+                items(s.members, key = { "m:${s.category}:${it.nick}" }) { m ->
+                    val label = buildAnnotatedString {
+                        val symbol = m.prefixes.firstOrNull()
+                        if (showMemberPrefixes && symbol != null) {
+                            withStyle(
+                                SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = prefixColor(m.prefixes, c)),
+                            ) { append("$symbol ") }
                         }
-                        .heightIn(min = Grid.leadingColumn)
-                        .padding(horizontal = Grid.margin, vertical = Grid.unit)
-                        .wrapContentHeight(Alignment.CenterVertically)
-                        .semantics {
-                            contentDescription = "${m.nick}, ${s.title}"
-                            if (m.away) stateDescription = "Away"
-                        },
-                )
+                        withStyle(SpanStyle(color = if (m.away) c.textTertiary else c.chatText)) { append(m.nick) }
+                    }
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) {
+                                if (client != null && channel != null) users.open(m, channel, client)
+                            }
+                            .heightIn(min = Grid.leadingColumn)
+                            .padding(horizontal = Grid.margin, vertical = Grid.unit)
+                            .wrapContentHeight(Alignment.CenterVertically)
+                            .semantics {
+                                contentDescription = "${m.nick}, ${s.title}"
+                                if (m.away) stateDescription = "Away"
+                            },
+                    )
+                }
             }
         }
     }

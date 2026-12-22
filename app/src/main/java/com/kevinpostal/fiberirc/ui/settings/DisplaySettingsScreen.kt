@@ -14,9 +14,8 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextDecrease
 import androidx.compose.material.icons.filled.TextIncrease
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import com.kevinpostal.fiberirc.ui.components.Slider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +41,8 @@ import com.kevinpostal.fiberirc.data.prefs.TimestampFormat
 import com.kevinpostal.fiberirc.ui.theme.Appearance
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
+import com.kevinpostal.fiberirc.ui.theme.TextSizePreset
+import com.kevinpostal.fiberirc.ui.theme.chatTextSp
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -249,6 +250,22 @@ fun DisplaySettingsScreen(
             header = "Font Size",
             footer = "Chat text on this device, on top of the system font size (Settings → Display → Font size).",
             rows = listOf(
+                {
+                    PopUpRow(
+                        title = "Text Size",
+                        options = TextSizePreset.entries,
+                        selected = device.textSize,
+                        label = {
+                            when (it) {
+                                TextSizePreset.S -> "Small"
+                                TextSizePreset.M -> "Medium"
+                                TextSizePreset.L -> "Large"
+                                TextSizePreset.XL -> "Extra Large"
+                                TextSizePreset.XXL -> "Extra Extra Large"
+                            }
+                        },
+                    ) { size -> deviceSettings.update { it.copy(textSize = size) } }
+                },
                 { FontScaleSlider(prefs.chatFontScale) { s -> save { accountSettings.updateDisplay { it.copy(chatScalePct = (s * 100).roundToInt()) } } } },
                 {
                     androidx.compose.foundation.layout.Row(
@@ -259,7 +276,7 @@ fun DisplaySettingsScreen(
                             "The quick brown fox jumps over the lazy dog.",
                             color = c.chatText,
                             fontFamily = sampleFamily(prefs.monospaceFont),
-                            fontSize = (15 * prefs.chatFontScale).sp,
+                            fontSize = chatTextSp(15f, device.textSize, prefs.chatScalePct).sp,
                             modifier = Modifier.weight(1f),
                         )
                         Text(percent(prefs.chatFontScale), color = c.textSecondary, modifier = Modifier.padding(start = Grid.gutter))
@@ -310,7 +327,6 @@ private fun FontScaleSlider(scale: Double, onCommit: (Double) -> Unit) {
             },
             valueRange = range.first.toFloat()..range.last.toFloat(),
             steps = 5,
-            colors = SliderDefaults.colors(activeTrackColor = c.accent, thumbColor = c.accent),
             modifier = Modifier.weight(1f).padding(horizontal = Grid.gutter),
         )
         Icon(Icons.Filled.TextIncrease, contentDescription = null, tint = c.textSecondary)

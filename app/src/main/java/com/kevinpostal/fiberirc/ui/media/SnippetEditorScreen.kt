@@ -1,6 +1,7 @@
 package com.kevinpostal.fiberirc.ui.media
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,20 +17,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.UnfoldMore
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -56,6 +47,16 @@ import com.kevinpostal.fiberirc.data.media.MediaApi
 import com.kevinpostal.fiberirc.data.media.MediaUrls
 import com.kevinpostal.fiberirc.data.media.Snippet
 import com.kevinpostal.fiberirc.data.media.UploadFile
+import com.kevinpostal.fiberirc.ui.components.Button
+import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
+import com.kevinpostal.fiberirc.ui.components.DropdownMenu
+import com.kevinpostal.fiberirc.ui.components.DropdownMenuItem
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavCloseButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.PageSheet
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.settings.ErrorDialog
 import com.kevinpostal.fiberirc.ui.settings.rememberAlertState
 import com.kevinpostal.fiberirc.ui.theme.Grid
@@ -67,7 +68,7 @@ import kotlinx.coroutines.launch
  * syntax, the monospaced text and an optional message. Post Snippet saves it on the site and sends
  * `"<message> <snippet page>"` to [buffer]; Send as Messages sends the text line by line instead
  * ([Snippet.messageLines]). Both need text. [onSent] runs after either went out (the composer clears its draft),
- * then [onDismiss]. Presented full screen over its caller.
+ * then [onDismiss]. Presented as a page sheet over its caller.
  */
 @Composable
 fun SnippetEditorScreen(
@@ -78,10 +79,9 @@ fun SnippetEditorScreen(
     onDismiss: () -> Unit,
     onSent: () -> Unit = {},
 ) {
-    FullScreenDialog(onDismiss) { SnippetEditorContent(client, buffer, media, initialBody, onDismiss, onSent) }
+    PageSheet(onDismiss) { SnippetEditorContent(client, buffer, media, initialBody, onDismiss, onSent) }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SnippetEditorContent(
     client: IrcClient,
@@ -112,34 +112,25 @@ private fun SnippetEditorContent(
     BackHandler(onBack = onDismiss)
     LaunchedEffect(Unit) { if (initialBody.isEmpty()) runCatching { bodyFocus.requestFocus() } }
 
-    Scaffold(
-        containerColor = c.groupedBackground,
-        topBar = {
-            TopAppBar(
-                title = { Text("Text Snippet") },
-                navigationIcon = { TextButton(onClick = onDismiss) { Text("Cancel", color = c.link) } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = c.groupedBackground, titleContentColor = c.heading),
-            )
-        },
-    ) { padding ->
+    Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
+        NavBar(title = "Text Snippet", leading = { NavCloseButton(onDismiss) })
         Column(
-            Modifier.padding(padding).fillMaxSize().imePadding().padding(Grid.margin),
+            Modifier.fillMaxSize().imePadding().padding(Grid.margin),
             verticalArrangement = Arrangement.spacedBy(Grid.gutter),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Grid.gutter)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    placeholder = { Text("Name", color = c.textTertiary) },
+                    placeholder = { Text("Name") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                     keyboardActions = KeyboardActions(onNext = { runCatching { bodyFocus.requestFocus() } }),
-                    colors = fieldColors(),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag("snippetNameField"),
                 )
                 Box {
-                    TextButton(onClick = { syntaxMenu = true }) {
-                        Text(syntax, color = c.link)
+                    TextButton(onClick = { syntaxMenu = true }, modifier = Modifier.testTag("snippetSyntaxButton")) {
+                        Text(syntax)
                         Icon(Icons.Filled.UnfoldMore, contentDescription = "Syntax", tint = c.link, modifier = Modifier.size(16.dp))
                     }
                     DropdownMenu(expanded = syntaxMenu, onDismissRequest = { syntaxMenu = false }) {
@@ -159,37 +150,39 @@ private fun SnippetEditorContent(
             OutlinedTextField(
                 value = body,
                 onValueChange = { body = it },
-                placeholder = { Text("Snippet", color = c.textTertiary) },
+                placeholder = { Text("Snippet") },
                 textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                colors = fieldColors(),
-                modifier = Modifier.fillMaxWidth().weight(1f).heightIn(min = 120.dp).focusRequester(bodyFocus),
+                modifier = Modifier.fillMaxWidth().weight(1f).heightIn(min = 120.dp).focusRequester(bodyFocus).testTag("snippetBody"),
             )
             OutlinedTextField(
                 value = message,
                 onValueChange = { message = it },
-                placeholder = { Text("Add a message", color = c.textTertiary) },
+                placeholder = { Text("Add a message") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-                colors = fieldColors(),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("snippetMessageField"),
             )
             if (client.lockDecision(buffer.name) != IrcLockDecision.OFF) {
-                Text(ENCRYPTED_UPLOAD_NOTE.replace("uploaded file", "snippet"), color = c.textSecondary, fontSize = 12.sp)
+                Text(
+                    ENCRYPTED_UPLOAD_NOTE.replace("uploaded file", "snippet"),
+                    color = c.textSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.testTag("snippetEncryptionNotice"),
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Grid.gutter)) {
-                FilledTonalButton(
+                OutlinedButton(
                     enabled = hasText && !busy,
                     onClick = {
                         for (line in Snippet.messageLines(body)) client.sendInput(line, buffer)
                         finish()
                     },
-                    modifier = Modifier.weight(1f).heightIn(min = Grid.tapTarget),
+                    modifier = Modifier.weight(1f).heightIn(min = Grid.tapTarget).testTag("snippetSendLinesButton"),
                 ) { Text("Send as Messages") }
                 Button(
                     enabled = hasText && !busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = c.accent),
                     onClick = {
                         busy = true
                         val trimmed = name.trim()
@@ -209,10 +202,10 @@ private fun SnippetEditorContent(
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f).heightIn(min = Grid.tapTarget),
+                    modifier = Modifier.weight(1f).heightIn(min = Grid.tapTarget).testTag("snippetPostButton"),
                 ) {
                     if (busy) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = c.heading)
+                        CircularProgressIndicator(Modifier.size(16.dp), color = c.onAccent)
                     } else {
                         Text("Post Snippet")
                     }

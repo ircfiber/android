@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -14,28 +15,41 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.AddComment
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.IndeterminateCheckBox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -49,8 +63,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -72,16 +90,21 @@ import com.kevinpostal.fiberirc.data.irc.IrcState
 import com.kevinpostal.fiberirc.data.prefs.AccountStores
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
 import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
+import com.kevinpostal.fiberirc.ui.components.ContextMenu
+import com.kevinpostal.fiberirc.ui.components.CountBadge
+import com.kevinpostal.fiberirc.ui.components.DropdownMenuItem
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.MenuSeparator
+import com.kevinpostal.fiberirc.ui.components.itemOnScreen
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.launch
 
 /**
- * The hub Home tab's channel list (the slimmed-down channel drawer): the pins, then each network's row with its
+ * The hub Home tab's channel list (iOS `BufferListViewController`): [selectedNetwork]'s pins, its row with its
  * channels, conversations, Archives group and "Join a channel" row, then "Add a network" ([BufferListModel]).
- * The voice rows the drawer used to carry live in the Voice tab; the server strip above filters this list to one
- * network. Tapping a row opens its thread (the caller decides via [onRowTap]). Long-pressing a row offers its
- * actions.
+ * Tapping a row opens its thread (the caller decides via [onRowTap]). Long-pressing a row offers its actions. It
+ * scrolls under the floating tab bar.
  */
 @Composable
 fun ChannelList(
@@ -102,9 +125,12 @@ fun ChannelList(
     stores.networkLayout.networkOrder.collectAsState().value
     stores.bufferPrefs.values.collectAsState().value
     val infos by controller.manager.networkInfos.collectAsState()
-    val rows = controller.drawerRows()
-        .filter { it !is BufferRow.Audio && it !is BufferRow.AudioRoom && it !is BufferRow.AudioPerson }
-        .filter { row -> selectedNetwork == null || rowNetworkKey(controller, clients, row) == selectedNetwork }
+    val listed = controller.drawerRows().filter { row ->
+        row == BufferRow.PinnedHeader || row == BufferRow.AddNetwork ||
+            selectedNetwork != null && rowClient(clients, row)?.let(::stripKey) == selectedNetwork
+    }
+    val rows = if (listed.any { it is BufferRow.Pinned }) listed else listed - BufferRow.PinnedHeader
+    val bottomInset = LocalBottomBarInset.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -193,7 +219,7 @@ fun ChannelList(
             val visible = layout.visibleItemsInfo
             if (visible.isNotEmpty()) {
                 val top = layout.viewportStartOffset
-                val bottom = layout.viewportEndOffset
+                val bottom = layout.viewportEndOffset - layout.afterContentPadding
                 val firstIndex = visible.first().index
                 val lastIndex = visible.last().index
                 rows.forEachIndexed { i, row ->
@@ -220,55 +246,53 @@ fun ChannelList(
         scope.launch { listState.animateScrollToItem(i) }
     }
 
-    Box(modifier.fillMaxSize().background(c.drawerBackground).testTag("bufferList")) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-            itemsIndexed(rows) { _, row ->
-                var menuOpen by remember { mutableStateOf(false) }
-                Box {
-                    BufferCell(
-                        content = content(row),
-                        onClick = if (row == BufferRow.PinnedHeader) null else ({ tapped(row) }),
-                        onLongClick = if (row is BufferRow.AudioRoom || row is BufferRow.AudioPerson || row == BufferRow.Audio) null else ({ menuOpen = true }),
-                        onDisclosure = if (row is BufferRow.AudioRoom) {
-                            null
-                        } else (row as? BufferRow.Network)?.let { n ->
-                            clients.getOrNull(n.client)?.takeIf { it.settings.networkId.isNotEmpty() }?.let { cl ->
-                                { controller.toggleCollapsed(cl) }
-                            }
-                        },
-                    )
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        if (menuOpen) RowMenu(controller, stores, clients, row, info = { info(it) }, dismiss = { menuOpen = false })
-                    }
-                }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    /** The long-pressed row and its area on the screen. */
+    var menu by remember { mutableStateOf<Pair<BufferRow, Rect?>?>(null) }
+
+    Box(modifier.fillMaxSize().background(c.drawerBackground).testTag("bufferList").onGloballyPositioned { origin = it.positionOnScreen() }) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomInset)) {
+            itemsIndexed(rows) { i, row ->
+                BufferCell(
+                    content = content(row),
+                    onClick = if (row == BufferRow.PinnedHeader) null else ({ tapped(row) }),
+                    onLongClick = if (row is BufferRow.AudioRoom || row is BufferRow.AudioPerson || row == BufferRow.Audio) {
+                        null
+                    } else ({ menu = row to listState.itemOnScreen(i, origin) }),
+                    onDisclosure = (row as? BufferRow.Network)?.let { n ->
+                        clients.getOrNull(n.client)?.takeIf { it.settings.networkId.isNotEmpty() }?.let { cl ->
+                            { controller.toggleCollapsed(cl) }
+                        }
+                    },
+                )
             }
         }
-        if (above != EdgeKind.NONE) UnreadEdge(above, top = true, onClick = { scrollToEdge(true) }, Modifier.align(Alignment.TopCenter).statusBarsPadding())
-        if (below != EdgeKind.NONE) UnreadEdge(below, top = false, onClick = { scrollToEdge(false) }, Modifier.align(Alignment.BottomCenter))
+        menu?.let { (row, area) ->
+            ContextMenu(onDismiss = { menu = null }, row = area) {
+                RowMenu(controller, stores, clients, row, info = { info(it) }, dismiss = { menu = null })
+            }
+        }
+        if (above != EdgeKind.NONE) UnreadEdge(above, top = true, onClick = { scrollToEdge(true) }, Modifier.align(Alignment.TopCenter))
+        if (below != EdgeKind.NONE) {
+            UnreadEdge(below, top = false, onClick = { scrollToEdge(false) }, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset))
+        }
     }
 }
 
-/** A row's network key for the strip filter (a network id, or the network name without one). */
-private fun rowNetworkKey(controller: ShellController, clients: List<IrcClient>, row: BufferRow): String? {
-    val client = when (row) {
-        is BufferRow.Network -> clients.getOrNull(row.client)
-        is BufferRow.Pinned -> clients.getOrNull(row.client)
-        is BufferRow.Buffer -> clients.getOrNull(row.client)
-        is BufferRow.Archived -> clients.getOrNull(row.client)
-        is BufferRow.ArchivesHeader -> clients.getOrNull(row.client)
-        is BufferRow.JoinChannel -> clients.getOrNull(row.client)
-        BufferRow.PinnedHeader, BufferRow.AddNetwork, BufferRow.Audio, is BufferRow.AudioRoom, is BufferRow.AudioPerson -> null
-    } ?: return if (row == BufferRow.PinnedHeader || row == BufferRow.AddNetwork) "" else null
-    return stripKey(client)
+/** The network a row belongs to; null for the rows every network shares. */
+private fun rowClient(clients: List<IrcClient>, row: BufferRow): IrcClient? = when (row) {
+    is BufferRow.Network -> clients.getOrNull(row.client)
+    is BufferRow.Pinned -> clients.getOrNull(row.client)
+    is BufferRow.Buffer -> clients.getOrNull(row.client)
+    is BufferRow.Archived -> clients.getOrNull(row.client)
+    is BufferRow.ArchivesHeader -> clients.getOrNull(row.client)
+    is BufferRow.JoinChannel -> clients.getOrNull(row.client)
+    BufferRow.PinnedHeader, BufferRow.AddNetwork, BufferRow.Audio, is BufferRow.AudioRoom, is BufferRow.AudioPerson -> null
 }
 
 /** The strip key of one network: its id, or its name when there is none (mirrors [BufferKey] fallback). */
 internal fun stripKey(client: IrcClient): String =
     client.settings.networkId.ifEmpty { client.settings.networkName }
-
-/** The client and buffer a row stands for (a network's server buffer), or null for chrome rows. */
-private fun rowKey(controller: ShellController, clients: List<IrcClient>, row: BufferRow): BufferKey? =
-    controller.target(row)?.let { (cl, b) -> rowKeyOf(cl, b) }
 
 private fun rowKeyOf(cl: IrcClient, b: IrcBuffer): BufferKey? = BufferKey.of(cl, b)
 
@@ -388,31 +412,21 @@ internal fun BufferCell(content: RowContent, onClick: (() -> Unit)?, onLongClick
         Text(
             content.text,
             color = foreground,
-            fontSize = if (content.small) 15.sp else 16.sp,
-            fontWeight = if (content.bold) FontWeight.Bold else FontWeight.Normal,
+            fontSize = if (content.small) 14.sp else 15.sp,
+            fontWeight = if (content.bold) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(vertical = Grid.unit),
         )
         if (content.highlights > 0) {
             Spacer(Modifier.width(Grid.gutter))
-            Text(
-                if (content.highlights > 99) "99+" else content.highlights.toString(),
-                color = c.badgeText,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                modifier = Modifier
-                    .widthIn(min = 18.dp)
-                    .background(c.badge, RoundedCornerShape(9.dp))
-                    .padding(horizontal = 5.dp, vertical = 1.dp),
-            )
+            CountBadge(if (content.highlights > 99) "99+" else content.highlights.toString())
         }
         if (content.isCollapsed != null && onDisclosure != null) {
             val label = if (content.isCollapsed) "Expand" else "Collapse"
             IconButton(onClick = onDisclosure, modifier = Modifier.size(Grid.tapTarget).testTag("networkDisclosure")) {
                 Icon(
-                    if (content.isCollapsed) Icons.Filled.ChevronRight else Icons.Filled.ExpandMore,
+                    if (content.isCollapsed) Icons.Rounded.ChevronRight else Icons.Rounded.ExpandMore,
                     contentDescription = label,
                     tint = foreground,
                 )
@@ -433,24 +447,26 @@ internal fun RowMenu(
     info: (IrcClient) -> NetworkInfo?,
     dismiss: () -> Unit,
 ) {
-    val c = LocalFiberIrcColors.current
     val own = rowActions(controller, stores, clients, row, info = { info(it) })
     @Composable
     fun item(a: RowAction) = DropdownMenuItem(
-        text = { Text(a.title, color = if (a.destructive) c.error else c.textPrimary) },
+        text = { Text(a.title) },
+        leadingIcon = { Icon(a.icon, contentDescription = null) },
         enabled = a.enabled,
+        destructive = a.destructive,
         onClick = {
             dismiss()
             a.perform()
         },
     )
     own.forEach { item(it) }
-    if (own.isNotEmpty()) HorizontalDivider()
+    if (own.isNotEmpty()) MenuSeparator()
     globalActions(controller, stores, clients, row).forEach { item(it) }
 }
 
 private class RowAction(
     val title: String,
+    val icon: ImageVector,
     val destructive: Boolean = false,
     val enabled: Boolean = true,
     val perform: () -> Unit,
@@ -475,22 +491,25 @@ private fun networkActions(controller: ShellController, stores: AccountStores, c
     val networkId = cl.settings.networkId
     if (info != null) {
         actions += if (info.connected == true) {
-            RowAction("Disconnect") { controller.disconnectNetwork(cl) }
+            RowAction("Disconnect", Icons.Outlined.FlashOff) { controller.disconnectNetwork(cl) }
         } else {
-            RowAction("Reconnect") { controller.reconnectNetwork(cl) }
+            RowAction("Reconnect", Icons.Outlined.Bolt) { controller.reconnectNetwork(cl) }
         }
     }
-    if (networkId.isNotEmpty()) actions += RowAction("Edit Connection") { controller.editConnection(cl) }
+    if (networkId.isNotEmpty()) actions += RowAction("Edit Connection", Icons.Outlined.Edit) { controller.editConnection(cl) }
     if (networkId.isNotEmpty()) {
         val collapsed = networkId in stores.networkLayout.collapsed.value
-        actions += RowAction(if (collapsed) "Expand" else "Collapse") { controller.toggleCollapsed(cl) }
+        actions += RowAction(
+            if (collapsed) "Expand" else "Collapse",
+            if (collapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+        ) { controller.toggleCollapsed(cl) }
     }
-    actions += RowAction("Mark All as Read") {
+    actions += RowAction("Mark All as Read", Icons.Outlined.CheckCircle) {
         for (b in cl.buffers) cl.markRead(b)
         controller.updateMenuState()
     }
     if (info != null && info.systemManaged != true) {
-        actions += RowAction("Delete", destructive = true) { controller.confirmDeleteNetwork(cl) }
+        actions += RowAction("Delete", Icons.Outlined.Delete, destructive = true) { controller.confirmDeleteNetwork(cl) }
     }
     return actions
 }
@@ -498,33 +517,39 @@ private fun networkActions(controller: ShellController, stores: AccountStores, c
 private fun bufferActions(controller: ShellController, stores: AccountStores, b: IrcBuffer, cl: IrcClient): List<RowAction> {
     val networkId = cl.settings.networkId
     val pinned = stores.pinList.isPinned(networkId, b.name)
-    val pin = RowAction(if (pinned) "Unpin" else "Pin") { controller.setPinned(!pinned, cl, b) }
+    val pin = RowAction(if (pinned) "Unpin" else "Pin", Icons.Outlined.PushPin) { controller.setPinned(!pinned, cl, b) }
     val archived = stores.archiveList.isArchived(networkId, b.name)
-    val archive = RowAction(if (archived) "Unarchive" else "Archive") { controller.setArchived(!archived, cl, b) }
-    val markRead = RowAction("Mark as Read") {
+    val archive = RowAction(
+        if (archived) "Unarchive" else "Archive",
+        if (archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+    ) { controller.setArchived(!archived, cl, b) }
+    val markRead = RowAction("Mark as Read", Icons.Outlined.CheckCircle) {
         cl.markRead(b)
         controller.updateMenuState()
     }
-    val delete = RowAction("Delete", destructive = true) { controller.confirmDelete(cl, b) }
+    val delete = RowAction("Delete", Icons.Outlined.Delete, destructive = true) { controller.confirmDelete(cl, b) }
     val accountActions = networkId.isNotEmpty()   // pins and archives belong to an account network
     return when (b.kind) {
         IrcBufferKind.CHANNEL -> if (b.joined) {
             // Offline the PART can't be sent.
             val connected = cl.state == IrcState.CONNECTED
-            val leave = RowAction(if (connected) "Leave" else "Leave (Offline)", destructive = true, enabled = connected) {
-                controller.confirmLeave(cl, b)
-            }
-            val invite = RowAction("Invite to Channel…") { controller.promptInvite(cl, b) }
-            val displayOptions = RowAction("Display Options") {
+            val leave = RowAction(
+                if (connected) "Leave" else "Leave (Offline)",
+                Icons.AutoMirrored.Outlined.Logout,
+                destructive = true,
+                enabled = connected,
+            ) { controller.confirmLeave(cl, b) }
+            val invite = RowAction("Invite to Channel…", Icons.Outlined.PersonAdd) { controller.promptInvite(cl, b) }
+            val displayOptions = RowAction("Display Options", Icons.Outlined.Tune) {
                 controller.navigation.displayOptions(cl, b)
             }
             listOf(leave, invite) + (if (accountActions) listOf(pin) else emptyList()) + listOf(markRead, displayOptions)
         } else {
-            val rejoin = RowAction("Rejoin") { cl.joinChannel(b.name, b.channelModeArgs['k']) }
+            val rejoin = RowAction("Rejoin", Icons.AutoMirrored.Rounded.Undo) { cl.joinChannel(b.name, b.channelModeArgs['k']) }
             listOf(rejoin) + (if (accountActions) listOf(archive) else emptyList()) + listOf(delete)
         }
         IrcBufferKind.QUERY -> {
-            val whois = RowAction("Whois") {
+            val whois = RowAction("Whois", Icons.Outlined.Badge) {
                 controller.navigation.whois(cl, b.name)
             }
             listOf(whois) + (if (accountActions) listOf(pin, archive) else emptyList()) + listOf(markRead, delete)
@@ -539,33 +564,25 @@ private fun bufferActions(controller: ShellController, stores: AccountStores, b:
  * Pins… (2 or more pins).
  */
 private fun globalActions(controller: ShellController, stores: AccountStores, clients: List<IrcClient>, row: BufferRow): List<RowAction> {
-    val client = when (row) {
-        is BufferRow.Network -> clients.getOrNull(row.client)
-        is BufferRow.Pinned -> clients.getOrNull(row.client)
-        is BufferRow.Buffer -> clients.getOrNull(row.client)
-        is BufferRow.Archived -> clients.getOrNull(row.client)
-        is BufferRow.ArchivesHeader -> clients.getOrNull(row.client)
-        is BufferRow.JoinChannel -> clients.getOrNull(row.client)
-        BufferRow.PinnedHeader, BufferRow.AddNetwork, BufferRow.Audio, is BufferRow.AudioRoom, is BufferRow.AudioPerson -> null
-    }
+    val client = rowClient(clients, row)
     val actions = arrayListOf(
-        RowAction("Mark All as Read") { controller.markAllChannelsRead() },
-        RowAction("Join a Channel…") { controller.promptJoinChannel(client) },
-        RowAction("Send a Message…") { controller.promptSendMessage(client) },
-        RowAction("Add a Network…") {
+        RowAction("Mark All as Read", Icons.Outlined.CheckCircle) { controller.markAllChannelsRead() },
+        RowAction("Join a Channel…", Icons.Outlined.AddComment) { controller.promptJoinChannel(client) },
+        RowAction("Send a Message…", Icons.Outlined.EditNote) { controller.promptSendMessage(client) },
+        RowAction("Add a Network…", Icons.Outlined.Language) {
             controller.navigation.addNetwork(null)
         },
-        RowAction("Delete Active Conversations…") {
+        RowAction("Delete Active Conversations…", Icons.Outlined.DeleteSweep) {
             controller.navigation.conversationCleanup()
         },
     )
     if (controller.networkItems().size >= 2) {
-        actions += RowAction("Reorder Connections…") {
+        actions += RowAction("Reorder Connections…", Icons.Outlined.SwapVert) {
             controller.reorderConnections()
         }
     }
     if (stores.pinList.keys.value.size >= 2) {
-        actions += RowAction("Reorder Pins…") {
+        actions += RowAction("Reorder Pins…", Icons.Outlined.PushPin) {
             controller.reorderPins()
         }
     }

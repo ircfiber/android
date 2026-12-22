@@ -1,21 +1,13 @@
 package com.kevinpostal.fiberirc.ui.management
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,13 +18,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcClientListener
@@ -41,6 +32,13 @@ import com.kevinpostal.fiberirc.data.irc.IrcLine
 import com.kevinpostal.fiberirc.data.irc.IrcLineKind
 import com.kevinpostal.fiberirc.ui.chat.ChatLink
 import com.kevinpostal.fiberirc.ui.chat.ChatLinks
+import com.kevinpostal.fiberirc.ui.components.NavCloseButton
+import com.kevinpostal.fiberirc.ui.components.NavDoneButton
+import com.kevinpostal.fiberirc.ui.components.NavTextButton
+import com.kevinpostal.fiberirc.ui.settings.SettingsRow
+import com.kevinpostal.fiberirc.ui.settings.SettingsScaffold
+import com.kevinpostal.fiberirc.ui.settings.settingsSection
+import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import com.kevinpostal.fiberirc.ui.theme.legible
 import java.time.Instant
@@ -139,8 +137,11 @@ fun ChannelInfoScreen(client: IrcClient, buffer: IrcBuffer, onClose: () -> Unit,
     // Read `revision` so a client event recomposes with the buffer's current state.
     val snapshot = remember(revision) {
         val rank = buffer.member(client.nick)?.rank ?: 0
-        Triple(rank, ChannelInfoText.modeRows(buffer.channelModes, buffer.channelModeArgs.toMap()),
-            ChannelInfoText.listModes(rank, client.exceptsMode, client.invexMode))
+        Triple(
+            rank,
+            ChannelInfoText.modeRows(buffer.channelModes, buffer.channelModeArgs.toMap()),
+            ChannelInfoText.listModes(rank, client.exceptsMode, client.invexMode),
+        )
     }
     val (rank, modeRows, listModes) = snapshot
 
@@ -160,85 +161,98 @@ fun ChannelInfoScreen(client: IrcClient, buffer: IrcBuffer, onClose: () -> Unit,
         onOpenLink(link)
     }
 
-    if (editing) BackHandler { endEdit() }
-    ManagementScaffold(
+    BackHandler(editing, ::endEdit)
+    val canEdit = ChannelInfoText.canEditTopic(rank, buffer.channelModes)
+    SettingsScaffold(
         title = buffer.name,
+        onBack = onClose,
         navigation = {
-            if (editing) BarButton("Cancel") { endEdit() } else BarButton("Done", onClick = onClose)
+            if (editing) NavCloseButton(::endEdit) else NavDoneButton(onClose)
         },
         actions = {
             if (editing) {
-                BarButton("Save") { saveTopic() }
-            } else if (ChannelInfoText.canEditTopic(rank, buffer.channelModes)) {
-                BarButton("Edit") {
-                    draft = buffer.topic ?: ""
-                    editing = true
-                }
+                NavTextButton("Save", { saveTopic() }, Modifier.testTag("channelInfo.save"), prominent = true)
+            } else if (canEdit) {
+                NavTextButton(
+                    "Edit",
+                    {
+                        draft = buffer.topic ?: ""
+                        editing = true
+                    },
+                    Modifier.testTag("channelInfo.edit"),
+                )
             }
         },
-    ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            item(key = "topicHeader") {
-                SectionHeader(ChannelInfoText.topicHeader(editing, client.topicLength, draft))
-            }
-            item(key = "topic") {
-                if (editing) {
-                    val focus = remember { FocusRequester() }
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        label = { Text("Topic") },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { saveTopic() }),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp).padding(horizontal = 16.dp)
-                            .focusRequester(focus),
-                    )
-                    LaunchedEffect(Unit) { focus.requestFocus() }
-                } else {
-                    TopicText(buffer.topic ?: "", onLink = ::leave)
-                }
-            }
-            if (!editing) {
-                ChannelInfoText.setBy(buffer.topicSetBy, buffer.topicSetAt)?.let { s ->
-                    item(key = "setBy") { SectionFooter(s) }
-                }
-            }
-            val url = buffer.channelURL.orEmpty()
-            if (url.isNotEmpty()) {
-                item(key = "urlHeader") { SectionHeader("CHANNEL URL") }
-                item(key = "url") {
-                    val link = ChannelInfoText.urlLink(url)
-                    ListItem(
-                        headlineContent = { Text(url, color = colors.link) },
-                        modifier = if (link != null) Modifier.clickable { leave(link) } else Modifier,
-                    )
-                }
-            }
-            if (modeRows.isNotEmpty()) {
-                item(key = "modesHeader") { SectionHeader(ChannelInfoText.modeHeader(buffer.channelModes)) }
-                modeRows.forEachIndexed { i, row ->
-                    item(key = "mode$i") {
-                        ListItem(
-                            headlineContent = { Text(row.title) },
-                            supportingContent = row.detail?.let { d -> { Text(d) } },
+    ) {
+        val setBy = ChannelInfoText.setBy(buffer.topicSetBy, buffer.topicSetAt)
+        settingsSection(
+            key = "topic",
+            header = ChannelInfoText.topicHeader(editing, client.topicLength, draft),
+            footer = if (!editing) setBy else null,
+            rows = listOf(
+                {
+                    if (editing) {
+                        val focus = remember { FocusRequester() }
+                        FormRow(
+                            draft,
+                            { draft = it },
+                            placeholder = "Topic",
+                            singleLine = false,
+                            alignEnd = false,
+                            tag = "channelInfo.topicEditor",
+                            focus = focus,
+                            onDone = { saveTopic() },
+                        )
+                        LaunchedEffect(Unit) { focus.requestFocus() }
+                    } else {
+                        TopicText(buffer.topic ?: "", onLink = ::leave)
+                    }
+                },
+            ),
+        )
+        val url = buffer.channelURL.orEmpty()
+        if (url.isNotEmpty()) {
+            settingsSection(
+                key = "url",
+                header = "CHANNEL URL",
+                rows = listOf(
+                    {
+                        val link = ChannelInfoText.urlLink(url)
+                        SettingsRow(
+                            url,
+                            modifier = Modifier.testTag("channelInfo.url"),
+                            titleColor = colors.link,
+                            onClick = link?.let { { leave(it) } },
+                        )
+                    },
+                ),
+            )
+        }
+        if (modeRows.isNotEmpty()) {
+            settingsSection(
+                key = "modes",
+                header = ChannelInfoText.modeHeader(buffer.channelModes),
+                rows = modeRows.map { row ->
+                    {
+                        SettingsRow(row.title, subtitle = row.detail)
+                    }
+                },
+            )
+        }
+        if (listModes.isNotEmpty()) {
+            settingsSection(
+                key = "lists",
+                rows = listModes.map { m ->
+                    {
+                        SettingsRow(
+                            ChannelModeList.Kind.of(m, client.exceptsMode, client.invexMode).listName,
+                            modifier = Modifier.testTag("channelInfo.list.$m"),
+                            onClick = { listMode = m },
+                            trailing = { Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.textTertiary) },
                         )
                     }
-                }
-            }
-            if (listModes.isNotEmpty()) {
-                item(key = "listsDivider") { HorizontalDivider(Modifier.padding(top = 16.dp)) }
-                listModes.forEach { m ->
-                    item(key = "list$m") {
-                        ListItem(
-                            headlineContent = {
-                                Text(ChannelModeList.Kind.of(m, client.exceptsMode, client.invexMode).listName)
-                            },
-                            trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
-                            modifier = Modifier.clickable { listMode = m },
-                        )
-                    }
-                }
-            }
+                },
+            )
         }
     }
 }
@@ -247,9 +261,8 @@ fun ChannelInfoScreen(client: IrcClient, buffer: IrcBuffer, onClose: () -> Unit,
 @Composable
 private fun TopicText(topic: String, onLink: (ChatLink) -> Unit) {
     val colors = LocalFiberIrcColors.current
-    val modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
     if (IrcFormatting.strip(topic).isEmpty()) {
-        Text("(No topic set)", color = colors.textSecondary, style = MaterialTheme.typography.bodyLarge, modifier = modifier)
+        SettingsRow("(No topic set)", modifier = Modifier.testTag("channelInfo.topic"), titleColor = colors.textSecondary)
         return
     }
     val text = remember(topic, colors) {
@@ -267,5 +280,11 @@ private fun TopicText(topic: String, onLink: (ChatLink) -> Unit) {
             }
         }.toAnnotatedString()
     }
-    Text(text, style = MaterialTheme.typography.bodyLarge, modifier = modifier)
+    Box(Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter)) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.testTag("channelInfo.topic"),
+        )
+    }
 }

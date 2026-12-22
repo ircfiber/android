@@ -1,12 +1,16 @@
 package com.kevinpostal.fiberirc.ui.chat
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +22,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -28,18 +31,22 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -52,27 +59,33 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kevinpostal.fiberirc.data.irc.ComposeStyle
 import com.kevinpostal.fiberirc.data.irc.ComposeStylePipeline
+import com.kevinpostal.fiberirc.ui.components.LinearProgressIndicator
+import com.kevinpostal.fiberirc.ui.components.glass
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
-import androidx.compose.ui.focus.onFocusChanged
 
 /**
  * The send pipeline's pure part (`BufferViewController.send` + `IRCClient.sendInput`'s line split): the field's plain
@@ -146,11 +159,15 @@ fun composeStyleShortcut(key: Key, style: ComposeStyle): ComposeStyle? = when (k
     else -> null
 }
 
+/** The message a thread's composer answers: its author and a one-line excerpt (iOS `ReplyBar`). */
+data class ReplyTarget(val nick: String, val excerpt: String)
+
 /**
- * IRCCloud's bottom bar, ported from `ios/UI/Chat/ComposerView.swift`: an optional upload button, a growing message
- * field (one control tall, up to five lines, then it scrolls), an "Aa" style button, and a gear that cross-fades to
- * "Send" while there is text. Completion chips sit above it and the "is typing" line under the field. The field is
- * plain text; whole-message styling is [style], applied at send time.
+ * iOS's composer (`ComposerView.swift`): one floating glass capsule holding the upload button, a divider, a growing
+ * message field (one control tall, up to five lines, then it scrolls), the encryption lock, the "Aa" style button, the
+ * gear, which stays while typing, and Send once there is text. The completion chips, the "is typing" chip, a thread's
+ * "Replying to" bar and the encryption line stack above it. The field is plain text; whole-message styling is [style],
+ * applied at send time.
  *
  * Sending (Return, the keyboard's Send action, hardware Enter, or the Send button) with text in the field:
  * [interceptSend] gets the plain text first (`/paste`, the snippet offer, `/list` — return true to take over; the
@@ -180,17 +197,22 @@ fun ComposerBar(
     onStyleChange: ((ComposeStyle) -> Unit)? = null,
     onStyleClick: (() -> Unit)? = null,
     onUploadClick: (() -> Unit)? = null,
-    showGear: Boolean = true,
+    /** Anchored at the upload button. */
+    uploadMenu: @Composable () -> Unit = {},
+    /** Anchored at the gear. */
     gearMenu: @Composable () -> Unit = {},
+    /** Shown in place of the text: an upload's progress. */
+    fieldOverlay: (@Composable () -> Unit)? = null,
     typingText: String = "",
+    replyTarget: ReplyTarget? = null,
     convertEmoji: Boolean = true,
     autoCapitalization: Boolean = true,
     chatFontScale: Double = 1.0,
     interceptSend: (plain: String) -> Boolean = { false },
     afterSend: (plain: String, wasStyled: Boolean) -> Unit = { _, _ -> },
-    /** The buffer's encryption lock control, first in the row (encrypted networks only). */
+    /** The buffer's encryption lock control, after the field (encrypted networks only). */
     lockControl: (@Composable () -> Unit)? = null,
-    /** The encryption state line above the field (encrypting buffers only). */
+    /** The encryption state line above the capsule (encrypting buffers only). */
     encryptionBanner: (@Composable () -> Unit)? = null,
 ) {
     val c = LocalFiberIrcColors.current
@@ -212,42 +234,41 @@ fun ComposerBar(
     val lineHeight = (15 * chatFontScale * 1.2).roundToInt().sp
     val textStyle = TextStyle(color = c.heading, fontSize = fontSize, lineHeight = lineHeight)
     val inset = with(LocalDensity.current) {
-        max(Grid.unit.value, floor((Grid.control.toPx() - lineHeight.toPx()) / 2 / density)).dp
+        max(Grid.unit.value, floor((Grid.tapTarget.toPx() - lineHeight.toPx()) / 2 / density)).dp
     }
-    val uiFont = TextStyle(fontSize = 15.sp)
-    val uiBold = uiFont.copy(fontWeight = FontWeight.SemiBold)
 
-    Column(modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth().padding(bottom = Grid.gutter)) {
         if (showSuggestions && suggestions.isNotEmpty()) {
-            CompletionStrip(suggestions, selectedSuggestion, onPickSuggestion, uiFont)
+            CompletionStrip(suggestions, selectedSuggestion, onPickSuggestion, TextStyle(fontSize = 15.sp))
         }
+        if (typingText.isNotEmpty()) TypingChip(typingText, Modifier.padding(start = Grid.section, end = Grid.section, top = Grid.unit))
+        replyTarget?.let { ReplyBar(it, Modifier.padding(start = Grid.section, end = Grid.section, top = Grid.unit)) }
         encryptionBanner?.invoke()
         Row(
-            Modifier.fillMaxWidth().padding(start = Grid.margin, end = Grid.margin, top = Grid.gutter),
-            horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
+            Modifier
+                .padding(start = Grid.margin, end = Grid.margin, top = Grid.gutter)
+                .fillMaxWidth()
+                .glass(RoundedCornerShape(Grid.tapTarget / 2))
+                .testTag("composerBar")
+                .padding(start = if (onUploadClick != null) Grid.unit else Grid.margin, end = Grid.unit),
             verticalAlignment = Alignment.Bottom,
         ) {
-            lockControl?.invoke()
             if (onUploadClick != null) {
-                ControlButton("Upload", "uploadButton", onUploadClick) {
-                    Icon(Icons.Outlined.IosShare, contentDescription = null, tint = c.textSecondary)
+                Box {
+                    ControlButton("Upload", "uploadButton", onUploadClick) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = c.heading, modifier = Modifier.size(26.dp))
+                    }
+                    uploadMenu()
+                }
+                Box(Modifier.height(Grid.tapTarget).padding(end = Grid.gutter), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(1.dp, 20.dp).background(c.textTertiary.copy(alpha = 0.4f)))
                 }
             }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(c.inputPill.copy(alpha = 0.72f), RoundedCornerShape(22.dp))
-                    .border(1.dp, c.inputPillBorder.copy(alpha = 0.6f), RoundedCornerShape(22.dp)),
-            ) {
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.14f), 0.35f to Color.Transparent)),
-                )
+            Box(Modifier.weight(1f).heightIn(min = Grid.tapTarget).padding(end = Grid.unit), contentAlignment = Alignment.CenterStart) {
                 BasicTextField(
                     value = value,
                     onValueChange = { new -> if (isReturnInsertion(value, new)) send() else onValueChange(new) },
+                    enabled = fieldOverlay == null,
                     textStyle = textStyle,
                     cursorBrush = SolidColor(c.accent),
                     minLines = 1,
@@ -261,8 +282,8 @@ fun ComposerBar(
                     modifier = Modifier
                         .onFocusChanged { onInputFocusChange(it.isFocused) }
                         .fillMaxWidth()
-                        .heightIn(min = Grid.control)
-                        .padding(horizontal = Grid.margin, vertical = inset)
+                        .alpha(if (fieldOverlay == null) 1f else 0f)
+                        .padding(vertical = inset)
                         .testTag("messageInput")
                         .semantics { contentDescription = placeholder }
                         .onPreviewKeyEvent { e ->
@@ -295,74 +316,146 @@ fun ComposerBar(
                     decorationBox = { inner ->
                         Box {
                             if (!hasText) {
-                                Text(placeholder, style = textStyle.copy(color = c.textTertiary), maxLines = 1)
+                                Text(
+                                    placeholder,
+                                    style = textStyle.copy(color = c.textTertiary),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             inner()
                         }
                     },
                 )
+                fieldOverlay?.invoke()
             }
+            lockControl?.invoke()
             if (onStyleClick != null) {
                 ControlButton("Text style", "composerStyleButton", onStyleClick) {
-                    Text("Aa", style = uiBold, color = if (style.isActive()) c.accent else c.textSecondary)
+                    Text("Aa", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (style.isActive()) c.accent else c.heading)
                 }
             }
-            AnimatedContent(
-                targetState = hasText,
-                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
-                label = "gearSend",
-            ) { text ->
-                when {
-                    text -> Box(
-                        Modifier
-                            .size(Grid.control)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(c.accent, c.accentActive)))
-                            .clickable(role = Role.Button, onClick = ::send)
-                            .testTag("sendButton"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White)
+            Box {
+                ControlButton("Menu", "bufferGearButton", onGearClick) {
+                    Icon(Icons.Outlined.Settings, contentDescription = null, tint = c.heading, modifier = Modifier.size(24.dp))
+                }
+                gearMenu()
+            }
+            AnimatedVisibility(
+                hasText,
+                enter = expandHorizontally(tween(150)) + fadeIn(tween(150)),
+                exit = shrinkHorizontally(tween(150)) + fadeOut(tween(150)),
+            ) {
+                ControlButton("Send", "sendButton", ::send) {
+                    Box(Modifier.size(32.dp).background(c.accent, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.ArrowUpward, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(20.dp))
                     }
-                    showGear -> Box {
-                        ControlButton("Menu", "bufferGearButton", onGearClick) {
-                            Icon(Icons.Outlined.Settings, contentDescription = null, tint = c.textSecondary)
-                        }
-                        gearMenu()
-                    }
-                    else -> Box(Modifier.height(Grid.control))
                 }
             }
         }
-        val typingStart = Grid.margin + (if (onUploadClick != null) Grid.control + Grid.gutter else 0.dp) +
-            (if (lockControl != null) Grid.control + Grid.gutter else 0.dp)
-        if (typingText.isNotEmpty()) {
-            Text(
-                typingText,
-                style = TextStyle(fontSize = 11.sp),
-                color = c.textTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.StartEllipsis,
-                modifier = Modifier.padding(start = typingStart, end = Grid.margin).testTag("typingLabel"),
-            )
-        }
-        Box(Modifier.height(Grid.gutter))
     }
 }
 
-/** A 36×36dp control (`Grid.control`). */
+/** A button of the capsule: `Grid.control` wide and as tall as one line of it. */
 @Composable
 internal fun ControlButton(label: String, tag: String, onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
         Modifier
-            .size(Grid.control)
+            .size(Grid.control, Grid.tapTarget)
             .clip(CircleShape)
-            .background(LocalFiberIrcColors.current.inputPill.copy(alpha = 0.35f))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label }
             .testTag(tag),
         contentAlignment = Alignment.Center,
     ) { content() }
+}
+
+/** The "is typing" chip above the capsule (iOS `TypingChip`): three dots bouncing 0.15 s apart, then the typers. */
+@Composable
+private fun TypingChip(text: String, modifier: Modifier) {
+    val c = LocalFiberIrcColors.current
+    val cycle = rememberInfiniteTransition(label = "typing")
+    val clock by cycle.animateFloat(0f, 1f, infiniteRepeatable(tween(1_200, easing = LinearEasing)), label = "typing")
+    Row(
+        modifier.height(22.dp).glass(CircleShape, elevation = 4.dp).padding(horizontal = Grid.gutter),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(16.dp, 10.dp).drawBehind {
+                val radius = 2.dp.toPx()
+                for (i in 0..2) {
+                    val rise = typingRise((clock - i * 0.125f + 1f) % 1f)
+                    drawCircle(
+                        c.textSecondary,
+                        radius,
+                        Offset(radius + i * 6.dp.toPx(), size.height / 2 + 1.dp.toPx() - rise * 3.dp.toPx()),
+                        alpha = 0.35f + 0.65f * rise,
+                    )
+                }
+            },
+        )
+        Text(
+            text,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            color = c.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.StartEllipsis,
+            modifier = Modifier.testTag("typingLabel"),
+        )
+    }
+}
+
+/** How far a dot has risen at [phase] of its cycle: up over the first 0.3, down by 0.6, then still (web `typing-bounce`). */
+private fun typingRise(phase: Float): Float = when {
+    phase < 0.3f -> phase / 0.3f
+    phase < 0.6f -> (0.6f - phase) / 0.3f
+    else -> 0f
+}
+
+/** "Replying to nick: excerpt" above a thread's composer (iOS `ReplyBar`). Every send there answers it, so it has no ✕. */
+@Composable
+private fun ReplyBar(target: ReplyTarget, modifier: Modifier) {
+    val c = LocalFiberIrcColors.current
+    Row(
+        modifier.height(28.dp).glass(RoundedCornerShape(12.dp), elevation = 4.dp).padding(end = Grid.margin).testTag("replyBar"),
+        horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(2.dp, 20.dp).background(c.link))
+        Text(
+            buildAnnotatedString {
+                append("Replying to ")
+                withStyle(SpanStyle(color = c.heading, fontWeight = FontWeight.SemiBold)) { append(target.nick) }
+                append(": ")
+                append(target.excerpt)
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = c.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** An upload in place of the composer's text: "Uploading <name>…" over a bar (iOS `UploadProgressView`). */
+@Composable
+fun UploadProgressField(filename: String, progress: () -> Float) {
+    val c = LocalFiberIrcColors.current
+    Column(
+        Modifier.fillMaxWidth().testTag("uploadProgress").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(Grid.unit),
+    ) {
+        Text(
+            "Uploading $filename…",
+            style = MaterialTheme.typography.labelMedium,
+            color = c.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.MiddleEllipsis,
+        )
+        LinearProgressIndicator(Modifier.fillMaxWidth(), progress)
+    }
 }
 
 /**
@@ -398,7 +491,7 @@ private fun CompletionStrip(
                     .padding(horizontal = Grid.margin),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(s.label, style = font, color = if (isSelected) Color.White else c.heading, maxLines = 1)
+                Text(s.label, style = font, color = if (isSelected) c.onAccent else c.heading, maxLines = 1)
             }
         }
     }

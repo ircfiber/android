@@ -1,24 +1,26 @@
 package com.kevinpostal.fiberirc.ui.voice
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -28,28 +30,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.voice.VoiceRoom
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
-import com.kevinpostal.fiberirc.data.voice.VoiceVisibility
 import com.kevinpostal.fiberirc.data.voice.listedVoiceRooms
 import com.kevinpostal.fiberirc.data.voice.voiceRoomJoinBlockedReason
 import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavButtonGroup
+import com.kevinpostal.fiberirc.ui.components.NavGroupButton
+import com.kevinpostal.fiberirc.ui.components.Separator
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.shell.VoiceAdminPage
 import com.kevinpostal.fiberirc.ui.shell.VoiceAdministration
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
 /**
- * The voice rooms directory (web `VoicePage` list + `VoiceHubStatus`): title, refresh, ＋ Create
- * room (only when `snapshot.canManage`), gear (audio settings), the status line, and rows showing
- * only `kind != CALL`. A row tap opens the room screen as a preview and never joins; Join/Move
- * joins directly with the existing replace-confirm.
+ * The voice rooms directory (`HubVoiceViewController`): the status line over a row per room, with audio preferences,
+ * Create (for managers) and refresh in the bar. A row opens its room without joining; its button joins or moves here.
  */
 @Composable
 fun VoiceRoomsScreen(
@@ -59,232 +66,144 @@ fun VoiceRoomsScreen(
 ) {
     val state by owner.state.collectAsState()
     LaunchedEffect(owner) { owner.refresh() }
-    var managing by remember { mutableStateOf(false) }
-    var settingsOpen by remember { mutableStateOf(false) }
-    if (managing) {
-        VoiceAdministration(owner, null, onBack = { managing = false })
-        return
-    }
+    var creating by remember { mutableStateOf(false) }
+    var preferences by remember { mutableStateOf(false) }
+    if (creating) return VoiceAdministration(owner, VoiceAdminPage.Editor(null), onBack = { creating = false })
+    if (preferences) return VoiceAudioPreferencesScreen(owner, onBack = { preferences = false })
     val c = LocalFiberIrcColors.current
     val rooms = listedVoiceRooms(state.snapshot?.rooms.orEmpty())
-    Column(modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                stringResource(R.string.voice_rooms),
-                style = MaterialTheme.typography.headlineMedium,
-                color = c.textPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            if (state.snapshot?.canManage == true) {
-                TextButton(onClick = { managing = true }, modifier = Modifier.testTag("voiceRoomsCreate")) {
-                    Text(stringResource(R.string.voice_create_room))
-                }
-            }
-            TextButton(onClick = { settingsOpen = true }, modifier = Modifier.testTag("voiceRoomsSettings")) {
-                Text(stringResource(R.string.voice_audio_settings))
-            }
-            TextButton(onClick = owner::refresh, modifier = Modifier.testTag("voiceRoomsRefresh")) {
-                Text(stringResource(R.string.voice_refresh))
-            }
-        }
-        VoiceHubStatusLine(owner)
-        if (rooms.isEmpty()) {
-            Box(
-                Modifier.weight(1f).fillMaxWidth().testTag("voiceRoomList"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    if (state.pending) stringResource(R.string.voice_joining)
-                    else stringResource(R.string.voice_no_rooms),
-                    color = c.textSecondary,
-                )
-            }
-        } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("voiceRoomList")) {
-                items(rooms, key = { it.id }) { room ->
-                    VoiceRoomRow(
-                        room = room,
-                        live = state.session?.takeIf { it.ownedByThisClient }?.roomId == room.id,
-                        hasSession = state.session?.ownedByThisClient == true,
-                        blocked = voiceRoomJoinBlockedReason(
-                            state.snapshot, room.id, state.session, busy = state.pending),
-                        pending = state.pending,
-                        onOpen = { onOpenRoom(room.id) },
-                        onJoin = { owner.perform { owner.join(room.id) } },
-                        onMove = { previous -> owner.perform { owner.join(room.id, previous) } },
-                        previousSession = state.session?.takeIf { it.ownedByThisClient }?.id,
+    Column(modifier.fillMaxSize().background(c.background)) {
+        NavBar(
+            title = stringResource(R.string.voice_rooms),
+            trailing = {
+                NavButtonGroup {
+                    NavGroupButton(
+                        Icons.Outlined.Settings,
+                        stringResource(R.string.voice_audio_settings),
+                        onClick = { preferences = true },
+                        modifier = Modifier.testTag("voiceRoomsSettings"),
                     )
-                }
-            }
-        }
-        if (state.pending) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(
-                stringResource(R.string.voice_pending),
-                color = c.textSecondary,
-                modifier = Modifier.padding(horizontal = Grid.margin, vertical = 4.dp),
-            )
-        }
-    }
-    if (settingsOpen) {
-        AlertDialog(
-            onDismissRequest = { settingsOpen = false },
-            title = { Text(stringResource(R.string.voice_audio_settings)) },
-            text = { VoiceSettingsContent(owner) },
-            confirmButton = {
-                TextButton(onClick = { settingsOpen = false }) {
-                    Text(stringResource(R.string.voice_confirm))
+                    if (state.snapshot?.canManage == true) {
+                        NavGroupButton(
+                            Icons.Outlined.Add,
+                            stringResource(R.string.voice_create_room),
+                            onClick = { creating = true },
+                            modifier = Modifier.testTag("voiceRoomsCreate"),
+                        )
+                    }
+                    NavGroupButton(
+                        Icons.Outlined.Refresh,
+                        stringResource(R.string.voice_refresh),
+                        onClick = owner::refresh,
+                        modifier = Modifier.testTag("voiceRoomsRefresh"),
+                    )
                 }
             },
         )
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().testTag("voiceRoomList"),
+            contentPadding = PaddingValues(bottom = LocalBottomBarInset.current),
+        ) {
+            item(key = "status") { VoiceHubStatusLine(owner, Modifier.padding(horizontal = Grid.margin, vertical = Grid.gutter)) }
+            if (rooms.isEmpty() && state.snapshot?.available == true) {
+                item(key = "empty") {
+                    Text(
+                        stringResource(R.string.voice_no_rooms),
+                        color = c.textPrimary,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = Grid.margin, vertical = 10.dp),
+                    )
+                }
+            }
+            items(rooms, key = { it.id }) { room ->
+                VoiceRoomRow(owner, room, onOpen = { onOpenRoom(room.id) })
+                Separator(start = 20.dp, end = Grid.margin)
+            }
+        }
     }
 }
 
-/** The status line (web `VoiceHubStatus`): loading, disabled, unavailable, elsewhere, degraded, pending, error. */
+/** What voice is up to (`statusText`): loading, off, unavailable, active elsewhere, degraded, busy, or its last error. */
 @Composable
 fun VoiceHubStatusLine(owner: VoiceRoomOwner, modifier: Modifier = Modifier) {
     val state by owner.state.collectAsState()
-    val c = LocalFiberIrcColors.current
-    val session = state.session
-    val lines = ArrayList<Pair<String, Boolean>>()
-    if (state.snapshot == null && state.error == null) lines += stringResource(R.string.voice_loading) to false
-    if (state.snapshot?.enabled == false) lines += stringResource(R.string.voice_disabled) to false
-    if (state.snapshot?.available == false) lines += stringResource(R.string.voice_unavailable) to true
-    if (session != null && !session.ownedByThisClient) lines += stringResource(R.string.voice_elsewhere) to false
-    if (state.phase == "reconnecting") lines += stringResource(R.string.voice_degraded) to false
-    if (state.pending) lines += stringResource(R.string.voice_pending) to false
-    state.error?.let { lines += it to true }
-    if (lines.isEmpty()) return
-    Column(modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = 4.dp)) {
-        lines.forEach { (text, alert) ->
-            Text(text, color = if (alert) c.error else c.textSecondary)
+    val snapshot = state.snapshot
+    val lines = buildList {
+        when {
+            snapshot == null -> if (state.error == null) add(stringResource(R.string.voice_loading))
+            !snapshot.enabled -> add(stringResource(R.string.voice_disabled))
+            !snapshot.available -> add(stringResource(R.string.voice_unavailable))
         }
+        if (state.session?.ownedByThisClient == false) add(stringResource(R.string.voice_elsewhere))
+        if (state.phase == "reconnecting") add(stringResource(R.string.voice_degraded))
+        if (state.pending) add(stringResource(R.string.voice_pending))
+        state.error?.let(::add)
     }
+    if (lines.isEmpty()) return
+    Text(
+        lines.joinToString("\n"),
+        color = LocalFiberIrcColors.current.textSecondary,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 internal fun voiceBlockedText(code: String?): Int? = when (code) {
     "disabled" -> R.string.voice_disabled
     "unavailable" -> R.string.voice_unavailable
     "missingRoom" -> R.string.voice_missing_room
-    "closed" -> R.string.voice_closed
-    "locked" -> R.string.voice_locked
-    "full" -> R.string.voice_full
+    "closed" -> R.string.voice_blocked_closed
+    "locked" -> R.string.voice_blocked_restricted
+    "full" -> R.string.voice_blocked_full
     "pending" -> R.string.voice_pending
     else -> null
 }
 
+/** One room (`HubVoiceRoomCell`): its name, `description · people/capacity`, up to five faces, and Join, Move or Connected. */
 @Composable
-private fun VoiceRoomRow(
-    room: VoiceRoom,
-    live: Boolean,
-    hasSession: Boolean,
-    blocked: String?,
-    pending: Boolean,
-    onOpen: () -> Unit,
-    onJoin: () -> Unit,
-    onMove: (String) -> Unit,
-    previousSession: String?,
-) {
+private fun VoiceRoomRow(owner: VoiceRoomOwner, room: VoiceRoom, onOpen: () -> Unit) {
     val c = LocalFiberIrcColors.current
-    var confirm by remember(room.id) { mutableStateOf(false) }
-    val count = room.participantCount ?: room.participants?.size
-    val subtitle = when {
-        room.closed -> stringResource(R.string.voice_closed)
-        count != null -> "$count/${room.capacity}"
-        else -> stringResource(R.string.voice_locked)
-    }
-    Card(
-        Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = 4.dp)
+    val state by owner.state.collectAsState()
+    val count = room.participantCount
+    val detail = listOfNotNull(
+        if (room.closed) stringResource(R.string.voice_closed) else null,
+        if (count != null && count >= room.capacity) stringResource(R.string.voice_full) else null,
+        room.description.ifEmpty { null },
+        if (count == null) stringResource(R.string.voice_restricted) else "$count/${room.capacity}",
+    ).joinToString(" · ")
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(c.groupedCell)
+            .clickable(onClick = onOpen)
+            .padding(start = Grid.margin, end = Grid.gutter, top = 10.dp, bottom = 10.dp)
             .testTag("hubVoiceRoom.${room.id}")
-            .semantics { contentDescription = "${room.name} $subtitle" }
-            .clickable(onClick = onOpen),
+            .semantics { contentDescription = "${room.name} $detail" },
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    (if (room.visibility == VoiceVisibility.PRIVATE || room.joinPolicy.name == "RESTRICTED") "🔒 " else "") + room.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = c.textPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-                if (room.closed) Text(stringResource(R.string.voice_closed), color = c.textSecondary)
-                else if (count != null && count >= room.capacity) Text(
-                    stringResource(R.string.voice_full), color = c.textSecondary)
-                if (live) Text(
-                    stringResource(R.string.voice_connected),
-                    color = c.online,
-                    modifier = Modifier.padding(start = 8.dp).testTag("voiceRoomLive"),
-                )
-            }
-            if (room.description.isNotEmpty()) Text(room.description, color = c.textSecondary)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Grid.unit)) {
+            Text((if (room.canJoin) "" else "🔒 ") + room.name, color = c.textPrimary, style = MaterialTheme.typography.bodyLarge)
+            Text(detail, color = c.textSecondary, style = MaterialTheme.typography.bodyMedium)
             val faces = room.participants.orEmpty()
             if (faces.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    faces.take(5).forEach { p ->
-                        LetterAvatar(
-                            nick = p.username,
-                            size = 28.dp,
-                            modifier = Modifier.clip(CircleShape),
-                        )
-                        Spacer(Modifier.width(2.dp))
-                    }
-                    if (faces.size > 5) Text(
-                        "+${faces.size - 5}",
-                        color = c.textSecondary,
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    count?.let { Text("$it/${room.capacity}", color = c.textSecondary) }
-                }
-            } else {
-                count?.let { Text("$it/${room.capacity}", color = c.textSecondary) }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val blockedRes = voiceBlockedText(if (live) null else blocked)
-                blockedRes?.let {
-                    Text(
-                        stringResource(it),
-                        color = c.textSecondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                } ?: Spacer(Modifier.weight(1f))
-                when {
-                    live -> TextButton(onClick = onOpen) {
-                        Text(stringResource(R.string.voice_connected))
-                    }
-                    blocked == null && !pending -> if (hasSession) {
-                        TextButton(onClick = {
-                            if (previousSession != null) confirm = true else onJoin()
-                        }, modifier = Modifier.testTag("voiceJoinButton")) { Text(stringResource(R.string.voice_move)) }
-                    } else {
-                        TextButton(onClick = onJoin, modifier = Modifier.testTag("voiceJoinButton")) { Text(stringResource(R.string.voice_join)) }
-                    }
-                    else -> TextButton(onClick = onJoin, enabled = false, modifier = Modifier.testTag("voiceJoinButton")) {
-                        Text(stringResource(if (hasSession) R.string.voice_move else R.string.voice_join))
+                Box(Modifier.height(28.dp), contentAlignment = Alignment.CenterStart) {
+                    faces.take(5).forEachIndexed { i, p -> LetterAvatar(p.username, 28.dp, Modifier.offset(x = (i * 20).dp), shape = CircleShape) }
+                    if (faces.size > 5) {
+                        Text("+${faces.size - 5}", color = c.textSecondary, style = MaterialTheme.typography.labelMedium, modifier = Modifier.offset(x = 112.dp))
                     }
                 }
             }
         }
-    }
-    if (confirm) {
-        val previous = previousSession ?: return
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text(stringResource(R.string.voice_replace)) },
-            text = { Text(stringResource(R.string.voice_replace_warning)) },
-            confirmButton = {
-                TextButton(onClick = { confirm = false; onMove(previous) }) {
-                    Text(stringResource(R.string.voice_confirm))
+        val session = state.session
+        if (session?.ownedByThisClient == true && session.roomId == room.id) {
+            TextButton(onClick = onOpen, modifier = Modifier.testTag("voiceRoomLive")) { Text(stringResource(R.string.voice_connected)) }
+        } else {
+            val blocked = voiceRoomJoinBlockedReason(state.snapshot, room.id, session, busy = state.pending)
+            VoiceJoin(owner, room.id) { join ->
+                TextButton(onClick = join, enabled = blocked == null, modifier = Modifier.testTag("voiceJoinButton")) {
+                    Text(stringResource(if (session == null) R.string.voice_join_short else R.string.voice_move))
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirm = false }) {
-                    Text(stringResource(R.string.voice_cancel))
-                }
-            },
-        )
+            }
+        }
     }
 }

@@ -200,8 +200,8 @@ class LoginE2eTest {
         compose.onNodeWithText("Connections stopped").assertIsDisplayed()
         assertEquals(null, connected)
 
-        compose.onNodeWithText("Username").performTextInput("carol")
-        compose.onNodeWithText("Password").performTextInput("password")
+        compose.onNodeWithTag("Username").performTextInput("carol")
+        compose.onNodeWithTag("Password").performTextInput("password")
         compose.onNodeWithText("Sign in").performClick()
         compose.waitUntil(timeoutMillis = 5_000) { connected != null }
         assertEquals("carol", connected!!.connections[0].nick)
@@ -218,8 +218,8 @@ class LoginE2eTest {
         host(vm) { connected = it }
         waitForForm(vm)
 
-        compose.onNodeWithText("Username").performTextInput("alice")
-        compose.onNodeWithText("Password").performTextInput("hunter2")
+        compose.onNodeWithTag("Username").performTextInput("alice")
+        compose.onNodeWithTag("Password").performTextInput("hunter2")
         compose.onNodeWithText("Sign in").performClick()
 
         compose.waitUntil(timeoutMillis = 5_000) { vm.state.value.guidelinesVisible }
@@ -246,8 +246,8 @@ class LoginE2eTest {
         host(vm) { connected = it }
         waitForForm(vm)
 
-        compose.onNodeWithText("Username").performTextInput("bob")
-        compose.onNodeWithText("Password").performTextInput("hunter2")
+        compose.onNodeWithTag("Username").performTextInput("bob")
+        compose.onNodeWithTag("Password").performTextInput("hunter2")
         compose.onNodeWithText("Sign in").performClick()
         compose.waitUntil(timeoutMillis = 5_000) { vm.state.value.guidelinesVisible }
         compose.onNodeWithText("Cancel").performClick()
@@ -267,8 +267,8 @@ class LoginE2eTest {
         host(vm)
         waitForForm(vm)
 
-        compose.onNodeWithText("Username").performTextInput("alice")
-        compose.onNodeWithText("Password").performTextInput("wrong")
+        compose.onNodeWithTag("Username").performTextInput("alice")
+        compose.onNodeWithTag("Password").performTextInput("wrong")
         compose.onNodeWithText("Sign in").performClick()
 
         compose.waitUntil(timeoutMillis = 5_000) { vm.state.value.status.isNotEmpty() && !vm.state.value.busy }
@@ -311,7 +311,7 @@ class LoginE2eTest {
 
         signUpAndWait(vm, script)
         compose.onNodeWithTag("signupWaiting").assertIsDisplayed()
-        compose.onNodeWithText("new@example.test").assertIsDisplayed()
+        compose.onNodeWithText("new@example.test", substring = true).assertIsDisplayed()
         assertEquals("new@example.test", vm.state.value.pendingEmail)
         assertEquals("", vm.state.value.password)
         assertEquals(VerificationPhase.FOLLOW_WATCH, vm.state.value.verificationPhase)
@@ -528,7 +528,7 @@ class LoginE2eTest {
         submitSignup()
         waitFor { vm.state.value.mode == LoginMode.CHECK_EMAIL && !vm.state.value.busy }
         assertEquals(VerificationPhase.MANUAL_SIGN_IN, vm.state.value.verificationPhase)
-        compose.onNodeWithText("new@example.test").assertIsDisplayed()
+        compose.onNodeWithText("new@example.test", substring = true).assertIsDisplayed()
         compose.onNodeWithTag("signupCheck").assertIsNotEnabled()
         assertNever("No status check can work without a watch") { script.statusHits.get() > 0 }
         assertNull("No resumable marker without a watch", pending())

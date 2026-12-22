@@ -19,6 +19,7 @@
     <string name="activity_watch_words">Watch words</string>
     <string name="activity_add">add</string>
     <string name="activity_add_word_label">New highlight word</string>
+    <string name="activity_add_word_action">Add</string>
     <string name="activity_from_nick">from %1$s</string>
     <string name="activity_showing">Showing</string>
     <string name="activity_clear">Clear</string>

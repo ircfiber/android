@@ -1,13 +1,15 @@
 package com.kevinpostal.fiberirc.ui.login
 
-import com.kevinpostal.fiberirc.data.SessionStart
-
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -18,27 +20,24 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,13 +45,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -60,16 +67,30 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kevinpostal.fiberirc.R
+import com.kevinpostal.fiberirc.data.SessionStart
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.Button
+import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.theme.Corners
+import com.kevinpostal.fiberirc.ui.theme.Grid
+import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
 /**
- * First screen (ports `LoginViewController`'s layout with Material3 defaults; the theme pass applies `ui/theme`
- * colors): sign in with the ircfiber.com account, create one natively ([LoginMode.SIGN_UP]), then wait for its
- * email confirmation ([LoginMode.CHECK_EMAIL]). Only the status row shows while a stored session is probed.
- * [onSession] receives the connections to start once signed in.
+ * First screen (ports `LoginViewController` + `SignupViewController`): sign in with the ircfiber.com account,
+ * create one natively ([LoginMode.SIGN_UP]), then wait for its emailed confirmation ([LoginMode.CHECK_EMAIL]).
+ * Only the status row shows while a stored session is probed. [onSession] receives the connections to start once
+ * signed in.
  *
  * Signup verification polling follows this screen's lifecycle: [LoginViewModel.setSignupForeground] is true only
  * while the screen is RESUMED and false once it pauses or leaves composition.
@@ -85,6 +106,7 @@ fun LoginScreen(
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     var moreOpen by remember { mutableStateOf(false) }
+    val c = LocalFiberIrcColors.current
 
     LaunchedEffect(session) {
         session?.let {
@@ -100,7 +122,7 @@ fun LoginScreen(
 
     // Back from creating an account or waiting for its email returns to sign-in (the same local exit as the
     // buttons); while the registration POST or the sign-in hand-off runs, Back is swallowed instead.
-    BackHandler(enabled = state.formVisible && state.mode != LoginMode.SIGN_IN) {
+    BackHandler(state.mode != LoginMode.SIGN_IN) {
         if (!state.busy) {
             focus.clearFocus()
             viewModel.showSignIn()
@@ -119,44 +141,49 @@ fun LoginScreen(
     }
 
     val enabled = !state.busy
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 24.dp),
-    ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
+    val scroll = key(state.mode) { rememberScrollState() }
+    val status = remember { BringIntoViewRequester() }
+    LaunchedEffect(state.status, state.statusIsError) {
+        if (state.statusIsError) status.bringIntoView()
+    }
+    Column(Modifier.fillMaxSize().background(c.navBar).safeDrawingPadding().imePadding()) {
+        NavBar(title = "IRC Fiber", titleContent = { Wordmark(17) })
+        // The site auth card: panel surface, 8pt corners, hairline border (LoginViewController's card).
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.background)
+                .verticalScroll(scroll)
+                .padding(horizontal = Grid.margin, vertical = Grid.section),
+        ) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.panel)
+                    .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                    .padding(horizontal = Grid.margin, vertical = Grid.section),
+                verticalArrangement = Arrangement.spacedBy(Grid.margin),
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text("IRC Fiber", style = MaterialTheme.typography.headlineSmall)
-                    Text(
-                        when (state.mode) {
-                            LoginMode.SIGN_IN -> "Sign in with your ircfiber.com account"
-                            LoginMode.SIGN_UP -> "Create your ircfiber.com account"
-                            LoginMode.CHECK_EMAIL -> "Confirm your email"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+                LoginHeader(
+                    title = when (state.mode) {
+                        LoginMode.SIGN_IN -> "Sign in with your ircfiber.com account"
+                        LoginMode.SIGN_UP -> null
+                        LoginMode.CHECK_EMAIL -> null
+                    },
+                    heading = when (state.mode) {
+                        LoginMode.SIGN_IN -> null
+                        LoginMode.SIGN_UP -> "Create account"
+                        LoginMode.CHECK_EMAIL -> "Check your email"
+                    },
+                )
 
                 if (state.formVisible) {
                     when (state.mode) {
                         LoginMode.SIGN_IN -> {
+                            FieldCaption("Username")
                             OutlinedTextField(
                                 value = state.username,
                                 onValueChange = viewModel::setUsername,
-                                label = { Text("Username") },
                                 placeholder = { Text("nick") },
                                 singleLine = true,
                                 enabled = enabled,
@@ -166,12 +193,12 @@ fun LoginScreen(
                                     keyboardType = KeyboardType.Ascii,
                                     imeAction = ImeAction.Next,
                                 ),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().testTag("Username"),
                             )
+                            FieldCaption("Password")
                             OutlinedTextField(
                                 value = state.password,
                                 onValueChange = viewModel::setPassword,
-                                label = { Text("Password") },
                                 singleLine = true,
                                 enabled = enabled,
                                 visualTransformation = PasswordVisualTransformation(),
@@ -184,35 +211,52 @@ fun LoginScreen(
                                     focus.clearFocus()
                                     viewModel.signIn()
                                 }),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().testTag("Password"),
                             )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { openPage("forgot") }, enabled = enabled) {
+                                    Text("Forgot password?")
+                                }
+                            }
                             Button(
                                 onClick = {
                                     focus.clearFocus()
                                     viewModel.signIn()
                                 },
                                 enabled = enabled,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(top = 12.dp),
+                                color = c.submitGreen,
+                                shape = Corners.field,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).testTag("signInButton"),
                             ) { Text("Sign in") }
                             if ("google" in state.enabledProviders) {
-                                OutlinedButton(
+                                Button(
                                     onClick = { open(viewModel.providerSignInUrl("google")) },
                                     enabled = enabled,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                                ) { Text("Continue with Google") }
+                                    color = Color.White,
+                                    shape = Corners.field,
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, c.border, Corners.field).testTag("googleSignInButton"),
+                                ) {
+                                    Icon(painterResource(R.drawable.google_g), null, Modifier.padding(end = Grid.gutter), tint = Color.Unspecified)
+                                    Text("Continue with Google")
+                                }
                             }
                             if ("github" in state.enabledProviders) {
-                                OutlinedButton(
+                                Button(
                                     onClick = { open(viewModel.providerSignInUrl("github")) },
                                     enabled = enabled,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                                ) { Text("Continue with GitHub") }
+                                    color = Color(0xFF24292F),
+                                    shape = Corners.field,
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, c.border, Corners.field).testTag("githubSignInButton"),
+                                ) {
+                                    Icon(painterResource(R.drawable.github_mark), null, Modifier.padding(end = Grid.gutter))
+                                    Text("Continue with GitHub")
+                                }
                             }
                             if (state.otherProviders.isNotEmpty()) {
                                 TextButton(
                                     onClick = { if (!state.busy) moreOpen = true },
                                     enabled = enabled,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().testTag("moreSignInButton"),
                                 ) { Text("More sign-in options") }
                             }
                         }
@@ -230,19 +274,18 @@ fun LoginScreen(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth().bringIntoViewRequester(status),
+                    horizontalArrangement = Arrangement.spacedBy(Grid.gutter, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (state.busy || state.verificationChecking) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp))
                     }
                     if (state.status.isNotEmpty()) {
                         Text(
                             state.status,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (state.statusIsError) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (state.statusIsError) c.error else c.textSecondary,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         )
@@ -262,17 +305,14 @@ fun LoginScreen(
         AlertDialog(
             onDismissRequest = { moreOpen = false },
             title = { Text("Sign in with") },
-            text = {
-                Column {
-                    for (p in state.otherProviders) {
-                        TextButton(onClick = {
-                            moreOpen = false
-                            open(viewModel.providerSignInUrl(p.name))
-                        }, modifier = Modifier.fillMaxWidth()) { Text(p.label) }
-                    }
+            confirmButton = {
+                for (p in state.otherProviders) {
+                    TextButton(onClick = {
+                        moreOpen = false
+                        open(viewModel.providerSignInUrl(p.name))
+                    }) { Text(p.label) }
                 }
             },
-            confirmButton = {},
             dismissButton = { TextButton(onClick = { moreOpen = false }) { Text("Cancel") } },
         )
     }
@@ -283,20 +323,71 @@ fun LoginScreen(
             properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
             title = { Text("Community Guidelines") },
             text = {
-                Text(
+                AlertMessage(
                     "IRC Fiber has zero tolerance for objectionable content and abusive users. By continuing you " +
                         "agree to the Terms of Use. Long-press any message, or tap a member, to report or block.",
                 )
             },
-            confirmButton = { TextButton(onClick = { viewModel.answerGuidelines(true) }) { Text("Agree") } },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { openCustomTab(context, "${baseUrl.trimEnd('/')}/terms") }) { Text("Read Terms") }
-                    TextButton(onClick = { viewModel.answerGuidelines(false) }) { Text("Cancel") }
-                }
+            confirmButton = {
+                TextButton(onClick = { viewModel.answerGuidelines(true) }) { Text("Agree") }
+                TextButton(onClick = { openPage("terms") }) { Text("Read Terms") }
             },
+            dismissButton = { TextButton(onClick = { viewModel.answerGuidelines(false) }) { Text("Cancel") } },
         )
     }
+}
+
+@Composable
+private fun Wordmark(size: Int) {
+    val c = LocalFiberIrcColors.current
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = c.heading)) { append("IRC") }
+            withStyle(SpanStyle(color = c.fiber)) { append("Fiber") }
+        },
+        fontSize = size.sp,
+        fontWeight = FontWeight.SemiBold,
+        textAlign = TextAlign.Center,
+    )
+}
+
+/** The logo tile, the IRCFiber wordmark and the subtitle (LoginViewController's header). */
+@Composable
+private fun LoginHeader(heading: String?, title: String?) {
+    val c = LocalFiberIrcColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(bottom = Grid.margin),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Grid.gutter),
+    ) {
+        LogoTile()
+        Wordmark(24)
+        if (heading != null) {
+            Text(heading, style = MaterialTheme.typography.headlineSmall, color = c.heading, textAlign = TextAlign.Center)
+        }
+        if (title != null) {
+            Text(title, style = MaterialTheme.typography.bodySmall, color = c.textSecondary, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+/** The cyan gradient tile with the two-strand fiber mark (Theme.logoTile). */
+@Composable
+private fun LogoTile() {
+    Canvas(Modifier.size(56.dp).clip(RoundedCornerShape(14.dp))) {
+        drawRect(Brush.linearGradient(listOf(Color(0xFFA5F3FC), Color(0xFF67E8F9), Color(0xFF0E7490)), start = Offset.Zero, end = Offset(size.width, size.height)))
+        val dark = Color(0xFF06202A)
+        val w = 4.dp.toPx()
+        for (x in listOf(size.width * 23f / 56f, size.width * 33f / 56f)) {
+            drawLine(dark, Offset(x, size.height * 14f / 56f), Offset(x, size.height * 42f / 56f), strokeWidth = w, cap = StrokeCap.Round)
+        }
+    }
+}
+
+/** The small secondary caption over each field (LoginViewController's field labels). */
+@Composable
+private fun FieldCaption(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = LocalFiberIrcColors.current.textSecondary)
 }
 
 /**
@@ -313,12 +404,11 @@ private fun ColumnScope.SignUpForm(
 ) {
     val enabled = !state.busy
     var passwordShown by rememberSaveable { mutableStateOf(false) }
+    FieldCaption("Username")
     OutlinedTextField(
         value = state.username,
         onValueChange = viewModel::setUsername,
-        label = { Text("Username") },
         placeholder = { Text("nick") },
-        supportingText = { Text("Your IRC nickname") },
         singleLine = true,
         enabled = enabled,
         keyboardOptions = KeyboardOptions(
@@ -329,10 +419,10 @@ private fun ColumnScope.SignUpForm(
         ),
         modifier = Modifier.fillMaxWidth().testTag("signupUsername").semantics { contentType = ContentType.NewUsername },
     )
+    FieldCaption("Email")
     OutlinedTextField(
         value = state.email,
         onValueChange = viewModel::setEmail,
-        label = { Text("Email") },
         singleLine = true,
         enabled = enabled,
         keyboardOptions = KeyboardOptions(
@@ -343,10 +433,11 @@ private fun ColumnScope.SignUpForm(
         ),
         modifier = Modifier.fillMaxWidth().testTag("signupEmail").semantics { contentType = ContentType.EmailAddress },
     )
+    FieldCaption("Password")
     OutlinedTextField(
         value = state.password,
         onValueChange = viewModel::setPassword,
-        label = { Text("Password") },
+        placeholder = { Text("At least 8 characters") },
         singleLine = true,
         enabled = enabled,
         visualTransformation = if (passwordShown) VisualTransformation.None else PasswordVisualTransformation(),
@@ -367,22 +458,25 @@ private fun ColumnScope.SignUpForm(
         modifier = Modifier.fillMaxWidth().testTag("signupPassword").semantics { contentType = ContentType.NewPassword },
     )
     Text(
-        "By creating an account you agree to the Terms of Use and Privacy Policy. We'll email you a link to " +
-            "confirm your address.",
+        "By creating an account, you agree to the Terms of Use and Privacy Policy.",
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Row(
+        color = LocalFiberIrcColors.current.textSecondary,
+        textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-    ) {
-        TextButton(onClick = { onOpenPage("terms") }, enabled = enabled) { Text("Terms of Use") }
-        TextButton(onClick = { onOpenPage("privacy") }, enabled = enabled) { Text("Privacy Policy") }
+    )
+    Row(modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = { onOpenPage("terms") }, enabled = enabled, modifier = Modifier.weight(1f).testTag("signupTerms")) {
+            Text("Terms of Use")
+        }
+        TextButton(onClick = { onOpenPage("privacy") }, enabled = enabled, modifier = Modifier.weight(1f).testTag("signupPrivacy")) {
+            Text("Privacy Policy")
+        }
     }
     Button(
         onClick = onSubmit,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("signupSubmit"),
+        color = LocalFiberIrcColors.current.submitGreen,
+        modifier = Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).testTag("signupSubmit"),
     ) { Text("Create account") }
     TextButton(onClick = viewModel::showSignIn, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
         Text("Already have an account? Sign in", textAlign = TextAlign.Center)
@@ -390,40 +484,29 @@ private fun ColumnScope.SignUpForm(
 }
 
 /**
- * The confirmation wait: the accepted address, a reminder that the link works from any device, and the three
- * ways on. A background status check never locks the exits; only the sign-in hand-off ([LoginUiState.busy]) does.
+ * The confirmation wait: the accepted address and a reminder that the emailed link works from any device.
+ * A background status check never locks the exits; only the sign-in hand-off ([LoginUiState.busy]) does.
  */
 @Composable
 private fun ColumnScope.CheckEmail(state: LoginUiState, viewModel: LoginViewModel) {
     val enabled = !state.busy
-    Column(
+    Text(
+        "We sent a confirmation link to ${state.pendingEmail}. Open it on this or any other device " +
+            "to finish creating your account.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = LocalFiberIrcColors.current.textPrimary,
+        textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().testTag("signupWaiting"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text("We sent a confirmation link to", style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
-        Text(state.pendingEmail, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        Text(
-            if (state.verificationPhase == VerificationPhase.MANUAL_SIGN_IN) {
-                "Open the link on this or any other device. Once your email is confirmed, sign in with your new " +
-                    "username and password."
-            } else {
-                "Open the link on this or any other device. When you come back, IRC Fiber continues automatically."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-    }
+    )
     Button(
         onClick = viewModel::pollSignupNow,
         enabled = state.verificationPhase != VerificationPhase.MANUAL_SIGN_IN && !state.verificationChecking,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(top = 12.dp).testTag("signupCheck"),
+        modifier = Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).padding(top = Grid.margin).testTag("signupCheck"),
     ) { Text("Check verification") }
-    OutlinedButton(
+    TextButton(
         onClick = viewModel::editSignupDetails,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("signupEdit"),
+        modifier = Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).testTag("signupEdit"),
     ) { Text("Edit details") }
     TextButton(
         onClick = viewModel::showSignIn,

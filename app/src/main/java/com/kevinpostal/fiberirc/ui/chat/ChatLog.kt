@@ -4,6 +4,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -69,6 +70,8 @@ fun ChatLog(
     canPage: Boolean,
     modifier: Modifier = Modifier,
     state: LazyListState = rememberLazyListState(),
+    /** Height of what floats over the log's end (the composer and the tab bar): the last row rests above it. */
+    bottomInset: Dp = 0.dp,
     flashKey: String? = null,
     onNearTop: () -> Unit = {},
     onMarkRead: () -> Unit = {},
@@ -91,7 +94,7 @@ fun ChatLog(
         derivedStateOf {
             val info = state.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            last.index == info.totalItemsCount - 1 && (last.offset + last.size - info.viewportEndOffset) < nearBottomPx
+            last.index == info.totalItemsCount - 1 && (last.offset + last.size - (info.viewportEndOffset - info.afterContentPadding)) < nearBottomPx
         }
     }
     val isNearTop by remember {
@@ -118,6 +121,10 @@ fun ChatLog(
         if (canPage) snapshotFlow { isNearTop }.distinctUntilChanged().filter { it }.collect { currentNearTop() }
     }
 
+    // The composer grew, the keyboard came or went: the newest row stays in view.
+    LaunchedEffect(bottomInset) {
+        if (sticksToBottom && rows.isNotEmpty()) state.scrollToItem(rows.size)
+    }
     // Follow appends: to the bottom when stuck there, else count them for the bottom bar.
     LaunchedEffect(rows) {
         val old = previousRows
@@ -162,7 +169,7 @@ fun ChatLog(
     BoxWithConstraints(modifier.fillMaxSize()) {
         val containerWidth = maxWidth
         val artHeaderStyle = remember { ChatRowStyle.chatTextStyle(mono = true, bold = true, scale = 1.0) }
-        LazyColumn(Modifier.fillMaxSize(), state = state) {
+        LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = bottomInset)) {
             item(key = "historyHeader", contentType = "historyHeader") { HistoryHeader(header, style) }
             itemsIndexed(rows, key = { i, _ -> keys[i] }, contentType = { _, row -> row::class.simpleName }) { _, row ->
                 when (row) {
@@ -233,7 +240,7 @@ fun ChatLog(
                     scope.launch { if (rows.isNotEmpty()) state.animateScrollToItem(rows.size) }
                     onMarkRead()
                 },
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset),
             )
         }
     }

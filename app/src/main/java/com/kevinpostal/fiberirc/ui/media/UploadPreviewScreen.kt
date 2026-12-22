@@ -13,30 +13,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.kevinpostal.fiberirc.data.media.FiberImageLoader
 import com.kevinpostal.fiberirc.data.media.Upload
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavDoneButton
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
@@ -45,7 +39,6 @@ import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
  * (a video's frame, a PDF's first page, else the type icon), name, size and date, with Share (the link) and Delete.
  * No in-app playback.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UploadPreviewScreen(upload: Upload, onClose: () -> Unit, onDelete: () -> Unit) {
     Dialog(
@@ -56,21 +49,11 @@ fun UploadPreviewScreen(upload: Upload, onClose: () -> Unit, onDelete: () -> Uni
         val context = LocalContext.current
         val density = LocalDensity.current.density
         val shape = RoundedCornerShape(MediaPreviewRadius)
-        Scaffold(
-            containerColor = c.groupedBackground,
-            topBar = {
-                TopAppBar(
-                    title = { Text(upload.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) },
-                    navigationIcon = {
-                        IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Close", tint = c.link) }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = c.groupedBackground, titleContentColor = c.heading),
-                )
-            },
-        ) { padding ->
+        Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
+            NavBar(title = upload.name, trailing = { NavDoneButton(onClose) })
             // Gaps as iOS's UploadPreviewViewController: box, margin, name, gutter, detail, margin, buttons.
             Column(
-                Modifier.padding(padding).fillMaxSize().padding(horizontal = Grid.section),
+                Modifier.fillMaxSize().padding(horizontal = Grid.section),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -87,8 +70,12 @@ fun UploadPreviewScreen(upload: Upload, onClose: () -> Unit, onDelete: () -> Uni
                 )
                 Spacer(Modifier.height(Grid.margin))
                 Row(horizontalArrangement = Arrangement.spacedBy(Grid.section)) {
-                    TextButton(onClick = { context.startActivity(shareLink(upload.url)) }) { Text("Share", color = c.link) }
-                    TextButton(onClick = onDelete) { Text("Delete", color = c.offlineError) }
+                    TextButton(onClick = { context.startActivity(shareLink(upload.url)) }, modifier = Modifier.testTag("uploadPreviewShare")) {
+                        Text("Share")
+                    }
+                    TextButton(destructive = true, onClick = onDelete, modifier = Modifier.testTag("uploadPreviewDelete")) {
+                        Text("Delete")
+                    }
                 }
             }
         }

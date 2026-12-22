@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.SmartDisplay
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import com.kevinpostal.fiberirc.BuildConfig
+import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
 import com.kevinpostal.fiberirc.data.irc.InlineMedia
 import com.kevinpostal.fiberirc.data.irc.MediaItem
 import com.kevinpostal.fiberirc.data.media.FiberImageLoader
@@ -192,7 +192,7 @@ private fun ImagePreview(item: MediaItem, textWidth: Dp, siteBase: String, onOpe
         is AsyncImagePainter.State.Error ->
             PreviewBox(imageWidth, Grid.tapTarget, { onOpen(item) }, label) { Placeholder(isYouTube) }
         else -> PreviewBox(imageWidth, InlineMedia.MAX_IMAGE_HEIGHT.dp, { onOpen(item) }, label) {
-            CircularProgressIndicator(Modifier.size(20.dp), color = c.textTertiary, strokeWidth = 2.dp)
+            CircularProgressIndicator(Modifier.size(20.dp), color = c.textTertiary)
         }
     }
     CaptionText(caption, textWidth)
@@ -247,7 +247,7 @@ private fun PastePreview(item: MediaItem.Paste, textWidth: Dp, media: MediaApi, 
         }
         PasteContent.Loading -> {
             PreviewBox(textWidth, boxHeight(InlineMedia.PASTE_PREVIEW_LINES), { onOpen(item) }, "Text snippet") {
-                CircularProgressIndicator(Modifier.size(20.dp), color = c.textTertiary, strokeWidth = 2.dp)
+                CircularProgressIndicator(Modifier.size(20.dp), color = c.textTertiary)
             }
             CaptionText(InlineMedia.caption(item, null), textWidth)
         }

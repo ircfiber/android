@@ -237,7 +237,7 @@ class AppUpdatesE2eTest {
         assertEquals(UpdateState.Available(PLAY_FLEXIBLE), updates.state.value)
         assertEquals("play:$AVAILABLE_CODE", prefs.getString(AppUpdates.KEY_LAST_OFFERED_RELEASE, null))
         assertEquals(T0 + 20 * HOUR, prefs.getLong(AppUpdates.KEY_LAST_OFFERED_AT, 0))
-        awaitRowStatus("Build $AVAILABLE_CODE available")
+        awaitRowStatus("Update available")
 
         clock.set(T0 + 25 * HOUR)
         foregroundAgain()
@@ -252,7 +252,7 @@ class AppUpdatesE2eTest {
         screenshot("settings-draft-available")
         tapLater()
         compose.onNode(hasSetTextAction()).assert(hasText(SEARCH_DRAFT))
-        awaitRowStatus("Build $AVAILABLE_CODE available")
+        awaitRowStatus("Update available")
         assertEquals(T0 + 25 * HOUR, prefs.getLong(AppUpdates.KEY_LAST_OFFERED_AT, 0))
         screenshot("settings-draft-after-later")
         assertFalse(onMain { fake.isConfirmationDialogVisible })
@@ -274,8 +274,11 @@ class AppUpdatesE2eTest {
         session.transport.feed(":server 001 tester :Welcome")
         compose.waitUntil(TIMEOUT) { session.transport.sentLines.any { it.startsWith("JOIN #general") } }
         session.transport.feed(":tester!u@h JOIN #general")
-        compose.waitUntil(TIMEOUT) { exists(hasContentDescription("Message") and hasSetTextAction()) }
-        compose.onNode(hasContentDescription("Message") and hasSetTextAction()).performTextInput(CHAT_DRAFT)
+        val channel = hasContentDescription("#general") and hasAnyAncestor(hasTestTag("bufferList"))
+        compose.waitUntil(TIMEOUT) { exists(channel) }
+        compose.onAllNodes(channel).onFirst().performClick()
+        compose.waitUntil(TIMEOUT) { exists(hasContentDescription("Message #general") and hasSetTextAction()) }
+        compose.onNode(hasContentDescription("Message #general") and hasSetTextAction()).performTextInput(CHAT_DRAFT)
         hideKeyboard()
 
         onMain { fake.setUpdateAvailable(AVAILABLE_CODE) }
@@ -285,7 +288,7 @@ class AppUpdatesE2eTest {
         awaitDialog(updates, UpdateTexts.AVAILABLE_TITLE)
         screenshot("chat-draft-available")
         tapLater()
-        compose.onNode(hasContentDescription("Message") and hasSetTextAction()).assert(hasText(CHAT_DRAFT))
+        compose.onNode(hasContentDescription("Message #general") and hasSetTextAction()).assert(hasText(CHAT_DRAFT))
         screenshot("chat-draft-after-later")
 
         clock.set(T0 + 25 * HOUR + MINUTE)
@@ -491,14 +494,14 @@ class AppUpdatesE2eTest {
         screenshot("play-listing-open-error")
         acknowledge()
         assertEquals(UpdateState.Available(PLAY_LISTING), updates.state.value)
-        awaitRowStatus("Build $AVAILABLE_CODE available")
+        awaitRowStatus("Update available")
         assertEquals(0, apkLookups.get())
     }
 
     /**
-     * Play errors are unavailable, never an APK: a failing info query is silent automatically and "Couldn't check"
-     * manually; a Play error on Update's fresh query is an install error that keeps the release available. Nothing
-     * reads GitHub or opens a link.
+     * Play errors are unavailable, never an APK: a failing info query leaves the row silent automatically, and
+     * manually the result dialog says so while the row stays silent; a Play error on Update's fresh query is an
+     * install error that keeps the release available. Nothing reads GitHub or opens a link.
      */
     @Test
     fun playQueryErrorsAreUnavailableAndNeverFallBackToApk() {
@@ -520,7 +523,8 @@ class AppUpdatesE2eTest {
         assertAcknowledgeOnly()
         screenshot("play-check-failed")
         acknowledge()
-        awaitRowStatus("Couldn't check")
+        compose.waitUntil(TIMEOUT) { exists(hasTestTag(CHECK_FOR_UPDATES_TAG) and hasClickAction()) }
+        compose.onNode(hasText("Couldn't check")).assertDoesNotExist()
 
         onMain { fake.setInstallErrorCode(InstallErrorCode.NO_ERROR) }
         tapCheckForUpdates()
@@ -588,7 +592,7 @@ class AppUpdatesE2eTest {
         screenshot("apk-open-error")
         acknowledge()
         assertEquals(UpdateState.Available(APK_RELEASE), updates.state.value)
-        awaitRowStatus("Version $AVAILABLE_NAME available")
+        awaitRowStatus("Update available")
 
         tapCheckForUpdates()
         awaitDialog(updates, UpdateTexts.AVAILABLE_TITLE)
@@ -597,8 +601,8 @@ class AppUpdatesE2eTest {
     }
 
     /**
-     * APK results without an Update action: offline is silent automatically and "Couldn't check" manually (not up
-     * to date); a newer release needing a newer Android API says so, offers no Update, and opens nothing.
+     * APK results without an Update action: offline stays row-silent automatically and manually (not up to date);
+     * a newer release needing a newer Android API says so, offers no Update, and opens nothing.
      */
     @Test
     fun apkOfflineAndUnsupportedOsGiveManualResultsWithoutUpdate() {
@@ -617,7 +621,8 @@ class AppUpdatesE2eTest {
         assertAcknowledgeOnly()
         screenshot("apk-offline")
         acknowledge()
-        awaitRowStatus("Couldn't check")
+        compose.waitUntil(TIMEOUT) { exists(hasTestTag(CHECK_FOR_UPDATES_TAG) and hasClickAction()) }
+        compose.onNode(hasText("Couldn't check")).assertDoesNotExist()
 
         github.offline = false
         github.minSdk = Build.VERSION.SDK_INT + 1

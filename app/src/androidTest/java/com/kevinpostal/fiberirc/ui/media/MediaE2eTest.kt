@@ -16,7 +16,9 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -115,8 +117,10 @@ class MediaE2eTest {
         session.transport.feed(":server 001 tester :Welcome")
         compose.waitUntil(timeoutMillis = 5_000) { session.sent().any { it.startsWith("JOIN #general") } }
         session.transport.feed(":tester!u@h JOIN #general")
+        waitForDescription("#general")
+        compose.onAllNodesWithContentDescription("#general").onFirst().performClick()
         compose.waitUntil(timeoutMillis = 5_000) {
-            compose.onAllNodesWithContentDescription("Message").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithContentDescription("Message #general").fetchSemanticsNodes().isNotEmpty()
         }
         session.transport.clearSent()
         return session
@@ -174,15 +178,15 @@ class MediaE2eTest {
         )
 
         compose.onNodeWithContentDescription("Image: cat.png").performClick()
-        waitForText("Done", timeout = 10_000)
+        waitForDescription("Save to Photos", timeout = 10_000)
         // Save is enabled once the viewer has the image's bytes (Loaded.Bytes), i.e. it really loaded.
         compose.waitUntil(timeoutMillis = 10_000) {
             runCatching { compose.onNodeWithContentDescription("Save to Photos").assertIsEnabled() }.isSuccess
         }
         assertTrue(compose.onAllNodesWithText("Couldn't load the image.", substring = true).fetchSemanticsNodes().isEmpty())
 
-        compose.onNodeWithText("Done").performClick()
-        waitGone("Done")
+        compose.onNodeWithTag("imageViewerDone").performClick()
+        compose.waitUntil { compose.onAllNodesWithContentDescription("Save to Photos").fetchSemanticsNodes().isEmpty() }
     }
 
     /**
@@ -195,11 +199,12 @@ class MediaE2eTest {
         val picked = File(app.cacheDir, "report.txt").apply { writeText("hello upload") }
         val pickers = FakePickers().apply { result = Uri.fromFile(picked) }
         val uploadedUrl = "$base/uploads/notes.txt"
-        server.on(
-            "POST",
-            "/api/upload",
-            body = """{"id":"up1","url":"$uploadedUrl","pageUrl":"$uploadedUrl","name":"notes.txt","size":12}""",
-        )
+        server.onEach("POST", "/api/upload") {
+            // Stall the upload so the composer's progress shows before the link is sent.
+            Thread.sleep(1_000)
+            MockResponse().setResponseCode(200)
+                .setBody("""{"id":"up1","url":"$uploadedUrl","pageUrl":"$uploadedUrl","name":"notes.txt","size":12}""")
+        }
         val session = startSession(pickers)
 
         openUploadSheet()
@@ -210,8 +215,15 @@ class MediaE2eTest {
         compose.onNode(hasSetTextAction() and hasText("Add a message")).performTextInput("here it is")
         compose.onNodeWithText("Send").performClick()
 
-        compose.waitUntil(timeoutMillis = 10_000) { session.sent().any { it == "PRIVMSG #general :here it is $uploadedUrl" } }
+        // The confirm sheet closes at once; the upload's progress shows in the composer until the link is sent.
         waitGone("Upload")
+        waitForText("Uploading notes.txt…")
+        compose.onNodeWithTag("uploadProgress").assertExists()
+
+        compose.waitUntil(timeoutMillis = 10_000) { session.sent().any { it == "PRIVMSG #general :here it is $uploadedUrl" } }
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithTag("uploadProgress").fetchSemanticsNodes().isEmpty()
+        }
 
         val request = requests("POST", "/api/upload").single()
         val contentType = request.getHeader("Content-Type").orEmpty()
@@ -225,6 +237,33 @@ class MediaE2eTest {
         assertTrue(file.headers, file.headers.contains("filename=\"notes.txt\""))
         assertTrue(file.headers, file.headers.contains("Content-Type: text/plain"))
         assertEquals("hello upload", file.body)
+    }
+
+    /**
+     * A failed upload closes the confirm sheet at once and shows "Upload failed": Try Again reposts the same
+     * multipart, Cancel drops it without sending anything to the channel.
+     */
+    @Test
+    fun failedUploadShowsRetryAlert() {
+        val picked = File(app.cacheDir, "doomed.txt").apply { writeText("doomed") }
+        val pickers = FakePickers().apply { result = Uri.fromFile(picked) }
+        server.on("POST", "/api/upload", code = 500, body = """{"error":"boom"}""")
+        val session = startSession(pickers)
+
+        openUploadSheet()
+        compose.onNodeWithText("Choose Document").performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { pickers.launched.isNotEmpty() }
+        waitForText("Upload")
+        compose.onNodeWithText("Send").performClick()
+
+        waitGone("Upload")
+        waitForText("Upload failed")
+        compose.onNodeWithText("Try Again").performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { requests("POST", "/api/upload").size == 2 }
+        waitForText("Upload failed")
+        compose.onNodeWithText("Cancel").performClick()
+        waitGone("Upload failed")
+        assertTrue(session.sent().none { it.startsWith("PRIVMSG") })
     }
 
     /**
@@ -265,12 +304,12 @@ class MediaE2eTest {
         assertTrue(compose.onAllNodesWithText("Share").fetchSemanticsNodes().isEmpty())
 
         compose.onNodeWithContentDescription("cat.png").performClick()
-        waitForText("Done")
+        waitForDescription("Save to Photos")
         compose.waitUntil(timeoutMillis = 10_000) {
             runCatching { compose.onNodeWithContentDescription("Save to Photos").assertIsEnabled() }.isSuccess
         }
-        compose.onNodeWithText("Done").performClick()
-        waitGone("Done")
+        compose.onNodeWithTag("imageViewerDone").performClick()
+        compose.waitUntil { compose.onAllNodesWithContentDescription("Save to Photos").fetchSemanticsNodes().isEmpty() }
         // Back on File Uploads, the image is still listed.
         waitForDescription("cat.png")
     }
@@ -288,7 +327,7 @@ class MediaE2eTest {
         )
         val session = startSession()
 
-        compose.onNodeWithContentDescription("Message").performTextInput("/paste print(1)")
+        compose.onNodeWithContentDescription("Message #general").performTextInput("/paste print(1)")
         compose.onNodeWithTag("sendButton").performClick()
         waitForText("Text Snippet")
         compose.onNode(hasSetTextAction() and hasText("print(1)")).assertExists()

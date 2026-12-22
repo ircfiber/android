@@ -1,17 +1,14 @@
 package com.kevinpostal.fiberirc.ui.management
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -20,10 +17,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.testTag
 import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.WhoisInfo
+import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
+import com.kevinpostal.fiberirc.ui.components.NavDoneButton
+import com.kevinpostal.fiberirc.ui.settings.SettingsRow
+import com.kevinpostal.fiberirc.ui.settings.SettingsScaffold
+import com.kevinpostal.fiberirc.ui.settings.settingsSection
 import com.kevinpostal.fiberirc.ui.shell.AppRouter
+import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.shell.BufferLink
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import java.time.ZoneId
@@ -66,7 +69,7 @@ private sealed interface WhoisRow {
 }
 
 /**
- * IRCCloud's Whois screen (ports `WhoisViewController`): a spinner while `WHOIS` runs, then the answer in sections —
+ * IRCCloud's Whois screen (ports `WhoisViewController`): a spinner while `WHOIS` runs, then the answer in cards —
  * Real Name, Host, Account, Server, Channels (tap one to open it, or join it), Idle, Signed On, Away, the IRC
  * Operator and Secure Connection flags — and Send a Message. A nick that isn't online reads "No such nick".
  * [networkKey] is the session's key for [client] (`IrcSessionManager.networkKey`); null (no session) hides Send a
@@ -88,57 +91,62 @@ fun WhoisScreen(client: IrcClient, nick: String, networkKey: String?, onClose: (
         AppRouter.open(link)
     }
 
-    ManagementScaffold(
+    SettingsScaffold(
         title = shown?.takeIf { it.error == null }?.nick ?: nick,
-        actions = { BarButton("Done", onClick = onClose) },
-    ) { padding ->
-        when {
-            shown == null -> LoadingIndicator(Modifier.padding(padding))
-            shown.error != null -> StatusMessage(WhoisText.errorText(shown.error), Modifier.padding(padding))
-            else -> {
-                val sections = remember(shown, networkKey) { sections(shown, networkKey != null) }
-                LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-                    for ((title, rows) in sections) {
-                        if (title != null) item { SectionHeader(title) }
-                        for (row in rows) item {
+        onBack = onClose,
+        navigation = { },
+        actions = { NavDoneButton(onClose, label = "Done") },
+        message = shown?.error?.let(WhoisText::errorText),
+    ) {
+        val answer = shown
+        if (answer == null) {
+            settingsSection(
+                key = "loading",
+                rows = listOf(
+                    {
+                        Box(Modifier.fillMaxWidth().padding(vertical = Grid.section), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    },
+                ),
+            )
+        } else if (answer.error == null) {
+            for ((index, entry) in sections(answer, networkKey != null).withIndex()) {
+                val (title, rows) = entry
+                settingsSection(
+                    key = "s$index",
+                    header = title,
+                    rows = rows.map { row ->
+                        {
                             when (row) {
-                                is WhoisRow.Value -> ListItem(
-                                    headlineContent = { Text(row.text) },
-                                    supportingContent = row.detail?.let { d -> { Text(d) } },
+                                is WhoisRow.Value -> SettingsRow(row.text, subtitle = row.detail)
+                                is WhoisRow.Flag -> SettingsRow(
+                                    row.text,
+                                    leading = { Icon(row.icon, contentDescription = null, tint = colors.textSecondary) },
                                 )
-                                is WhoisRow.Flag -> ListItem(
-                                    headlineContent = { Text(row.text) },
-                                    leadingContent = { Icon(row.icon, contentDescription = null) },
+                                is WhoisRow.Channel -> SettingsRow(
+                                    row.name,
+                                    onClick = if (networkKey == null) null else {
+                                        {
+                                            open(
+                                                if (client.buffer(row.name)?.joined == true) BufferLink.Buffer(networkKey, row.name)
+                                                else BufferLink.Join(client.settings.networkId, row.name),
+                                            )
+                                        }
+                                    },
+                                    trailing = { Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.textTertiary) },
                                 )
-                                is WhoisRow.Channel -> ListItem(
-                                    headlineContent = { Text(row.name) },
-                                    trailingContent = {
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-                                    },
-                                    modifier = if (networkKey == null) Modifier else Modifier.clickable {
-                                        open(
-                                            if (client.buffer(row.name)?.joined == true) BufferLink.Buffer(networkKey, row.name)
-                                            else BufferLink.Join(client.settings.networkId, row.name),
-                                        )
-                                    },
-                                )
-                                WhoisRow.SendMessage -> ListItem(
-                                    headlineContent = {
-                                        Text(
-                                            "Send a Message",
-                                            color = colors.link,
-                                            textAlign = TextAlign.Center,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    },
-                                    modifier = Modifier.clickable {
-                                        if (networkKey != null) open(BufferLink.Buffer(networkKey, nick))
-                                    },
+                                WhoisRow.SendMessage -> SettingsRow(
+                                    "Send a Message",
+                                    modifier = Modifier.testTag("whoisSendMessage"),
+                                    titleColor = colors.link,
+                                    centered = true,
+                                    onClick = { if (networkKey != null) open(BufferLink.Buffer(networkKey, nick)) },
                                 )
                             }
                         }
-                    }
-                }
+                    },
+                )
             }
         }
     }

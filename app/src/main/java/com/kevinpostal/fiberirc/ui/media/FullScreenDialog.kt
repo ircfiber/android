@@ -5,8 +5,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
 /**
- * A screen presented over whatever shows it (a UIKit modal in a navigation controller): full-bleed, its own back
- * handling via [onDismiss]. Composition locals (theme, colours) carry through.
+ * A full-bleed modal over whatever shows it (a UIKit `.fullScreenCover`): its own back handling via [onDismiss].
+ * The image viewer presents itself in this; sheets use a PageSheet. Composition locals (theme, colours) carry through.
  */
 @Composable
 internal fun FullScreenDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {

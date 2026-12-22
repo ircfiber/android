@@ -15,39 +15,30 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -59,59 +50,63 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.DropdownMenu
+import com.kevinpostal.fiberirc.ui.components.DropdownMenuItem
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.NavBackButton
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.Separator
+import com.kevinpostal.fiberirc.ui.components.Switch
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.theme.Corners
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
 // Look shared by the Settings screens (ports `SettingsStyle` + `SettingsTableViewController`): inset grouped
 // cards on the grouped background at the grid margin, header/footer text on the rows' text edge.
 
-/** A Settings screen: title bar with Back (and the system back gesture), optional pull-to-refresh, grouped list. */
+/**
+ * A Settings screen: the navigation bar with Back (and the system back gesture), optional pull-to-refresh, and the
+ * grouped list, which scrolls under the tab bar. A sheet passes its own [navigation] (✕ or ✓) and [actions].
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScaffold(
     title: String,
     onBack: () -> Unit,
-    actions: @Composable RowScope.() -> Unit = {},
+    navigation: @Composable RowScope.() -> Unit = { NavBackButton(onBack) },
+    actions: (@Composable RowScope.() -> Unit)? = null,
+    below: (@Composable ColumnScope.() -> Unit)? = null,
     refreshing: Boolean? = null,
     onRefresh: () -> Unit = {},
     message: String? = null,
     content: LazyListScope.() -> Unit,
 ) {
-    val c = LocalFiberIrcColors.current
     BackHandler(onBack = onBack)
-    Scaffold(
-        containerColor = c.groupedBackground,
-        topBar = {
-            TopAppBar(
-                title = { Text(title) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-                actions = actions,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = c.groupedBackground,
-                    titleContentColor = c.heading,
-                    navigationIconContentColor = c.link,
-                    actionIconContentColor = c.link,
-                ),
-            )
-        },
-    ) { padding ->
+    Column(Modifier.fillMaxSize().background(LocalFiberIrcColors.current.groupedBackground)) {
+        NavBar(title, leading = navigation, trailing = actions, below = below)
         val list: @Composable () -> Unit = {
             Box(Modifier.fillMaxSize()) {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = Grid.margin, end = Grid.margin, bottom = Grid.section),
+                    modifier = Modifier.fillMaxSize().imePadding(),
+                    contentPadding = PaddingValues(
+                        start = Grid.margin,
+                        end = Grid.margin,
+                        bottom = Grid.section + LocalBottomBarInset.current,
+                    ),
                     content = content,
                 )
                 if (message != null) SettingsMessage(message)
             }
         }
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
             if (refreshing != null) {
                 PullToRefreshBox(isRefreshing = refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) { list() }
             } else {
@@ -142,28 +137,32 @@ fun LazyListScope.settingsSection(
         Column(Modifier.fillMaxWidth().padding(top = Grid.section)) {
             if (header != null) {
                 Text(
-                    header.uppercase(),
-                    color = c.textSecondary,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(start = Grid.margin, end = Grid.margin, bottom = Grid.unit * 2),
+                    header,
+                    color = c.sectionText,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(start = Grid.margin, end = Grid.margin, bottom = Grid.margin).semantics { heading() },
                 )
             }
-            if (rows.isNotEmpty()) {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.groupedCell)) {
-                    rows.forEachIndexed { i, row ->
-                        if (i > 0) HorizontalDivider(Modifier.padding(start = Grid.margin), color = c.border, thickness = 0.5.dp)
-                        row()
-                    }
-                }
-            }
+            if (rows.isNotEmpty()) GroupedCard(rows)
             if (footer != null) {
                 Text(
                     footer,
-                    color = footerColor ?: c.textSecondary,
+                    color = footerColor ?: c.sectionText,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(start = Grid.margin, end = Grid.margin, top = Grid.unit * 2),
                 )
             }
+        }
+    }
+}
+
+/** An inset grouped card: [rows] on the cell colour, separated by lines on the rows' text edges. */
+@Composable
+fun GroupedCard(rows: List<@Composable () -> Unit>, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().clip(Corners.card).background(LocalFiberIrcColors.current.groupedCell)) {
+        rows.forEachIndexed { i, row ->
+            if (i > 0) Separator(start = Grid.margin, end = Grid.margin)
+            row()
         }
     }
 }
@@ -189,7 +188,7 @@ fun SettingsRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = Grid.tapTarget)
+            .heightIn(min = 52.dp)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = Grid.margin, vertical = Grid.gutter),
         verticalAlignment = Alignment.CenterVertically,
@@ -209,11 +208,11 @@ fun SettingsRow(
             Text(
                 value,
                 color = valueColor ?: c.textSecondary,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.End,
-                modifier = Modifier.padding(start = Grid.gutter).weight(1f, fill = false),
+                modifier = Modifier.padding(start = Grid.gutter).widthIn(max = 230.dp),
             )
         }
         if (trailing != null) {
@@ -250,15 +249,15 @@ fun SwipeActionRow(label: String, color: Color, enabled: Boolean = true, onSwipe
 
 /** A row with a switch; flipping it calls [onChange]. The switch always shows the model's value. */
 @Composable
-fun SettingsSwitchRow(title: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    val c = LocalFiberIrcColors.current
+fun SettingsSwitchRow(
+    title: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    tint: Color = LocalFiberIrcColors.current.accent,
+    onChange: (Boolean) -> Unit,
+) {
     SettingsRow(title = title, onClick = if (enabled) ({ onChange(!checked) }) else null) {
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            enabled = enabled,
-            colors = SwitchDefaults.colors(checkedTrackColor = c.accent),
-        )
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled, tint = tint)
     }
 }
 
@@ -278,8 +277,8 @@ internal fun <T> PopUpRow(
     SettingsRow(title, modifier = modifier, onClick = { open = true }) {
         Box {
             TextButton(onClick = { open = true }) {
-                Text(label(selected), color = c.link)
-                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = c.link)
+                Text(label(selected))
+                Icon(Icons.Rounded.UnfoldMore, contentDescription = null, modifier = Modifier.size(18.dp))
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for (option in options) {
@@ -287,10 +286,10 @@ internal fun <T> PopUpRow(
                         text = {
                             Column {
                                 Text(label(option))
-                                subtitle(option)?.let { Text(it, color = c.textSecondary, fontSize = 12.sp) }
+                                subtitle(option)?.let { Text(it, color = c.textSecondary, style = MaterialTheme.typography.labelMedium) }
                             }
                         },
-                        trailingIcon = if (option == selected) ({ Icon(Icons.Filled.Check, contentDescription = "Selected") }) else null,
+                        leadingIcon = { if (option == selected) Icon(Icons.Rounded.Check, contentDescription = "Selected") },
                         onClick = {
                             open = false
                             if (option != selected) choose(option)
@@ -333,7 +332,7 @@ fun ErrorDialog(state: AlertState) {
     AlertDialog(
         onDismissRequest = state::dismiss,
         title = { Text(alert.title) },
-        text = alert.message?.let { { Text(it) } },
+        text = alert.message?.let { { AlertMessage(it) } },
         confirmButton = { TextButton(onClick = state::dismiss) { Text("OK") } },
     )
 }
@@ -344,14 +343,13 @@ data class Confirmation(val title: String, val message: String?, val button: Str
 @Composable
 fun ConfirmDialog(confirmation: Confirmation?, onDismiss: () -> Unit) {
     confirmation ?: return
-    val c = LocalFiberIrcColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(confirmation.title) },
-        text = confirmation.message?.let { { Text(it) } },
+        text = confirmation.message?.let { { AlertMessage(it) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         confirmButton = {
-            TextButton(onClick = { onDismiss(); confirmation.perform() }) { Text(confirmation.button, color = c.error) }
+            TextButton(onClick = { onDismiss(); confirmation.perform() }, destructive = true) { Text(confirmation.button) }
         },
     )
 }

@@ -1,17 +1,8 @@
 package com.kevinpostal.fiberirc.ui.management
 
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -20,7 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.testTag
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
@@ -28,6 +19,15 @@ import com.kevinpostal.fiberirc.data.prefs.AccountSettingsStore
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore.Key
 import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.NavDoneButton
+import com.kevinpostal.fiberirc.ui.components.SegmentedControl
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.settings.SettingsScaffold
+import com.kevinpostal.fiberirc.ui.settings.SettingsSwitchRow
+import com.kevinpostal.fiberirc.ui.settings.settingsSection
+import com.kevinpostal.fiberirc.ui.theme.Grid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -75,8 +75,8 @@ object DisplayOptions {
  * Display Options (IRCCloud `DisplayOptionsViewController`), from the gear menu and a joined channel's drawer menu: the
  * account's Show Avatars and Show Timestamps (shared with Settings → Display), then this channel's or conversation's
  * own settings ([BufferPrefsStore], shared with the web's channel menu) and its notifications. Every switch applies at
- * once and saves; a failed save reverts it (the stores revert, the switches follow their flows) and says why.
- * The buffer sections show only for a channel or conversation on an account network.
+ * once and saves; a failed save says why. The buffer sections show only for a channel or conversation on an account
+ * network.
  */
 @Composable
 fun DisplayOptionsScreen(
@@ -114,42 +114,55 @@ fun DisplayOptionsScreen(
 
     fun saveBuffer(changes: Map<Key, Boolean>) = save { bufferPrefs.set(changes, networkId, buffer.name) }
 
-    ManagementScaffold(title = "Display Options", navigation = { BarButton("Done", onClick = onClose) }) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            item { SectionHeader("Everywhere") }
-            item {
-                ToggleRow("Show Avatars", display.showUserIcons) { on ->
-                    save { accountSettings.updateDisplay { it.copy(showUserIcons = on) } }
-                }
-            }
-            item {
-                ToggleRow("Show Timestamps", display.showTimestamps) { on ->
-                    save { accountSettings.updateDisplay { it.copy(showTimestamps = on) } }
-                }
-            }
-            if (showBuffer) {
-                item { SectionHeader(if (buffer.kind == IrcBufferKind.CHANNEL) "This Channel" else "This Conversation") }
-                for (t in DisplayOptions.bufferToggles) {
-                    item {
+    SettingsScaffold(
+        title = "Display Options",
+        onBack = onClose,
+        navigation = { NavDoneButton(onClose, modifier = Modifier.testTag("displayOptionsDone")) },
+    ) {
+        settingsSection(
+            key = "everywhere",
+            header = "Everywhere",
+            rows = listOf(
+                {
+                    SettingsSwitchRow("Show Avatars", display.showUserIcons) { on ->
+                        save { accountSettings.updateDisplay { it.copy(showUserIcons = on) } }
+                    }
+                },
+                {
+                    SettingsSwitchRow("Show Timestamps", display.showTimestamps) { on ->
+                        save { accountSettings.updateDisplay { it.copy(showTimestamps = on) } }
+                    }
+                },
+            ),
+        )
+        if (showBuffer) {
+            settingsSection(
+                key = "buffer",
+                header = if (buffer.kind == IrcBufferKind.CHANNEL) "This Channel" else "This Conversation",
+                rows = DisplayOptions.bufferToggles.map { t ->
+                    {
                         val value = effective(t.key)
-                        ToggleRow(t.title, if (t.inverted) !value else value) { on -> saveBuffer(DisplayOptions.changes(t, on)) }
+                        SettingsSwitchRow(t.title, if (t.inverted) !value else value) { on -> saveBuffer(DisplayOptions.changes(t, on)) }
                     }
-                }
-                item { SectionHeader("Notifications") }
-                item {
-                    val current = DisplayOptions.Notifications.of(effective(Key.MUTE), effective(Key.NOTIFY_ALL))
-                    val all = DisplayOptions.Notifications.entries
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        all.forEachIndexed { i, n ->
-                            SegmentedButton(
-                                selected = n == current,
-                                onClick = { if (n != current) saveBuffer(n.changes) },
-                                shape = SegmentedButtonDefaults.itemShape(i, all.size),
-                            ) { Text(n.title) }
-                        }
-                    }
-                }
-            }
+                },
+            )
+            settingsSection(
+                key = "notifications",
+                header = "Notifications",
+                rows = listOf(
+                    {
+                        val current = DisplayOptions.Notifications.of(effective(Key.MUTE), effective(Key.NOTIFY_ALL))
+                        val all = DisplayOptions.Notifications.entries
+                        SegmentedControl(
+                            all.map { it.title },
+                            all.indexOf(current),
+                            { i -> saveBuffer(all[i].changes) },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter)
+                                .testTag("displayOptions.notifications"),
+                        )
+                    },
+                ),
+            )
         }
     }
 
@@ -157,16 +170,8 @@ fun DisplayOptionsScreen(
         AlertDialog(
             onDismissRequest = { error = null },
             title = { Text("Couldn't save setting") },
-            text = { Text(message) },
+            text = { AlertMessage(message) },
             confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } },
         )
     }
-}
-
-@Composable
-private fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
-    )
 }

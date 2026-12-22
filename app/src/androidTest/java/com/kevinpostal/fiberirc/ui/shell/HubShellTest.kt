@@ -154,6 +154,22 @@ class HubShellTest {
         compose.onNodeWithTag(tab.testTag).performClick()
     }
 
+    /** An unbound voice client has no snapshot. Exercise the actual loaded, empty room list. */
+    private fun openEmptyVoice(session: TestSession) {
+        server.on(
+            "GET", "/api/voice",
+            body = """{"version":1,"enabled":true,"available":true,"canManage":false,"revision":"1",
+                "limits":{"maxRoomCapacity":12,"maxParticipants":24},"defaultRoomId":"","rooms":[],"session":null}""",
+        )
+        compose.runOnUiThread { session.deps.voice.bind("u1") }
+        try {
+            openTab(HubTab.VOICE)
+            waitFor("loaded empty room directory") { compose.onAllNodesWithText("No voice rooms").fetchSemanticsNodes().isNotEmpty() }
+        } finally {
+            compose.runOnUiThread { session.deps.voice.unbind() }
+        }
+    }
+
     /** The app launches to the hub tabs: Home first, then People, Activity and Voice, each with its empty state. */
     @Test
     fun hubTabsShowInRailOrderWithEmptyStates() {
@@ -168,8 +184,7 @@ class HubShellTest {
         compose.onNodeWithText("Nobody here yet").assertExists()
         openTab(HubTab.ACTIVITY)
         compose.onNodeWithText("No mentions yet").assertExists()
-        openTab(HubTab.VOICE)
-        compose.onNodeWithText("No voice rooms").assertExists()
+        openEmptyVoice(session)
 
         // Back Home: the strip and the channels are still there.
         openTab(HubTab.HOME)
@@ -177,7 +192,7 @@ class HubShellTest {
         waitFor("home list") { hubRows("#random").fetchSemanticsNodes().isNotEmpty() }
     }
     /**
-     * The pitch's tap tour: the strip filters servers, one tap opens a row's thread, the stack survives
+     * The pitch's tap tour: the strip switches servers, one tap opens a row's thread, the stack survives
      * tab switches, People and Activity badge and open, and the Voice tab lists (empty here — no voice account).
      */
     @Test
@@ -188,17 +203,14 @@ class HubShellTest {
         session.registerOn(session.transports.getValue(settings2), "#lobby")
         waitFor("home list") { hubRows("#general").fetchSemanticsNodes().isNotEmpty() }
 
-        // The strip carries both servers; tapping one filters the list to it, tapping it again clears.
-        compose.onNode(
-            hasContentDescription("Second Net") and hasAnyAncestor(hasTestTag("serverStrip")),
-        ).performClick()
-        waitFor("filtered list") {
-            hubRows("#lobby").fetchSemanticsNodes().isNotEmpty() &&
-                hubRows("#general").fetchSemanticsNodes().isEmpty()
+        // The strip carries both servers; the list shows the selected one's channels only.
+        fun tile(name: String) = compose.onNode(hasContentDescription(name) and hasAnyAncestor(hasTestTag("serverStrip")))
+        assertEquals(0, hubRows("#lobby").fetchSemanticsNodes().size)
+        tile("Second Net").performClick()
+        waitFor("second server's list") {
+            hubRows("#lobby").fetchSemanticsNodes().isNotEmpty() && hubRows("#general").fetchSemanticsNodes().isEmpty()
         }
-        compose.onNode(
-            hasContentDescription("Second Net") and hasAnyAncestor(hasTestTag("serverStrip")),
-        ).performClick()
+        tile("Test Net").performClick()
         waitFor("home list") { hubRows("#general").fetchSemanticsNodes().isNotEmpty() }
 
         // One tap opens the thread; it survives a tab switch and Back returns to the list.
@@ -235,8 +247,7 @@ class HubShellTest {
         compose.onAllNodes(mention).onFirst().performClick()
         waitForTitle("#general")
 
-        openTab(HubTab.VOICE)
-        compose.onNodeWithText("No voice rooms").assertExists()
+        openEmptyVoice(session)
     }
 
     /**

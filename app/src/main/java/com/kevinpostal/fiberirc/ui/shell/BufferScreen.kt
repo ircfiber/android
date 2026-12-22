@@ -2,34 +2,19 @@ package com.kevinpostal.fiberirc.ui.shell
 
 import android.content.Context
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,16 +23,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
@@ -71,7 +54,15 @@ import com.kevinpostal.fiberirc.ui.chat.ChatRows
 import com.kevinpostal.fiberirc.ui.chat.ChatRowsInput
 import com.kevinpostal.fiberirc.ui.chat.historyHeaderState
 import com.kevinpostal.fiberirc.ui.chat.rememberChatRowStyle
-import com.kevinpostal.fiberirc.ui.theme.Grid
+import com.kevinpostal.fiberirc.ui.components.GlassBackdrop
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.LocalGlassBackdrop
+import com.kevinpostal.fiberirc.ui.components.NavBackButton
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavButton
+import com.kevinpostal.fiberirc.ui.components.glassBackdrop
+import com.kevinpostal.fiberirc.ui.components.itemOnScreen
+import com.kevinpostal.fiberirc.ui.components.rememberGlassBackdrop
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import java.time.Instant
 import kotlinx.coroutines.delay
@@ -93,10 +84,10 @@ class ChatSlots(
 )
 
 /**
- * The chat pane of the shell (the iOS chat navigation stack's root, `BufferViewController`): the title bar — menu
- * button (or Back in a thread), the buffer's name over its subtitle, quick-switch search and the members button —
- * then the message log ([ChatLog]) and the composer slot. The thread view is the same screen filtered to one
- * thread.
+ * The chat (iOS `BufferViewController`): the navigation bar — the channels button (or Back in a thread), the buffer's
+ * name over its subtitle, the members button — over the message log ([ChatLog]), which scrolls under the floating
+ * composer slot. A person's page shows it without the bar ([navigationBar]). The thread view is the same screen
+ * filtered to one thread. A long press on the channels button opens the quick switcher.
  */
 @Composable
 fun BufferScreen(
@@ -105,106 +96,67 @@ fun BufferScreen(
     deviceSettings: DeviceSettingsStore,
     moderation: ModerationController,
     slots: ChatSlots,
-    onQuickSwitch: () -> Unit,
-    onNavigateUp: (() -> Unit)? = null,
-    onShowMembers: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    navigationBar: Boolean = true,
+    onNavigateUp: () -> Unit = {},
+    onQuickSwitch: () -> Unit = {},
+    onShowMembers: () -> Unit = {},
 ) {
-    val c = LocalFiberIrcColors.current
     val shown = controller.current
-    Column(
-        modifier
-            .fillMaxSize()
-            .background(c.background)
-            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)),
-    ) {
-        TitleBar(controller, shown, onQuickSwitch, onNavigateUp, onShowMembers)
-        if (shown == null) {
-            Spacer(Modifier.weight(1f))
-            return@Column
-        }
+    Column(modifier.fillMaxSize().background(LocalFiberIrcColors.current.background)) {
+        if (navigationBar || controller.thread != null) ChatNavBar(controller, shown, onNavigateUp, onQuickSwitch, onShowMembers)
+        if (shown == null) return@Column
+        val backdrop = rememberGlassBackdrop()
+        val density = LocalDensity.current
+        var composerHeight by remember { mutableStateOf(0.dp) }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            ChatPane(controller, stores, deviceSettings, moderation, slots, shown)
+            Box(Modifier.fillMaxSize().glassBackdrop(backdrop)) {
+                ChatPane(controller, stores, deviceSettings, moderation, slots, shown, backdrop, bottomInset = composerHeight)
+            }
             TipCapsule(controller.tip, onDone = { controller.tip = null })
+            val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .onSizeChanged { composerHeight = with(density) { it.height.toDp() } }
+                    .padding(bottom = maxOf(keyboard, LocalBottomBarInset.current)),
+            ) {
+                CompositionLocalProvider(LocalGlassBackdrop provides backdrop) { slots.composer(shown, controller.thread) }
+            }
         }
-        slots.composer(shown, controller.thread)
     }
 }
 
 @Composable
-private fun TitleBar(
+private fun ChatNavBar(
     controller: ShellController,
     shown: ShownBuffer?,
+    onNavigateUp: () -> Unit,
     onQuickSwitch: () -> Unit,
-    onNavigateUp: (() -> Unit)?,
-    onShowMembers: (() -> Unit)?,
+    onShowMembers: () -> Unit,
 ) {
-    val c = LocalFiberIrcColors.current
     controller.manager.revision.collectAsState().value   // topic, state and member changes
     val thread = controller.thread
     val buffer = shown?.buffer
-    val client = shown?.client
     val (name, subtitle) = when {
         buffer == null -> "" to ""
         thread != null -> "Thread" to "in ${buffer.name}"
-        else -> buffer.name to subtitle(client!!, buffer)
+        else -> buffer.name to subtitle(shown.client, buffer)
     }
-    Column(Modifier.background(c.navBar).statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().height(Grid.tapTarget), verticalAlignment = Alignment.CenterVertically) {
-            when {
-                thread != null -> IconButton(onClick = controller::closeThread, modifier = Modifier.size(Grid.tapTarget)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = c.textSecondary)
-                }
-                onNavigateUp != null -> IconButton(onClick = onNavigateUp, modifier = Modifier.size(Grid.tapTarget).testTag("hubBack")) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = c.textSecondary)
-                }
-                !controller.docked -> MenuButton(controller.menuState, onClick = { controller.toggleDrawer(DrawerSide.LEFT) })
-                else -> Spacer(Modifier.width(Grid.tapTarget))
-            }
-            Column(
-                Modifier
-                    .weight(1f)
-                    .clickable(enabled = shown != null && thread == null) { titleTapped(controller, shown!!) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    name,
-                    color = c.heading,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("bufferTitle").semantics { heading() },
-                )
-                if (subtitle.isNotEmpty()) {
-                    Text(
-                        subtitle,
-                        color = c.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.testTag("bufferTitleSubtitle"),
-                    )
-                }
-            }
-            IconButton(onClick = onQuickSwitch, modifier = Modifier.size(Grid.tapTarget).testTag("quickSwitchButton")) {
-                Icon(Icons.Filled.Search, contentDescription = "Jump to channel", tint = c.textSecondary)
-            }
-            if (buffer?.kind == IrcBufferKind.CHANNEL && buffer.joined) {
-                IconButton(
-                    onClick = { (onShowMembers ?: { controller.toggleDrawer(DrawerSide.RIGHT) })() },
-                    modifier = Modifier.size(Grid.tapTarget).testTag("membersButton"),
-                ) {
-                    Icon(Icons.Filled.People, contentDescription = "Members", tint = c.textSecondary)
-                }
-            } else {
-                Spacer(Modifier.width(Grid.tapTarget))
-            }
-        }
-        HorizontalDivider(color = c.borderDark)
-    }
+    NavBar(
+        title = name,
+        subtitle = subtitle,
+        onTitleClick = if (shown != null && thread == null) ({ titleTapped(controller, shown) }) else null,
+        titleModifier = Modifier.testTag("bufferTitle"),
+        subtitleModifier = Modifier.testTag("bufferTitleSubtitle"),
+        leading = {
+            if (thread != null) NavBackButton(controller::closeThread)
+            else MenuButton(controller.menuState, onClick = onNavigateUp, onLongClick = onQuickSwitch)
+        },
+        trailing = if (thread == null && buffer?.kind == IrcBufferKind.CHANNEL && buffer.joined) {
+            { NavButton(Icons.Outlined.People, "Members", onShowMembers, Modifier.testTag("membersButton"), iconSize = 26.dp) }
+        } else null,
+    )
 }
 
 /** A channel's topic, the server buffer's connection state, a conversation partner's real name. */
@@ -241,6 +193,8 @@ private fun ChatPane(
     moderation: ModerationController,
     slots: ChatSlots,
     shown: ShownBuffer,
+    backdrop: GlassBackdrop,
+    bottomInset: Dp,
 ) {
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
@@ -289,16 +243,29 @@ private fun ChatPane(
         ownNick = client.nick,
         members = buffer.members,
     )
+    val listState = rememberLazyListState()
+    /** Where a row of the pressed message is on the screen: its preview of [url] when [preview], else the message. */
+    fun rowBounds(line: IrcLine, url: String?, preview: Boolean): Rect? {
+        val index = rows.indexOfFirst { row ->
+            when (row) {
+                is ChatRow.Media -> preview && row.parent === line && row.item.url == url
+                is ChatRow.Line -> !preview && row.line === line
+                is ChatRow.Art -> !preview && row.line === line
+                else -> false
+            }
+        }
+        // Item 0 is the history header; the log fills the recorded area.
+        return if (index < 0) null else listState.itemOnScreen(index + 1, backdrop.origin)
+    }
     val callbacks = ChatRowCallbacks(
         onLink = { link -> openLink(context, controller, client, link, device.openLinksInApp) },
         onOpenThread = controller::openThread,
         onReplyToSender = { controller.requestComposer(ComposerRequest.ReplyToSender(it)) },
         onTap = { focus.clearFocus() },
-        onLongPress = { line, url, preview -> menu.open(MessageMenuTarget(line, url, preview)) },
+        onLongPress = { line, url, preview -> menu.open(MessageMenuTarget(line, url, preview, rowBounds(line, url, preview))) },
         onToggleGroup = { id -> expanded = if (id in expanded) expanded - id else expanded + id },
     )
     // A search result: scroll to its row and flash it; a line no longer here (trimmed) scrolls to the bottom.
-    val listState = rememberLazyListState()
     var flashKey by remember(buffer) { mutableStateOf<String?>(null) }
     val reveal = controller.reveal
     LaunchedEffect(reveal, rows) {
@@ -323,6 +290,7 @@ private fun ChatPane(
         canPage = client.canRequestOlderHistory(buffer),
         modifier = Modifier.fillMaxSize(),
         state = listState,
+        bottomInset = bottomInset,
         flashKey = flashKey,
         onNearTop = { client.requestOlderHistory(buffer) },
         onMarkRead = {

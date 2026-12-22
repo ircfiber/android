@@ -4,18 +4,21 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -26,8 +29,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -203,7 +205,7 @@ class ShellE2eTest {
     private fun switcherRows(name: String) =
         compose.onAllNodes(hasText(name) and hasAnyAncestor(hasTestTag("quickSwitcher")))
 
-    /** Jump to channel: typing narrows the list, tapping a match shows it; Go opens the first match. */
+    /** Jump to channel, by a long press on the channels button: typing narrows the list, tapping a match shows it; Go opens the first match. */
     @Test
     fun quickSwitcherFiltersAndOpensPick() {
         val session = session("#general,#random")
@@ -211,7 +213,7 @@ class ShellE2eTest {
         session.register("#general", "#random")
         openThread("#general")
 
-        compose.onNodeWithTag("quickSwitchButton").performClick()
+        compose.onNodeWithTag("hubBack").performTouchInput { longClick() }
         compose.onNodeWithTag("quickSwitcher").assertExists()
         // Every buffer (the network's server buffer included) before any filter.
         assertEquals(1, switcherRows("#general").fetchSemanticsNodes().size)
@@ -224,16 +226,16 @@ class ShellE2eTest {
         waitForTitle("#random")
         waitFor("switcher closed") { compose.onAllNodesWithTag("quickSwitcher").fetchSemanticsNodes().isEmpty() }
 
-        compose.onNodeWithTag("quickSwitchButton").performClick()
+        compose.onNodeWithTag("hubBack").performTouchInput { longClick() }
         switcherField().performTextInput("gen")
         switcherField().performImeAction()
         waitForTitle("#general")
         waitFor("switcher closed") { compose.onAllNodesWithTag("quickSwitcher").fetchSemanticsNodes().isEmpty() }
     }
 
-    /** The members drawer lists the channel's NAMES, follows JOINs, and its user sheet opens a conversation. */
+    /** The members page lists the channel's NAMES, follows JOINs, and its user sheet opens a conversation. */
     @Test
-    fun membersDrawerListsMembersAndOpensConversation() {
+    fun membersPageListsMembersAndOpensConversation() {
         val session = session("#general")
         compose.setContent { SessionHost(session.deps, session.manager, session.sessionActions) }
         session.register("#general")

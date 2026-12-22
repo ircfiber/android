@@ -15,10 +15,11 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.LinearProgressIndicator
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -167,7 +168,7 @@ fun UpdateNoticeHost(
         title = { Text(content.title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Grid.gutter)) {
-                content.lines.forEach { Text(it) }
+                content.lines.forEach { AlertMessage(it) }
             }
         },
         confirmButton = {
@@ -354,14 +355,9 @@ private fun DownloadCapsule(downloading: UpdateState.Downloading) {
                 if (progress != null) Text(percent(progress), color = c.textSecondary, fontSize = 12.sp)
             }
             if (progress != null) {
-                LinearProgressIndicator(
-                    progress = { progress },
-                    color = c.accent,
-                    trackColor = c.border,
-                    modifier = Modifier.width(160.dp),
-                )
+                LinearProgressIndicator(modifier = Modifier.width(160.dp), progress = { progress })
             } else {
-                LinearProgressIndicator(color = c.accent, trackColor = c.border, modifier = Modifier.width(160.dp))
+                LinearProgressIndicator(modifier = Modifier.width(160.dp))
             }
         }
     }

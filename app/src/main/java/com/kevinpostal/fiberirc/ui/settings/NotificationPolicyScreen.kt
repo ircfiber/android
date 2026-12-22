@@ -3,13 +3,12 @@ package com.kevinpostal.fiberirc.ui.settings
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,8 +33,14 @@ import com.kevinpostal.fiberirc.data.api.SiteJson
 import com.kevinpostal.fiberirc.data.api.snoozeActive
 import com.kevinpostal.fiberirc.data.irc.LinkOpener
 import com.kevinpostal.fiberirc.data.prefs.NotificationPolicyStore
+import com.kevinpostal.fiberirc.ui.components.Switch
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -43,35 +48,30 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import java.time.Instant
-import java.time.LocalTime
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 
-/** Settings titles of the notification classes (contract order). */
+/** Settings titles of the notification classes (`NotificationPolicyViewController.classTitle`). */
 internal fun notifyClassTitle(cls: String): String = when (cls) {
     "dm" -> "Direct Messages"
     "mention" -> "Mentions"
-    "all" -> "Other Channel Messages"
+    "all" -> "Channels Set to All Messages"
     "invite" -> "Invites"
-    "notice" -> "Notices"
+    "notice" -> "Notices That Mention You"
     "wallops" -> "Wallops"
     else -> cls
 }
 
 /** The presets the app offers, in display order, with their titles and descriptions. */
 private val PRESETS = listOf(
-    Triple("everything", "Everything", "DMs, mentions, invites and notices"),
+    Triple("everything", "Everything", "Every message that can notify, on every device"),
     Triple("focused", "Mentions & DMs", "Recommended"),
-    Triple("quiet", "Quiet", "DMs only, without sound"),
+    Triple("quiet", "Quiet", "Silent DMs; mentions only on the web"),
 )
 
 /** Quiet-hours templates the server defines, with their titles. */
 private val TEMPLATES = listOf(
     "nights" to "Nights",
-    "nightsWeekends" to "Nights + weekends",
-    "offHours" to "Outside work hours",
+    "nightsWeekends" to "Nights + Weekends",
+    "offHours" to "Outside Work Hours",
 )
 
 private const val CUSTOM = "custom"
@@ -114,6 +114,26 @@ internal fun snoozeChoices(view: NotificationPolicyView, now: Long, deviceTz: St
 /** The template whose windows [windows] are, else [CUSTOM]. */
 internal fun quietTemplateOf(windows: List<PolicyQuietWindow>, templates: Map<String, List<PolicyQuietWindow>>): String =
     templates.entries.firstOrNull { it.value == windows }?.key ?: CUSTOM
+
+/** What holds this phone's notifications back now, if anything (`NotificationPolicyViewController.snoozeSummary`). */
+internal fun snoozeSummary(view: NotificationPolicyView, now: Long): String {
+    val policy = view.policy
+    val own = view.selfRef?.let { policy.clients[it]?.snoozeUntil }
+    val until = own ?: policy.snoozeUntil
+    if (snoozeActive(until, now)) {
+        return when {
+            own != null && until == -1L -> "This phone is snoozed until you resume"
+            own != null -> "This phone is snoozed until ${snoozeEndLabel(until, now).removePrefix("Until ")}"
+            until == -1L -> "Snoozed everywhere until you resume"
+            else -> "Snoozed everywhere until ${snoozeEndLabel(until, now).removePrefix("Until ")}"
+        }
+    }
+    val quietEndsAt = view.effective?.quietEndsAt ?: 0
+    if ((view.effective?.quietNow ?: view.status.quietNow) && quietEndsAt > now) {
+        return "Quiet hours until ${snoozeEndLabel(quietEndsAt, now).removePrefix("Until ")}"
+    }
+    return "Notifications are on"
+}
 
 /**
  * Settings → Notifications on a Notification Policy v2 server (ports `NotificationPolicyViewController`): system
@@ -170,17 +190,14 @@ fun NotificationPolicyScreen(
         if (view == null) return@SettingsScaffold
         val policy = view.policy
         val self = view.selfRef
-        val snoozeUntil = if (self != null) policy.snoozeOf(self) else policy.snoozeUntil
-        val snoozed = snoozeActive(snoozeUntil, now)
 
         settingsSection(
             key = "status",
-            footer = "“This device” pauses notifications on this phone only; “Everywhere” pauses them for your whole " +
-                "account.",
             rows = listOf(
                 {
                     SettingsRow(
                         "Notifications",
+                        modifier = Modifier.testTag("notifications.status"),
                         value = when (allowed) {
                             true -> "Allowed"
                             false -> "Off — Open Settings"
@@ -196,7 +213,7 @@ fun NotificationPolicyScreen(
                     )
                 },
                 {
-                    val state = SnoozeChoice(if (snoozed) snoozeEndLabel(snoozeUntil, now) else "Off", null)
+                    val state = SnoozeChoice(snoozeSummary(view, now), null)
                     PopUpRow(
                         "Snooze",
                         snoozeChoices(view, now, deviceTz),
@@ -211,7 +228,7 @@ fun NotificationPolicyScreen(
         settingsSection(
             key = "presets",
             header = "Notify Me About",
-            footer = "Applies to your whole account. Changes you make for this phone below stay.",
+            footer = "Applies to your account on every device and the web.",
             rows = buildList<@Composable () -> Unit> {
                 for ((name, title, detail) in PRESETS) {
                     add {
@@ -227,7 +244,7 @@ fun NotificationPolicyScreen(
                 }
                 if (view.preset == CUSTOM) {
                     add {
-                        SettingsRow("Custom", subtitle = "Edited on the web", modifier = Modifier.testTag("notifications.preset.custom")) {
+                        SettingsRow("Custom", subtitle = "Set on ircfiber.com", modifier = Modifier.testTag("notifications.preset.custom")) {
                             Icon(Icons.Filled.Check, contentDescription = "Selected", tint = c.accent)
                         }
                     }
@@ -255,14 +272,14 @@ fun NotificationPolicyScreen(
                             )
                         }
                     }
-                    add {
-                        SettingsRow(
-                            "Reset to Account",
-                            titleColor = if (overridden) c.link else c.textTertiary,
-                            modifier = Modifier.testTag("notifications.device.reset"),
-                            onClick = if (overridden) ({ save { store.resetDevice() } }) else null,
-                        )
-                    }
+                add {
+                    SettingsRow(
+                        "Reset to Account Defaults",
+                        titleColor = if (overridden) c.link else c.textTertiary,
+                        modifier = Modifier.testTag("notifications.resetDevice"),
+                        onClick = if (overridden) ({ save { store.resetDevice() } }) else null,
+                    )
+                }
                 },
             )
         }
@@ -309,9 +326,9 @@ fun NotificationPolicyScreen(
                         listOf("account", "device"),
                         if (quiet.tzMode == "device") "device" else "account",
                         label = { mode ->
-                            if (mode == "device") "This phone ($deviceTz)" else "Account (${quiet.tz.ifEmpty { "not set" }})"
+                            if (mode == "device") "This phone ($deviceTz)" else "Account (${quiet.tz.ifEmpty { deviceTz }})"
                         },
-                        modifier = Modifier.testTag("notifications.quiet.tzMode"),
+                        modifier = Modifier.testTag("notifications.quiet.tz"),
                     ) { mode -> quietPatch("tzMode" to JsonPrimitive(mode)) }
                 },
                 {
@@ -324,10 +341,12 @@ fun NotificationPolicyScreen(
 
         settingsSection(
             key = "highlights",
+            footer = "Per-channel notifications are in each channel's Display Options.",
             rows = listOf {
                 SettingsRow(
                     "Highlight Words",
                     value = highlightWordCount.toString(),
+                    modifier = Modifier.testTag("notifications.highlights"),
                     onClick = onOpenHighlightWords,
                     trailing = { Chevron() },
                 )
@@ -336,11 +355,11 @@ fun NotificationPolicyScreen(
 
         settingsSection(
             key = "web",
-            footer = "Channel and network overrides, email, delivery health and more.",
             rows = listOf {
                 SettingsRow(
                     "More on ircfiber.com",
                     titleColor = c.link,
+                    subtitle = "Every kind of message, email, browser notifications and delivery health",
                     modifier = Modifier.testTag("notifications.web"),
                     onClick = {
                         LinkOpener.open(context, "${baseUrl.trimEnd('/')}/?/settings=notifications", openLinksInApp)
@@ -364,22 +383,24 @@ private fun ClassRow(
 ) {
     val c = LocalFiberIrcColors.current
     SettingsRow(notifyClassTitle(cls), subtitle = subtitle, modifier = Modifier.testTag("notifications.class.$cls")) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Grid.unit)) {
-            Text("Push", color = c.textSecondary, style = MaterialTheme.typography.labelSmall)
-            Switch(
-                checked = push,
-                onCheckedChange = onPush,
-                colors = SwitchDefaults.colors(checkedTrackColor = c.accent),
-                modifier = Modifier.testTag("notifications.class.$cls.mobile"),
-            )
-            Text("Sound", color = c.textSecondary, style = MaterialTheme.typography.labelSmall)
-            Switch(
-                checked = sound && push,
-                onCheckedChange = onSound,
-                enabled = push,
-                colors = SwitchDefaults.colors(checkedTrackColor = c.accent),
-                modifier = Modifier.testTag("notifications.class.$cls.sound"),
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(Grid.gutter)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Push", color = c.textSecondary, style = MaterialTheme.typography.labelSmall)
+                Switch(
+                    checked = push,
+                    onCheckedChange = onPush,
+                    modifier = Modifier.testTag("notifications.class.$cls.mobile"),
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Sound", color = c.textSecondary, style = MaterialTheme.typography.labelSmall)
+                Switch(
+                    checked = sound && push,
+                    onCheckedChange = onSound,
+                    enabled = push,
+                    modifier = Modifier.testTag("notifications.class.$cls.sound"),
+                )
+            }
         }
     }
 }

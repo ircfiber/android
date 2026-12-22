@@ -1,37 +1,28 @@
 package com.kevinpostal.fiberirc.ui.media
 
 import android.text.format.Formatter
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,11 +38,16 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.media.UploadPayload
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavCloseButton
+import com.kevinpostal.fiberirc.ui.components.NavTextButton
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
@@ -66,14 +62,12 @@ const val ENCRYPTED_UPLOAD_NOTE =
 /**
  * Before an upload (ports `UploadViewController`, `ios/UI/Media/UploadViewController.swift:82-203`): a preview, the
  * file size, the file name (editable) and an optional message. Send hands both back (a blank name keeps the
- * suggested one); Cancel dismisses. While [progress] is non-null the upload runs: a bar shows it and Send is off
- * (Cancel stops it). [encrypted]: the buffer's lock isn't off, so [ENCRYPTED_UPLOAD_NOTE] is shown.
+ * suggested one); Cancel dismisses. The sheet closes on Send; the upload's progress shows in the composer's field.
+ * [encrypted]: the buffer's lock isn't off, so [ENCRYPTED_UPLOAD_NOTE] is shown.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UploadConfirmScreen(
     payload: UploadPayload,
-    progress: Float?,
     encrypted: Boolean,
     onCancel: () -> Unit,
     onSend: (filename: String, message: String) -> Unit,
@@ -83,29 +77,27 @@ fun UploadConfirmScreen(
     var name by rememberSaveable(payload.file.path) { mutableStateOf(payload.filename) }
     var message by rememberSaveable(payload.file.path) { mutableStateOf("") }
     val messageFocus = remember { FocusRequester() }
-    val busy = progress != null
     val send = {
-        if (!busy) {
-            val trimmed = name.trim()
-            onSend(trimmed.ifEmpty { payload.filename }, message)
-        }
+        val trimmed = name.trim()
+        onSend(trimmed.ifEmpty { payload.filename }, message)
     }
-    BackHandler(onBack = onCancel)
     LaunchedEffect(Unit) { runCatching { messageFocus.requestFocus() } }
 
-    Scaffold(
-        containerColor = c.groupedBackground,
-        topBar = {
-            TopAppBar(
-                title = { Text("Upload") },
-                navigationIcon = { TextButton(onClick = onCancel) { Text("Cancel", color = c.link) } },
-                actions = { TextButton(onClick = send, enabled = !busy) { Text("Send", color = if (busy) c.textTertiary else c.link) } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = c.groupedBackground, titleContentColor = c.heading),
-            )
-        },
-    ) { padding ->
+    Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
+        NavBar(
+            title = "Upload",
+            leading = { NavCloseButton(onCancel) },
+            trailing = {
+                NavTextButton(
+                    "Send",
+                    send,
+                    Modifier.testTag("uploadSendButton"),
+                    prominent = true,
+                )
+            },
+        )
         Column(
-            Modifier.padding(padding).fillMaxSize().imePadding().padding(Grid.margin),
+            Modifier.fillMaxSize().imePadding().padding(Grid.margin),
             verticalArrangement = Arrangement.spacedBy(Grid.gutter),
         ) {
             Box(
@@ -144,55 +136,29 @@ fun UploadConfirmScreen(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                placeholder = { Text("File name", color = c.textTertiary) },
+                placeholder = { Text("File name") },
                 singleLine = true,
-                enabled = !busy,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 keyboardActions = KeyboardActions(onNext = { runCatching { messageFocus.requestFocus() } }),
-                colors = fieldColors(),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("uploadNameField"),
             )
             OutlinedTextField(
                 value = message,
                 onValueChange = { message = it },
-                placeholder = { Text("Add a message", color = c.textTertiary) },
+                placeholder = { Text("Add a message") },
                 singleLine = true,
-                enabled = !busy,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { send() }),
-                colors = fieldColors(),
-                modifier = Modifier.fillMaxWidth().focusRequester(messageFocus),
+                modifier = Modifier.fillMaxWidth().focusRequester(messageFocus).testTag("uploadMessageField"),
             )
             if (encrypted) {
-                Text(ENCRYPTED_UPLOAD_NOTE, color = c.textSecondary, style = MaterialTheme.typography.bodySmall)
-            }
-            if (progress != null) {
                 Text(
-                    "Uploading ${name.trim().ifEmpty { payload.filename }}…",
+                    ENCRYPTED_UPLOAD_NOTE,
                     color = c.textSecondary,
                     style = MaterialTheme.typography.bodySmall,
-                )
-                LinearProgressIndicator(
-                    progress = { progress.coerceIn(0f, 1f) },
-                    color = c.accent,
-                    trackColor = c.border,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.testTag("uploadEncryptionNotice"),
                 )
             }
         }
     }
-}
-
-@Composable
-internal fun fieldColors() = LocalFiberIrcColors.current.let { c ->
-    OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = c.field,
-        unfocusedContainerColor = c.field,
-        disabledContainerColor = c.field,
-        focusedBorderColor = c.accent,
-        unfocusedBorderColor = c.border,
-        focusedTextColor = c.heading,
-        unfocusedTextColor = c.heading,
-        cursorColor = c.accent,
-    )
 }

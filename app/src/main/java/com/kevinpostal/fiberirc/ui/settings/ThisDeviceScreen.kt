@@ -65,8 +65,6 @@ fun ThisDeviceScreen(api: SiteApi, onBack: () -> Unit) {
             header = "This Device",
             rows = listOfNotNull<@Composable () -> Unit>(
                 { SettingsRow("Model", value = d.model.ifEmpty { "Unknown" }) },
-                if (d.osVersion.isNotEmpty()) ({ SettingsRow("OS Version", value = d.osVersion) }) else null,
-                if (d.appVersion.isNotEmpty()) ({ SettingsRow("App Version", value = d.appVersion) }) else null,
                 { SettingsRow("First Seen", value = relativeTime(d.createdAt, skew)) },
                 { SettingsRow("Last Seen", value = relativeTime(d.lastSeenAt, skew)) },
                 { SettingsRow("Push Notifications", value = pushStatus(d.push)) },

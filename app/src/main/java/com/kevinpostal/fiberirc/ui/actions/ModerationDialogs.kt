@@ -1,15 +1,7 @@
 package com.kevinpostal.fiberirc.ui.actions
 
-import com.kevinpostal.fiberirc.data.diagnostics.AppLog as Log
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -19,11 +11,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.api.SiteApi
+import com.kevinpostal.fiberirc.data.diagnostics.AppLog as Log
 import com.kevinpostal.fiberirc.data.irc.IrcLine
 import com.kevinpostal.fiberirc.data.irc.Moderation
 import com.kevinpostal.fiberirc.data.prefs.BlockListStore
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -127,8 +123,8 @@ fun ConfirmBlockDialog(nick: String, onBlock: () -> Unit, onDismiss: () -> Unit)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(Moderation.blockTitle(nick)) },
-        text = { Text(Moderation.blockMessage(nick)) },
-        confirmButton = { DestructiveButton("Block", onBlock) },
+        text = { AlertMessage(Moderation.blockMessage(nick)) },
+        confirmButton = { TextButton(onClick = onBlock, destructive = true) { Text("Block") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -144,26 +140,21 @@ fun ReportMessageDialog(nick: String, onReport: (note: String) -> Unit, onDismis
         onDismissRequest = onDismiss,
         title = { Text(Moderation.REPORT_TITLE) },
         text = {
-            Column {
-                Text(Moderation.reportPrompt(nick))
-                if (encrypted) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "This message was end-to-end encrypted. Reporting sends its decrypted text to the ircfiber.com " +
-                            "moderators.",
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    placeholder = { Text("Details (optional)") },
-                    modifier = Modifier.fillMaxWidth(),
+            AlertMessage(Moderation.reportPrompt(nick))
+            if (encrypted) {
+                AlertMessage(
+                    "This message was end-to-end encrypted. Reporting sends its decrypted text to the ircfiber.com moderators.",
+                    color = LocalFiberIrcColors.current.error,
                 )
             }
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                placeholder = { Text("Details (optional)") },
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
-        confirmButton = { DestructiveButton(if (encrypted) "Report Decrypted Text" else "Report") { onReport(note.trim()) } },
+        confirmButton = { TextButton(onClick = { onReport(note.trim()) }, destructive = true) { Text(if (encrypted) "Report Decrypted Text" else "Report") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -174,9 +165,9 @@ fun ReportSentDialog(nick: String, onBlock: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(Moderation.REPORT_SENT_TITLE) },
-        text = { Text(Moderation.REPORT_SENT_MESSAGE) },
+        text = { AlertMessage(Moderation.REPORT_SENT_MESSAGE) },
         confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
-        dismissButton = { DestructiveButton("Block $nick", onBlock) },
+        dismissButton = { TextButton(onClick = onBlock, destructive = true) { Text("Block $nick") } },
     )
 }
 
@@ -185,15 +176,9 @@ fun ErrorDialog(title: String, message: String, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(message) },
+        text = { AlertMessage(message) },
         confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
     )
-}
-
-/** A dialog button in the theme's error colour (UIAlertAction `.destructive`). */
-@Composable
-internal fun DestructiveButton(label: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick) { Text(label, color = LocalFiberIrcColors.current.error) }
 }
 
 /** A confirm dialog with only a title and Cancel / [action] (destructive). */
@@ -202,7 +187,7 @@ internal fun ConfirmDialog(title: String, action: String, onConfirm: () -> Unit,
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        confirmButton = { DestructiveButton(action, onConfirm) },
+        confirmButton = { TextButton(onClick = onConfirm, destructive = true) { Text(action) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

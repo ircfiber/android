@@ -2,52 +2,45 @@ package com.kevinpostal.fiberirc.ui.people
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,15 +52,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.calls.CallCenter
 import com.kevinpostal.fiberirc.data.calls.CallState
 import com.kevinpostal.fiberirc.data.calls.callLabel
 import com.kevinpostal.fiberirc.data.irc.IrcClient
-import com.kevinpostal.fiberirc.data.people.DirectoryKind
-import com.kevinpostal.fiberirc.data.people.contactKey
 import com.kevinpostal.fiberirc.data.people.DirectoryLast
 import com.kevinpostal.fiberirc.data.people.DirectoryRow
 import com.kevinpostal.fiberirc.data.people.PeopleFilter
@@ -75,16 +68,29 @@ import com.kevinpostal.fiberirc.data.people.PeopleSort
 import com.kevinpostal.fiberirc.data.people.PeopleStore
 import com.kevinpostal.fiberirc.data.people.PresenceKind
 import com.kevinpostal.fiberirc.data.people.buildDirectory
+import com.kevinpostal.fiberirc.data.people.contactKey
 import com.kevinpostal.fiberirc.data.people.filterRows
 import com.kevinpostal.fiberirc.data.people.groupRows
 import com.kevinpostal.fiberirc.data.people.hiddenRows
-import com.kevinpostal.fiberirc.data.irc.ircFold
-import com.kevinpostal.fiberirc.data.people.time
 import com.kevinpostal.fiberirc.data.people.onlineNow
 import com.kevinpostal.fiberirc.data.people.sortRows
+import com.kevinpostal.fiberirc.data.people.time
 import com.kevinpostal.fiberirc.data.prefs.BlockListStore
 import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.CountBadge
+import com.kevinpostal.fiberirc.ui.components.DropdownMenu
+import com.kevinpostal.fiberirc.ui.components.DropdownMenuItem
+import com.kevinpostal.fiberirc.ui.components.FilterChip
+import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
+import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.NavButton
+import com.kevinpostal.fiberirc.ui.components.NavTextButton
+import com.kevinpostal.fiberirc.ui.components.SearchField
+import com.kevinpostal.fiberirc.ui.components.Separator
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.shell.HubToasts
+import com.kevinpostal.fiberirc.ui.theme.Brand
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import java.time.Instant
@@ -133,9 +139,10 @@ fun PeopleAvailabilityRefresh(
 }
 
 /**
- * The People list (Phase 5): search, Everyone/Friends/Unread/Needs-reply filters with counts, a
- * persisted sort menu, the Online-now strip, grouped person sections, a collapsed Bots & services
- * section, swipe Add/Remove friend and Ignore (confirm), and per-filter empty states.
+ * The People list (ports iOS `HubPeopleViewController`): a `NavBar` with the Sort menu and the
+ * add-friend button over a search field, the Everyone/Friends/Unread/Needs-reply chips, the online
+ * avatar strip, grouped person sections, a collapsed Bots and services section, swipe Add/Remove
+ * friend and Ignore (confirm), and per-filter empty states.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -188,61 +195,61 @@ fun PeopleScreen(
             compareBy({ it.displayName.lowercase() }, { it.primary.nick.lowercase() }),
         )
     }
+    val searching = query.isNotBlank()
 
     Column(modifier.fillMaxSize().background(c.background)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                stringResource(R.string.people_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = c.textPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            Box {
-                IconButton(onClick = { sortMenuOpen = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.people_sort))
-                }
-                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                    for (s in PeopleSort.values()) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    when (s) {
-                                        PeopleSort.RECENT -> stringResource(R.string.people_sort_recent)
-                                        PeopleSort.NAME -> stringResource(R.string.people_sort_name)
-                                        PeopleSort.ONLINE -> stringResource(R.string.people_sort_online)
-                                    },
-                                )
-                            },
-                            onClick = {
-                                sort = s
-                                context.getSharedPreferences(SORT_PREFS, android.content.Context.MODE_PRIVATE)
-                                    .edit().putString(SORT_KEY, s.name).apply()
-                                sortMenuOpen = false
-                            },
-                        )
+        NavBar(
+            title = stringResource(R.string.people_title),
+            trailing = {
+                Box {
+                    NavTextButton(
+                        text = stringResource(R.string.people_sort),
+                        onClick = { sortMenuOpen = true },
+                    )
+                    DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                        for (s in PeopleSort.values()) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when (s) {
+                                            PeopleSort.RECENT -> stringResource(R.string.people_sort_recent)
+                                            PeopleSort.NAME -> stringResource(R.string.people_sort_name)
+                                            PeopleSort.ONLINE -> stringResource(R.string.people_sort_online)
+                                        },
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (s == sort) Icon(Icons.Rounded.Check, contentDescription = null, tint = c.link)
+                                },
+                                onClick = {
+                                    sort = s
+                                    context.getSharedPreferences(SORT_PREFS, android.content.Context.MODE_PRIVATE)
+                                        .edit().putString(SORT_KEY, s.name).apply()
+                                    sortMenuOpen = false
+                                },
+                            )
+                        }
                     }
                 }
-            }
-            IconButton(onClick = { showAddFriend = true }) {
-                Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.people_add_friend))
-            }
-        }
-        TextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text(stringResource(R.string.people_search_hint)) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin),
+                NavButton(
+                    icon = Icons.Outlined.PersonAdd,
+                    contentDescription = stringResource(R.string.people_add_friend),
+                    onClick = { showAddFriend = true },
+                )
+            },
+            below = {
+                SearchField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = stringResource(R.string.people_search_hint),
+                    modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
+                )
+            },
         )
         // One line of chips that scrolls sideways when the counts or the font scale outgrow the width.
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .padding(horizontal = Grid.margin, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             for (f in PeopleFilter.values()) {
@@ -256,7 +263,7 @@ fun PeopleScreen(
                                 PeopleFilter.FRIENDS -> stringResource(R.string.people_filter_friends)
                                 PeopleFilter.UNREAD -> stringResource(R.string.people_filter_unread)
                                 PeopleFilter.WAITING -> stringResource(R.string.people_filter_waiting)
-                            } + " ${counts[f] ?: 0}",
+                            } + " (${counts[f] ?: 0})",
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -272,55 +279,53 @@ fun PeopleScreen(
                 )
             }
         }
-        if ((filter == PeopleFilter.ALL || filter == PeopleFilter.FRIENDS) && strip.isNotEmpty()) {
-            Text(
-                stringResource(R.string.people_online_now),
-                style = MaterialTheme.typography.labelLarge,
-                color = c.textSecondary,
-                modifier = Modifier.padding(horizontal = Grid.margin),
-            )
-            LazyRow(
-                Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+        if (visible.isEmpty() && bots.isEmpty()) {
+            PeopleEmptyState(filter = filter, searching = searching, modifier = Modifier.weight(1f).fillMaxWidth())
+        } else {
+            val headers = groups.map { groupTitle(it.id, it.rows.size, sort) }
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth().testTag("peopleList"),
+                contentPadding = PaddingValues(bottom = LocalBottomBarInset.current),
             ) {
-                item { Spacer(Modifier.width(4.dp)) }
-                items(strip, key = { it.key }) { row ->
-                    Column(
-                        Modifier.clickable { onOpenPerson(row.key) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box {
-                            LetterAvatar(nick = row.primary.nick, size = 40.dp)
-                            Box(
-                                Modifier.align(Alignment.BottomEnd).size(12.dp)
-                                    .background(c.online, CircleShape)
-                                    .border(2.dp, c.background, CircleShape),
-                            )
+                // The friends online now (no heading on iOS): 40 pt round avatars with a dot and a nick.
+                if ((filter == PeopleFilter.ALL || filter == PeopleFilter.FRIENDS) && !searching && strip.isNotEmpty()) {
+                    item(key = "online-now") {
+                        LazyRow(
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                        ) {
+                            items(strip, key = { "online:${it.key}" }) { row ->
+                                Column(
+                                    Modifier.width(64.dp).clickable { onOpenPerson(row.key) },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Box {
+                                        LetterAvatar(row.primary.nick, 40.dp, shape = CircleShape)
+                                        Box(
+                                            Modifier.align(Alignment.BottomEnd).size(10.dp)
+                                                .background(c.online, CircleShape)
+                                                .border(1.5.dp, c.background, CircleShape),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        row.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = c.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            row.displayName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.textPrimary,
-                            maxLines = 1,
-                        )
                     }
                 }
-                item { Spacer(Modifier.width(4.dp)) }
-            }
-        }
-        if (visible.isEmpty() && bots.isEmpty()) {
-            PeopleEmptyState(filter = filter, modifier = Modifier.weight(1f).fillMaxWidth())
-        } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("peopleList")) {
-                for (group in groups) {
-                    stickyHeader(key = "group-${group.id}") {
-                        Text(
-                            groupTitle(group.id, group.rows.size, sort),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = c.textSecondary,
-                            modifier = Modifier.fillMaxWidth().background(c.background)
-                                .padding(horizontal = Grid.margin, vertical = 4.dp),
-                        )
+                for ((group, header) in groups.zip(headers)) {
+                    if (header != null) {
+                        stickyHeader(key = "group-${group.id}") {
+                            SectionHeader(header.uppercase())
+                        }
                     }
                     items(visible.filter { group.rows.contains(it) }, key = { it.key }) { row ->
                         PersonRow(
@@ -339,14 +344,10 @@ fun PeopleScreen(
                 }
                 if (bots.isNotEmpty()) {
                     item(key = "bots-header") {
-                        Text(
+                        SectionHeader(
                             if (botsExpanded) stringResource(R.string.people_hide_bots)
                             else stringResource(R.string.people_show_bots, bots.size),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = c.textSecondary,
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable { botsExpanded = !botsExpanded }
-                                .padding(horizontal = Grid.margin, vertical = 8.dp),
+                            Modifier.clickable { botsExpanded = !botsExpanded },
                         )
                     }
                     if (botsExpanded) {
@@ -373,7 +374,6 @@ fun PeopleScreen(
     ignoreTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { ignoreTarget = null },
-            title = { Text(stringResource(R.string.people_ignore_nick, target.primary.nick)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -387,6 +387,7 @@ fun PeopleScreen(
                             ) { runCatching { blockList.unblock(target.primary.nick) } }
                         }
                     },
+                    destructive = true,
                 ) { Text(stringResource(R.string.people_ignore)) }
             },
             dismissButton = {
@@ -394,6 +395,7 @@ fun PeopleScreen(
                     Text(stringResource(R.string.people_cancel))
                 }
             },
+            title = { Text(stringResource(R.string.people_ignore_nick, target.primary.nick)) },
         )
     }
 
@@ -409,8 +411,17 @@ fun PeopleScreen(
 }
 
 @Composable
-private fun groupTitle(id: String, count: Int, sort: PeopleSort): String = when (sort) {
-    PeopleSort.NAME -> "$count"
+private fun SectionHeader(text: String, modifier: Modifier = Modifier) {
+    val c = LocalFiberIrcColors.current
+    Box(modifier.fillMaxWidth().height(48.dp).background(c.background).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+        Text(text, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+    }
+}
+
+/** Uppercase group header with a count, as iOS shows it; null for the name sort's single group. */
+@Composable
+private fun groupTitle(id: String, count: Int, sort: PeopleSort): String? = when (sort) {
+    PeopleSort.NAME -> null
     PeopleSort.ONLINE -> when (id) {
         "online" -> stringResource(R.string.people_group_online, count)
         "away" -> stringResource(R.string.people_group_away, count)
@@ -426,19 +437,23 @@ private fun groupTitle(id: String, count: Int, sort: PeopleSort): String = when 
 }
 
 @Composable
-private fun PeopleEmptyState(filter: PeopleFilter, modifier: Modifier = Modifier) {
+private fun PeopleEmptyState(filter: PeopleFilter, searching: Boolean, modifier: Modifier = Modifier) {
     val c = LocalFiberIrcColors.current
-    val (title, hint) = when (filter) {
-        PeopleFilter.ALL -> R.string.people_empty_all_title to R.string.people_empty_all_hint
-        PeopleFilter.FRIENDS -> R.string.people_empty_friends_title to R.string.people_empty_friends_hint
-        PeopleFilter.UNREAD -> R.string.people_empty_unread_title to R.string.people_empty_unread_hint
-        PeopleFilter.WAITING -> R.string.people_empty_waiting_title to R.string.people_empty_waiting_hint
+    val (title, hint) = when {
+        searching -> R.string.people_empty_no_match_title to R.string.people_empty_no_match_hint
+        else -> when (filter) {
+            PeopleFilter.ALL -> R.string.people_empty_all_title to R.string.people_empty_all_hint
+            PeopleFilter.FRIENDS -> R.string.people_empty_friends_title to R.string.people_empty_friends_hint
+            PeopleFilter.UNREAD -> R.string.people_empty_unread_title to R.string.people_empty_unread_hint
+            PeopleFilter.WAITING -> R.string.people_empty_waiting_title to R.string.people_empty_waiting_hint
+        }
     }
-    Column(modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(48.dp))
-        Text(stringResource(title), style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+    Column(modifier.padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.weight(1f))
+        Text(stringResource(title), style = MaterialTheme.typography.titleMedium, color = c.textPrimary, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
-        Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium, color = c.textSecondary)
+        Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium, color = c.textSecondary, textAlign = TextAlign.Center)
+        Spacer(Modifier.weight(1f))
     }
 }
 
@@ -493,87 +508,79 @@ private fun PersonRow(
             }
         },
     )
-    SwipeToDismissBox(
-        state = state,
-        enableDismissFromStartToEnd = true,
-        enableDismissFromEndToStart = true,
-        backgroundContent = {
-            // Material reports Settled (not null) at rest: paint only while a swipe is under way.
-            val direction = state.dismissDirection
-            if (direction != SwipeToDismissBoxValue.Settled) {
-                val (label, color) = when (direction) {
-                    SwipeToDismissBoxValue.StartToEnd ->
-                        if (friend != null) context.getString(R.string.people_remove) to c.error
-                        else context.getString(R.string.people_add) to c.online
-                    else -> context.getString(R.string.people_ignore) to c.error
+    Column {
+        SwipeToDismissBox(
+            state = state,
+            enableDismissFromStartToEnd = true,
+            enableDismissFromEndToStart = true,
+            backgroundContent = {
+                // Material reports Settled (not null) at rest: paint only while a swipe is under way.
+                val direction = state.dismissDirection
+                if (direction != SwipeToDismissBoxValue.Settled) {
+                    val (label, color) = when (direction) {
+                        SwipeToDismissBoxValue.StartToEnd ->
+                            if (friend != null) context.getString(R.string.people_remove) to c.error
+                            else context.getString(R.string.people_add) to c.online
+                        else -> context.getString(R.string.people_ignore) to c.error
+                    }
+                    Box(
+                        Modifier.fillMaxSize().background(color).padding(horizontal = Grid.margin),
+                        contentAlignment = if (direction == SwipeToDismissBoxValue.StartToEnd) {
+                            Alignment.CenterStart
+                        } else {
+                            Alignment.CenterEnd
+                        },
+                    ) {
+                        Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
-                Box(
-                    Modifier.fillMaxSize().background(color).padding(horizontal = Grid.margin),
-                    contentAlignment = if (direction == SwipeToDismissBoxValue.StartToEnd) {
-                        Alignment.CenterStart
-                    } else {
-                        Alignment.CenterEnd
-                    },
-                ) {
-                    Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        },
-    ) {
-        Row(
-            Modifier.fillMaxWidth()
-                .background(c.background)
-                .clickable { onOpenPerson(row.key) }
-                .padding(horizontal = Grid.margin, vertical = 8.dp)
-                .testTag("person.${row.primary.net.networkId}.${row.primary.nick}"),
-            verticalAlignment = Alignment.CenterVertically,
+            },
         ) {
-            PersonAvatar(row = row, size = 36.dp)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        row.displayName,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = c.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (!row.primary.nick.equals(row.displayName, ignoreCase = true)) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(c.groupedCell)
+                    .clickable { onOpenPerson(row.key) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .testTag("person.${row.primary.net.networkId}.${row.primary.nick}"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PersonAvatar(row = row, size = 36.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            " ${row.primary.nick}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.textSecondary,
+                            row.displayName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = c.textPrimary,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!row.primary.nick.equals(row.displayName, ignoreCase = true)) {
+                            Text(
+                                " ${row.primary.nick}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.textSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                        if (row.isFriend) Text(" ★", color = Brand.amber)
+                        if (row.status?.signedOut == true) Text(" ⚠", color = c.error)
+                    }
+                    PersonSecondLine(row = row, clients = clients, recentCalls = recentCalls, now = now)
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    row.last?.let {
+                        Text(
+                            activityTime(it.time, now),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.textSecondary,
                         )
                     }
-                    if (row.isFriend) Text(" ★", color = Color(0xFFFFB300))
-                    if (row.status?.signedOut == true) Text(" ⚠", color = c.accent)
-                }
-                PersonSecondLine(row = row, clients = clients, recentCalls = recentCalls, now = now)
-            }
-            Spacer(Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                row.last?.let {
-                    Text(
-                        activityTime(it.time, now),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = c.textSecondary,
-                    )
-                }
-                if (row.badge > 0) {
-                    Spacer(Modifier.height(4.dp))
-                    Box(
-                        Modifier.clip(RoundedCornerShape(10.dp)).background(c.error)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            badgeText(row.badge),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                        )
+                    if (row.badge > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        CountBadge(badgeText(row.badge), color = c.error)
                     }
                 }
             }
@@ -581,28 +588,18 @@ private fun PersonRow(
     }
 }
 
-/** 36/40/44 dp avatar with the presence dot when status is known. */
+/** Round avatar with the presence dot when status is known (iOS paints circles, not chat squares). */
 @Composable
-fun PersonAvatar(row: DirectoryRow, size: androidx.compose.ui.unit.Dp) {
+fun PersonAvatar(row: DirectoryRow, size: Dp) {
     val c = LocalFiberIrcColors.current
     Box {
-        LetterAvatar(nick = row.primary.nick, size = size)
-        val status = row.status
-        if (status != null) {
-            when (status.kind) {
-                PresenceKind.ONLINE -> Box(
-                    Modifier.align(Alignment.BottomEnd).size(12.dp)
-                        .background(c.online, CircleShape).border(2.dp, c.background, CircleShape),
-                )
-                PresenceKind.AWAY -> Box(
-                    Modifier.align(Alignment.BottomEnd).size(12.dp)
-                        .background(c.accent, CircleShape).border(2.dp, c.background, CircleShape),
-                )
-                PresenceKind.OFFLINE -> Box(
-                    Modifier.align(Alignment.BottomEnd).size(12.dp)
-                        .border(2.dp, c.textSecondary, CircleShape),
-                )
-            }
+        LetterAvatar(row.primary.nick, size, shape = CircleShape)
+        val dot = Modifier.align(Alignment.BottomEnd).offset(1.dp, 1.dp).size(10.dp)
+        when (row.status?.kind) {
+            PresenceKind.ONLINE -> Box(dot.background(c.online, CircleShape).border(1.5.dp, c.background, CircleShape))
+            PresenceKind.AWAY -> Box(dot.background(Brand.amber, CircleShape).border(1.5.dp, c.background, CircleShape))
+            PresenceKind.OFFLINE -> Box(dot.border(1.5.dp, c.textSecondary, CircleShape))
+            null -> Unit
         }
     }
 }
@@ -630,7 +627,7 @@ private fun PersonSecondLine(
             "● ${context.getString(R.string.people_on_call)}",
             style = MaterialTheme.typography.bodyMedium,
             color = c.online,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         return
@@ -648,7 +645,7 @@ private fun PersonSecondLine(
             context.getString(R.string.people_typing, typingNick.second),
             style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
             color = c.link,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         return
@@ -660,7 +657,7 @@ private fun PersonSecondLine(
                 prefix + last.text,
                 style = MaterialTheme.typography.bodyMedium,
                 color = c.textSecondary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -670,7 +667,7 @@ private fun PersonSecondLine(
                 "📞 ${label.text}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (label.missed) c.error else c.textSecondary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -678,7 +675,7 @@ private fun PersonSecondLine(
             stringResource(R.string.people_no_messages),
             style = MaterialTheme.typography.bodyMedium,
             color = c.textSecondary,
-            maxLines = 1,
+            maxLines = 2,
         )
     }
 }

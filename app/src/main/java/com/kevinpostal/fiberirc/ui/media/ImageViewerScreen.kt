@@ -12,6 +12,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -20,24 +22,22 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
-import com.kevinpostal.fiberirc.ui.shell.LocalVoiceOverlay
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -49,6 +49,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -58,12 +60,12 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
@@ -75,13 +77,18 @@ import com.kevinpostal.fiberirc.data.irc.MediaLinks
 import com.kevinpostal.fiberirc.data.media.MediaApi
 import com.kevinpostal.fiberirc.data.media.MediaLoadError
 import com.kevinpostal.fiberirc.data.media.PhotoLibrary
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.ui.shell.LocalVoiceOverlay
 import com.kevinpostal.fiberirc.ui.theme.Grid
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * A chat image full screen (ports `ImageViewerViewController`, `ios/UI/Media/ImageViewerViewController.swift`):
@@ -95,14 +102,36 @@ import kotlin.math.max
  */
 @Composable
 fun ImageViewerScreen(url: String, source: String, media: MediaApi, onClose: () -> Unit, onDelete: (() -> Unit)? = null) {
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        Column(Modifier.fillMaxSize()) {
+    FullScreenDialog(onClose) {
+        Column(Modifier.fillMaxSize().background(Color.Black)) {
             Box(Modifier.weight(1f)) { ImageViewerContent(url, source, media, onClose, onDelete) }
             LocalVoiceOverlay.current?.invoke()
         }
+    }
+}
+
+/** A round glass control over the black canvas (iOS hard-codes the white-on-black toolbar). */
+@Composable
+private fun ViewerGlassButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    prominent: Boolean = false,
+) {
+    Box(
+        modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(if (prominent) Color.White else Color.White.copy(alpha = 0.18f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.3f), CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription }
+            .alpha(if (enabled) 1f else 0.4f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = if (prominent) Color.Black else Color.White, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -247,44 +276,38 @@ private fun ImageViewerContent(url: String, source: String, media: MediaApi, onC
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.6f))
-                    .navigationBarsPadding()
-                    .padding(horizontal = Grid.gutter),
+                Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = Grid.section, vertical = Grid.margin),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { context.startActivity(shareIntent(context, url, loaded as? Loaded.Bytes)) }) {
-                    Icon(Icons.Outlined.Share, contentDescription = "Share", tint = Color.White)
-                }
+                ViewerGlassButton(
+                    Icons.Outlined.Share,
+                    "Share",
+                    { context.startActivity(shareIntent(context, url, loaded as? Loaded.Bytes)) },
+                )
                 val data = loaded as? Loaded.Bytes
-                IconButton(
+                ViewerGlassButton(
+                    Icons.Outlined.Download,
+                    "Save to Photos",
                     enabled = data != null && !saved,
                     onClick = {
-                        if (data == null) return@IconButton
+                        if (data == null) return@ViewerGlassButton
                         if (PhotoLibrary.needsPermission(context)) {
                             permission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                         } else {
                             save(data)
                         }
                     },
-                ) {
-                    Icon(
-                        Icons.Outlined.Download,
-                        contentDescription = "Save to Photos",
-                        tint = if (data != null && !saved) Color.White else Color.White.copy(alpha = 0.4f),
-                    )
-                }
-                IconButton(onClick = { LinkOpener.openInCustomTab(context, url) }) {
-                    Icon(Icons.Outlined.OpenInBrowser, contentDescription = "Open in Browser", tint = Color.White)
-                }
+                )
+                ViewerGlassButton(
+                    Icons.Outlined.OpenInBrowser,
+                    "Open in Browser",
+                    { LinkOpener.openInCustomTab(context, url) },
+                )
                 if (onDelete != null) {
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Outlined.Delete, contentDescription = "Delete", tint = Color.White)
-                    }
+                    ViewerGlassButton(Icons.Outlined.Delete, "Delete", onDelete)
                 }
-                TextButton(onClick = onClose) { Text("Done", color = Color.White) }
+                ViewerGlassButton(Icons.Rounded.Check, "Done", onClose, Modifier.testTag("imageViewerDone"), prominent = true)
             }
         }
     }
@@ -293,7 +316,7 @@ private fun ImageViewerContent(url: String, source: String, media: MediaApi, onC
         AlertDialog(
             onDismissRequest = { saveDenied = false },
             title = { Text("Can't Save to Photos") },
-            text = { Text("Allow IRC Fiber to store photos in Settings → Apps → IRC Fiber → Permissions.") },
+            text = { AlertMessage("Allow IRC Fiber to store photos in Settings → Apps → IRC Fiber → Permissions.") },
             confirmButton = { TextButton(onClick = { saveDenied = false }) { Text("OK") } },
         )
     }
@@ -301,7 +324,7 @@ private fun ImageViewerContent(url: String, source: String, media: MediaApi, onC
         AlertDialog(
             onDismissRequest = { saveError = null },
             title = { Text("Couldn't save the image") },
-            text = { Text(message) },
+            text = { AlertMessage(message) },
             confirmButton = { TextButton(onClick = { saveError = null }) { Text("OK") } },
         )
     }

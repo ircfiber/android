@@ -2,17 +2,15 @@ package com.kevinpostal.fiberirc.ui.shell
 
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -23,6 +21,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
@@ -32,35 +31,45 @@ import com.kevinpostal.fiberirc.data.irc.ComposeStyle
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
-import com.kevinpostal.fiberirc.data.irc.IrcState
 import com.kevinpostal.fiberirc.data.irc.IrcEncryptionConfig
+import com.kevinpostal.fiberirc.data.irc.IrcFormatting
+import com.kevinpostal.fiberirc.data.irc.IrcState
 import com.kevinpostal.fiberirc.data.irc.LinkOpener
 import com.kevinpostal.fiberirc.data.irc.TypingState
 import com.kevinpostal.fiberirc.data.media.Snippet
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
 import com.kevinpostal.fiberirc.ui.actions.UploadActionSheet
+import com.kevinpostal.fiberirc.ui.actions.UploadFailedDialog
+import com.kevinpostal.fiberirc.ui.actions.Uploads
 import com.kevinpostal.fiberirc.ui.chat.BufferActionCallbacks
 import com.kevinpostal.fiberirc.ui.chat.BufferActionContext
 import com.kevinpostal.fiberirc.ui.chat.BufferActionSheet
 import com.kevinpostal.fiberirc.ui.chat.Completion
+import com.kevinpostal.fiberirc.ui.chat.CompletionKind
+import com.kevinpostal.fiberirc.ui.chat.CompletionSuggestion
 import com.kevinpostal.fiberirc.ui.chat.ComposerBar
 import com.kevinpostal.fiberirc.ui.chat.ComposerCompletion
 import com.kevinpostal.fiberirc.ui.chat.ComposerSend
-import com.kevinpostal.fiberirc.ui.chat.CompletionSuggestion
-import com.kevinpostal.fiberirc.ui.chat.CompletionKind
+import com.kevinpostal.fiberirc.ui.chat.ReplyTarget
+import com.kevinpostal.fiberirc.ui.chat.UploadProgressField
 import com.kevinpostal.fiberirc.ui.chat.applyCompletion
 import com.kevinpostal.fiberirc.ui.chat.insertMention
 import com.kevinpostal.fiberirc.ui.chat.insertReply
-import com.kevinpostal.fiberirc.ui.media.LogExportDialog
-import com.kevinpostal.fiberirc.ui.media.SnippetEditorScreen
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import com.kevinpostal.fiberirc.ui.chat.style.StyleStudioSheet
+import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
+import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.encryption.AudienceSheet
 import com.kevinpostal.fiberirc.ui.encryption.ComposerEncryptionBanner
 import com.kevinpostal.fiberirc.ui.encryption.ComposerLockControl
 import com.kevinpostal.fiberirc.ui.encryption.UnlockDialog
 import com.kevinpostal.fiberirc.ui.encryption.rememberComposerEncryption
+import com.kevinpostal.fiberirc.ui.media.LogExportDialog
+import com.kevinpostal.fiberirc.ui.media.SnippetEditorScreen
 import java.time.Instant
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Gear-menu items that open screens the session host owns. */
 class BufferComposerActions(
@@ -74,8 +83,8 @@ class BufferComposerActions(
  * The chat's composer (ports the composer half of `BufferViewController`): [ComposerBar] over the shown buffer's
  * draft (a thread's composer keeps none), nick/channel/emoji completion, "is typing" both ways, Edit Message,
  * replies inside a thread, `/paste` and the long-text snippet offer, `/list` as the channel browser, the upload
- * sheet and the gear menu ([BufferActionSheet]). The whole-message style comes from [DeviceSettingsStore]; a
- * styled send resets it when Clear Formatting After Sending is on.
+ * menu, the gear menu ([BufferActionSheet]) and the "Aa" sheet ([StyleStudioSheet]). The whole-message style comes from
+ * [DeviceSettingsStore]; a styled send resets it when Clear Formatting After Sending is on.
  *
  * Bare nicknames open after two code points and 250 ms idle, then refilter immediately. Picking preserves the
  * token's following words and keyboard; Return sends the literal draft. Focus/IME dismissal and buffer/thread
@@ -88,6 +97,7 @@ fun BufferComposer(
     thread: String?,
     controller: ShellController,
     deps: Deps,
+    uploads: Uploads,
     actions: BufferComposerActions,
 ) {
     val context = LocalContext.current
@@ -129,6 +139,7 @@ fun BufferComposer(
 
     var gearOpen by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
+    var styling by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var topicDraft by remember { mutableStateOf<String?>(null) }
     /** The snippet editor's text, and whether it was offered for the field's text (sent → the field clears). */
@@ -305,6 +316,13 @@ fun BufferComposer(
         }
     }
 
+    val upload = uploads[buffer]
+    val replyTarget = remember(buffer, thread, revision) {
+        thread?.let { id -> buffer.lines.firstOrNull { it.msgid == id } }?.let {
+            ReplyTarget(it.sender.orEmpty(), if (it.redacted) "(message deleted)" else IrcFormatting.strip(it.text).take(120))
+        }
+    }
+
     ComposerBar(
         value = value,
         onValueChange = ::edit,
@@ -347,11 +365,23 @@ fun BufferComposer(
             if (focused) automaticDismissed = false
             if (!focused) automaticNickVisible = false
         },
+        placeholder = "Message ${buffer.name}",
         onStyleChange = { s -> deps.deviceSettings.update { it.copy(composeStyle = s) } },
+        onStyleClick = {
+            focus.clearFocus()
+            styling = true
+        },
         onUploadClick = {
             focus.clearFocus()
             uploading = true
         },
+        uploadMenu = {
+            if (uploading) {
+                UploadActionSheet(client, buffer, deps.media, uploads, deps.deviceSettings, onDismiss = { uploading = false })
+            }
+        },
+        fieldOverlay = upload?.takeIf { it.error == null }?.let { { UploadProgressField(it.payload.filename) { it.progress } } },
+        replyTarget = replyTarget,
         onGearClick = {
             focus.clearFocus()
             gearOpen = true
@@ -368,7 +398,7 @@ fun BufferComposer(
         typingText = typingText,
         convertEmoji = device.convertEmoji,
         autoCapitalization = device.autoCapitalization,
-        chatFontScale = display.chatFontScale,
+        chatFontScale = display.chatFontScale * device.textSize.ratio,
         interceptSend = { plain ->
             // An edit ends with this send, whichever way the text goes.
             sendingEdit = editingMsgid
@@ -431,9 +461,8 @@ fun BufferComposer(
         controller.manager.e2ee?.let { UnlockDialog(it, onDismiss = { unlockOpen = false }) }
     }
 
-    if (uploading) {
-        UploadActionSheet(client, buffer, deps.media, deps.deviceSettings, onDismiss = { uploading = false })
-    }
+    upload?.let { UploadFailedDialog(uploads, it) }
+    if (styling) StyleStudioSheet(deps.deviceSettings, sampleText = value.text, onDismiss = { styling = false })
     if (exporting) {
         LogExportDialog(client, buffer, onDone = { exporting = false })
     }
@@ -473,16 +502,15 @@ private fun SetTopicDialog(channel: String, initial: String, onSet: (String) -> 
         onDismissRequest = onDismiss,
         title = { Text("Set Topic") },
         text = {
-            androidx.compose.foundation.layout.Column {
-                Text("Topic for $channel. Leave it empty to clear the topic.")
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    placeholder = { Text("No topic") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                )
-            }
+            AlertMessage("Topic for $channel. Leave it empty to clear the topic.")
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("No topic") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                modifier = Modifier.fillMaxWidth().testTag("topicField"),
+            )
         },
         confirmButton = { TextButton(onClick = { onSet(text.trim()) }) { Text("Set") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
