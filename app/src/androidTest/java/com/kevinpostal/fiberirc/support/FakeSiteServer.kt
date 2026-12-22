@@ -40,10 +40,14 @@ class FakeSiteServer(private val context: Context) {
                 }
                 val key = "${request.method} ${request.path?.substringBefore('?')}"
                 routes[key]?.let { return it(request) }
-                return MockResponse().setResponseCode(200).setBody("{}")
+                return other(request) ?: MockResponse().setResponseCode(200).setBody("{}")
             }
         }
     }
+
+    /** Answers requests without a route of their own, or null for the empty object. */
+    @Volatile
+    var other: (RecordedRequest) -> MockResponse? = { null }
 
     val baseUrl: String get() = server.url("/").toString()
 
@@ -226,6 +230,11 @@ class FakeWsEndpoint : WebSocketListener() {
 
     override fun onMessage(webSocket: WebSocket, text: String) {
         received.add(text)
+    }
+
+    /** The app hung up: hang up too, or the server never shuts down. */
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        webSocket.close(1000, null)
     }
 
     /** Waits for the app to connect (its socket opens on bind). */

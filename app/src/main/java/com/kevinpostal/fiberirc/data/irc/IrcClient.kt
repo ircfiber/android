@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -53,6 +54,10 @@ interface IrcClientListener {
     fun onBufferRemoved(client: IrcClient, buffer: IrcBuffer) {}
     fun onLineAppended(client: IrcClient, buffer: IrcBuffer, line: IrcLine) {}
     fun onMembersUpdated(client: IrcClient, buffer: IrcBuffer) {}
+
+    /** Our nick or address on the network changed, or the bouncer connected to it anew: what the site said about them
+     *  before no longer holds. */
+    fun onOwnIdentityChanged(client: IrcClient) {}
 
     /**
      * Unread/read-marker state or channel details (modes, topic setter, URL) changed without a new line (server
@@ -332,6 +337,9 @@ class IrcClient(
     /** Label → what [sendWire] wrote for it (native ground truth of what reached the connection). */
     private val wireWritten = HashMap<String, IrcWireResult>()
 
+    /** Lower-cased target → its last message handed to encryption; the next one waits for it, so they go out as written. */
+    private val lastSends = HashMap<String, Job>()
+
     /** `<lower target> NUL <wire body>` of own labelled sends → the row their echo collapses into. */
     private class OwnEcho(val rowId: String, val buffer: IrcBuffer, val index: Int, val final: Boolean, val editOf: String?)
 
@@ -359,7 +367,7 @@ class IrcClient(
     /** Batches the runtime couldn't take (not running, locked, no policy): resubmitted first on recovery. */
     private val undelivered = ArrayList<DecryptItem>()
 
-    /** `user@host` from our own JOIN prefix (the shared runtime's byte budget); null until known. */
+    /** `user@host` from our own JOIN prefix, `CHGHOST` and 396 (the shared runtime's byte budget); null until known. */
     private var ownUserHost: String? = null
 
     /** ISUPPORT tokens as received (the shared runtime reads `LINELEN`). */
@@ -1111,7 +1119,10 @@ class IrcClient(
     private fun launchSend(label: String) {
         val o = outgoing[label] ?: return
         val h = hooks ?: return finishSend(label, IrcEncryptedSendException("unavailable", "Encryption is unavailable"))
-        scope.launch {
+        val key = o.target.lowercase()
+        val before = lastSends[key]
+        val send = scope.launch {
+            if (before != null) withTimeoutOrNull(SEND_TURN_TIMEOUT_MS) { before.join() }
             val outcome: Any = try {
                 h.send(o.target, o.command, o.text, o.tags, label)
             } catch (e: CancellationException) {
@@ -1123,6 +1134,8 @@ class IrcClient(
             }
             finishSend(label, outcome)
         }
+        lastSends[key] = send
+        send.invokeOnCompletion { if (lastSends[key] === send) lastSends.remove(key) }
     }
 
     /** [outcome]: `Boolean` (sent; encrypted?) or [IrcEncryptedSendException]. What [sendWire] wrote wins. */
@@ -1915,10 +1928,13 @@ class IrcClient(
                 if (p.size > 1) {
                     val b = buffer(p[1]) ?: return
                     // A NAMES refresh keeps what JOIN, AWAY, ACCOUNT, SETNAME and the site told us per member.
-                    val names = pendingNames.remove(b.name.lowercase()) ?: emptyList()
+                    val key = b.name.lowercase()
+                    val names = pendingNames.remove(key) ?: emptyList()
                     b.setMembers(names.map { merge(it, b.member(it.nick)) })
-                    quietTopic.remove(b.name.lowercase())
+                    b.namesComplete = true
+                    quietTopic.remove(key)
                     notifyMembers(b)
+                    if (b.joined && !b.whoComplete && key in wantedWho && key !in pendingWho) requestWho(b.name)
                 }
             }
             cmd == "730" || cmd == "731" || cmd == "734" -> handleMonitor(m)
@@ -1933,7 +1949,8 @@ class IrcClient(
             }
             cmd == "900" || cmd == "901" -> appendEvent(p.lastOrNull() ?: "", serverBuffer)
             cmd.length == 3 && cmd.all { it.isDigit() } -> {
-                if (collectWhois(cmd, p) || collectModeList(cmd, p) || collectList(cmd, p) || collectWhoAccounts(cmd, p)) return
+                if (collectWhois(cmd, p) || collectModeList(cmd, p) || collectList(cmd, p) || collectWho(cmd, p)) return
+                if (cmd == "396" && p.size > 1) noteOwnHost(p[1])
                 appendEvent(p.drop(1).joinToString(" "), serverBuffer, serverLogTag = m.tags["+ircfiber.com/phase"])
                 if (cmd in JOIN_ERRORS && p.size > 1) {
                     val b = buffer(p[1])
@@ -1949,34 +1966,66 @@ class IrcClient(
     }
 
     /**
-     * Asks the server for every member's services account in [channel] (`WHO <chan> %tna,152`, WHOX): the encryption
-     * audience needs real accounts, not nicks. The 354 rows update members silently; 315 ends it. False when not
-     * connected (nothing sent).
+     * Asks the server for everyone's address and services account in [channel]: encryption tells people apart by those,
+     * never by nick. WHOX where the network has it (the website's fields), else a plain `WHO`, which knows no accounts.
+     * The rows update members silently and 315 completes the list ([IrcBuffer.whoComplete]); every later stay in the
+     * channel is completed the same way without asking again. False when not connected (nothing sent yet).
      */
-    fun requestWhoAccounts(channel: String): Boolean {
+    fun requestWho(channel: String): Boolean {
+        val key = channel.lowercase()
+        wantedWho.add(key)
         if (state != IrcState.CONNECTED) return false
-        pendingWhoAccounts.add(channel.lowercase())
-        send("WHO", listOf(channel, "%tna,$WHOX_ACCOUNT_TOKEN"))
+        pendingWho.add(key)
+        send("WHO", if ("WHOX" in _isupport) listOf(channel, "%tcuhnfar,$WHOX_TOKEN") else listOf(channel))
         return true
     }
 
-    /** Lower-cased channels with a [requestWhoAccounts] in flight. */
-    private val pendingWhoAccounts = HashSet<String>()
+    /** Lower-cased channels whose members' addresses the encryption service needs. */
+    private val wantedWho = HashSet<String>()
 
-    /** `354 <me> 152 <nick> <account|0>` and the `315` closing one of our account WHOs: consumed, never printed. */
-    private fun collectWhoAccounts(code: String, p: List<String>): Boolean {
+    /** Lower-cased channels with a [requestWho] in flight. */
+    private val pendingWho = HashSet<String>()
+
+    /** The answer to our own [requestWho]: consumed, never printed. */
+    private fun collectWho(code: String, p: List<String>): Boolean {
         when (code) {
-            "354" -> {
-                if (p.size < 4 || p[1] != WHOX_ACCOUNT_TOKEN) return false
-                val account = if (p[3] == "0" || p[3] == "*") "" else p[3]
-                for (b in _buffers.toTypedArray()) {
-                    if (b.kind == IrcBufferKind.CHANNEL && b.updateMember(p[2]) { it.copy(account = account) }) notifyMembers(b)
+            "354" -> { // <me> 152 <channel> <user> <host> <nick> <flags> <account|0> <realname>
+                if (p.size < 8 || p[1] != WHOX_TOKEN) return false
+                noteWho(p[5], p[3], p[4], p.getOrNull(8), if (p[7] == "0" || p[7] == "*") "" else p[7])
+                return true
+            }
+            "352" -> { // <me> <channel> <user> <host> <server> <nick> <flags> :<hops> <realname>
+                if (p.size < 7 || p[1].lowercase() !in pendingWho) return false
+                noteWho(p[5], p[2], p[3], p.getOrNull(7)?.substringAfter(' ', ""), account = null)
+                return true
+            }
+            "315" -> {
+                if (p.size < 2 || !pendingWho.remove(p[1].lowercase())) return false
+                val b = buffer(p[1])
+                if (b != null && b.joined) {
+                    b.whoComplete = true
+                    notifyMembers(b)
                 }
                 return true
             }
-            "315" -> return p.size >= 2 && pendingWhoAccounts.remove(p[1].lowercase())
         }
         return false
+    }
+
+    private fun noteWho(nick: String, user: String, host: String, realname: String?, account: String?) {
+        for (b in _buffers.toTypedArray()) {
+            if (b.kind != IrcBufferKind.CHANNEL) continue
+            val changed = b.updateMember(nick) { m ->
+                m.copy(user = user, host = host, realname = realname?.ifEmpty { null } ?: m.realname, account = account ?: m.account)
+            }
+            if (changed) notifyMembers(b)
+        }
+    }
+
+    /** Our own `CHGHOST`, or 396 with the new host (`<user>@<host>` on some servers). */
+    private fun noteOwnHost(address: String) {
+        ownUserHost = if ('@' in address) address else ownUserHost?.let { "${it.substringBefore('@')}@$address" }
+        notify { it.onOwnIdentityChanged(this) }
     }
 
     /** Answers to the chat's channel commands (invite, topic) also show in that channel; the server log keeps its copy. */
@@ -2361,6 +2410,7 @@ class IrcClient(
         for (b in _buffers.toTypedArray()) {
             if (b.kind == IrcBufferKind.CHANNEL && b.updateMember(who, change)) notifyMembers(b)
         }
+        if (m.command == "CHGHOST" && isOwn(who)) noteOwnHost("${p[0]}@${p[1]}")
     }
 
     private fun isOwn(n: String?): Boolean = n != null && n.equals(nick, ignoreCase = true)
@@ -2372,8 +2422,12 @@ class IrcClient(
         if (isOwn(who)) {
             val key = b.name.lowercase()
             if (m.user != null && m.host != null) ownUserHost = "${m.user}@${m.host}"
+            val again = b.joined
             b.joined = true
             b.setMembers(emptyList())
+            pendingWho.remove(key)
+            // Joining where we already are: the bouncer connected to the network anew.
+            if (again) notify { it.onOwnIdentityChanged(this) }
             if (!settings.viaBouncer || announceJoins.remove(key)) {
                 appendEvent("You joined ${b.name}", b)
             } else {
@@ -2602,6 +2656,7 @@ class IrcClient(
                 notifyMembers(b)
             }
         }
+        if (own) notify { it.onOwnIdentityChanged(this) }
     }
 
     private fun handleNames(m: IrcMessage) {
@@ -2961,7 +3016,7 @@ class IrcClient(
         stopIdleTimer()
         for (b in _buffers) if (b.kind == IrcBufferKind.CHANNEL) b.joined = false
         historyBatches.clear()
-        pendingWhoAccounts.clear()
+        pendingWho.clear()
         // Nothing more will answer pending requests or refresh typing state on this link.
         for (key in pendingWhois.keys.toList()) finishWhois(key, "Disconnected")
         for (key in pendingModeLists.keys.toList()) finishModeList(key)
@@ -3067,8 +3122,11 @@ class IrcClient(
         /** An IRC line without tags is at most 510 bytes plus CRLF. */
         private const val MAX_LINE_BYTES = 510
 
-        /** WHOX query token of [requestWhoAccounts] (iOS parity). */
-        private const val WHOX_ACCOUNT_TOKEN = "152"
+        /** WHOX query token of [requestWho]: with its fields, the shape the site's engine reads too. */
+        private const val WHOX_TOKEN = "152"
+
+        /** A message to a conversation waits this long for the one before it, then goes ahead. */
+        private const val SEND_TURN_TIMEOUT_MS = 60_000L
         private const val ACTION_HEAD = "\u0001ACTION "
         private const val MULTI_TARGET_ERROR = "An encrypted message goes to one target at a time"
         private const val OWN_ECHO_CAP = 512

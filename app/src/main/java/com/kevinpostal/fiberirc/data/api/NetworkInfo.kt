@@ -32,6 +32,10 @@ data class NetworkInfo(
     val currentNick: String? = null,
     /** Capabilities the upstream server acked (absent when none). */
     val caps: List<String>? = null,
+    /** When the site connected to the network, in milliseconds: another value is another connection. 0 without one. */
+    val connectedAtMs: Long? = null,
+    /** Our own `nick!user@host` on that connection as others see it; absent until the site knows it. */
+    val ownPrefix: String? = null,
 )
 
 /** GET /api/networks. */

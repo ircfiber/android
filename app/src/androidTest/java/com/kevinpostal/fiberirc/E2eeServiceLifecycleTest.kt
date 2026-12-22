@@ -117,6 +117,8 @@ class E2eeServiceLifecycleTest {
             whoSent.add(networkId to channel)
             return true
         }
+
+        override suspend fun awaitOwnAddress(networkId: String) {}
     }
 
     @Before

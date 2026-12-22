@@ -1,6 +1,7 @@
 package com.kevinpostal.fiberirc.data.irc
 
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -20,7 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Records every written line; [acceptLines] lets a write fail part-way (a link dropping mid-send). */
-private class WireTransport : IrcTransport {
+internal class WireTransport : IrcTransport {
     private val channel = Channel<ConnectionEvent>(Channel.UNLIMITED)
     override val events: Flow<ConnectionEvent> = channel.receiveAsFlow()
     val sentLines = ArrayList<String>()
@@ -47,14 +48,14 @@ private class WireTransport : IrcTransport {
     fun feed(line: String) = channel.trySend(ConnectionEvent.Line(line))
 }
 
-private object StillPath : PathMonitoring {
+internal object StillPath : PathMonitoring {
     override val isSatisfied = true
     override var onChange: ((Boolean) -> Unit)? = null
     override fun start() {}
     override fun cancel() {}
 }
 
-private object Foreground : AppForegroundMonitoring {
+internal object Foreground : AppForegroundMonitoring {
     override val isForeground = true
     override val isActive = true
     override var onChange: ((Boolean) -> Unit)? = null
@@ -67,11 +68,14 @@ private object Foreground : AppForegroundMonitoring {
  * row semantics are what's under test), writes through [IrcClient.sendWire] like `transport.sendWire`, and decrypts
  * like `decryptBatch` (chunk reassembly, final-chunk logical row, own sends recovered from their mapping).
  */
-private class FakeRuntime : IrcEncryption {
+internal class FakeRuntime : IrcEncryption {
     lateinit var client: IrcClient
     val decisions = HashMap<String, IrcLockDecision>()
     var defaultDecision = IrcLockDecision.OFF
     var sendFailure: IrcEncryptedSendException? = null
+
+    /** While set, a send stays in the runtime (still finding out who can read) until it completes. */
+    var held: CompletableDeferred<Unit>? = null
 
     /** The runtime's own lock view says off (stale/divergent): it hands the plaintext line to `transport.sendWire`. */
     var runtimeSaysOff = false
@@ -101,6 +105,7 @@ private class FakeRuntime : IrcEncryption {
     }
 
     override suspend fun send(target: String, command: String, text: String, tags: Map<String, String>, label: String): Boolean {
+        held?.await()
         sendFailure?.let { throw it }
         val lines = if (runtimeSaysOff) listOf(text) else encrypt(text).also { encrypted.add(text) }
         return when (client.sendWire(target, command, lines, tags, label)) {
@@ -531,20 +536,97 @@ class IrcClientEncryptionTest {
         assertTrue(t.sentLines.isEmpty())
     }
 
+    /** A message waiting for its readers isn't overtaken by the next one to the same conversation; others go ahead. */
     @Test
-    fun whoxAccountsUpdateMembersSilently() {
+    fun messagesToOneConversationGoOutAsWritten() {
+        connect()
+        runtime.defaultDecision = IrcLockDecision.ENCRYPT
+        val b = c.buffer("#c")!!
+        val held = CompletableDeferred<Unit>()
+        runtime.held = held
+        c.sendInput("one", b)
+        runtime.held = null
+        c.sendInput("two", b)
+        c.sendInput("/msg bob three", b)
+        assertEquals(listOf("three"), runtime.encrypted)
+        held.complete(Unit)
+        assertEquals(listOf("three", "one", "two"), runtime.encrypted)
+        assertEquals(listOf("one", "two"), chat(b).map { it.text })
+        assertTrue(chat(b).all { it.send == null })
+    }
+
+    @Test
+    fun whoFillsInAddressesAndAccountsSilently() {
         connect()
         val b = c.buffer("#c")!!
-        t.feed(":alice!a@h JOIN #c")
-        t.sentLines.clear()
+        t.feed(":s 353 n = #c :n @alice")
+        t.feed(":s 366 n #c :End of /NAMES list.")
+        assertTrue(b.namesComplete)
+        assertFalse(b.whoComplete)
         val serverRows = c.serverBuffer.lines.size
-        assertTrue(c.requestWhoAccounts("#c"))
-        assertEquals(listOf("WHO #c %tna,152"), t.sentLines)
-        t.feed(":s 354 n 152 alice AliceAcct")
-        t.feed(":s 354 n 152 n 0")
+        // Without WHOX: a plain WHO, which says nothing about accounts.
+        t.sentLines.clear()
+        assertTrue(c.requestWho("#c"))
+        assertEquals(listOf("WHO #c"), t.sentLines)
+        t.feed(":s 352 n #c ident alice.host srv alice H@ :0 Alice Liddell")
+        assertEquals(IrcMember("alice", "@", "ident", "alice.host", "Alice Liddell"), b.member("alice"))
+        assertFalse(b.whoComplete)
         t.feed(":s 315 n #c :End of /WHO list.")
-        assertEquals("AliceAcct", b.member("alice")?.account)
+        assertTrue(b.whoComplete)
+        // With it: the website's query.
+        t.feed(":s 005 n WHOX :are supported by this server")
+        t.sentLines.clear()
+        assertTrue(c.requestWho("#c"))
+        assertEquals(listOf("WHO #c %tcuhnfar,152"), t.sentLines)
+        t.feed(":s 354 n 152 #c ident2 cloak alice H@ AliceAcct :Alice L")
+        t.feed(":s 354 n 152 #c u h n H 0 :n")
+        t.feed(":s 315 n #c :End of /WHO list.")
+        assertEquals(IrcMember("alice", "@", "ident2", "cloak", "Alice L", "AliceAcct"), b.member("alice"))
+        assertEquals("", b.member("n")?.account)
         assertEquals(serverRows, c.serverBuffer.lines.size) // nothing printed
+    }
+
+    /** Whoever needed a complete list once has it again in every later stay, without asking for it. */
+    @Test
+    fun aNewStayInTheChannelIsCompletedAgain() {
+        connect()
+        val b = c.buffer("#c")!!
+        c.requestWho("#c")
+        t.feed(":s 315 n #c :End of /WHO list.")
+        assertTrue(b.whoComplete)
+        t.sentLines.clear()
+        t.feed(":n!u@h JOIN #c") // the bouncer connected anew
+        assertFalse(b.namesComplete || b.whoComplete)
+        t.feed(":s 366 n #c :End of /NAMES list.") // the bouncer answers from its own list first
+        t.feed(":s 353 n = #c :n alice!a@h")
+        t.feed(":s 366 n #c :End of /NAMES list.")
+        assertEquals(listOf("WHO #c"), t.sentLines)
+        t.feed(":s 315 n #c :End of /WHO list.")
+        assertTrue(b.namesComplete && b.whoComplete)
+        t.feed(":n!u@h PART #c")
+        assertFalse(b.namesComplete || b.whoComplete)
+    }
+
+    @Test
+    fun ownAddressFollowsNickHostAndANewConnection() {
+        connect()
+        var changes = 0
+        c.addObserver(object : IrcClientListener {
+            override fun onOwnIdentityChanged(client: IrcClient) { changes++ }
+        })
+        assertEquals("n!u@h", c.hostmask)
+        t.feed(":n!u@h JOIN #d") // one more channel: nothing about us changed
+        t.feed(":alice!a@h NICK al")
+        t.feed(":al!a@h CHGHOST a2 h2")
+        assertEquals(0, changes)
+        t.feed(":n!u@h NICK n2")
+        assertEquals("n2!u@h" to 1, c.hostmask to changes)
+        t.feed(":s 396 n2 cloak.example :is now your displayed host")
+        assertEquals("n2!u@cloak.example" to 2, c.hostmask to changes)
+        t.feed(":n2!u@cloak.example CHGHOST u2 other.example")
+        assertEquals("n2!u2@other.example" to 3, c.hostmask to changes)
+        t.feed(":n2!u2@back.example JOIN #d")
+        assertEquals("n2!u2@back.example" to 4, c.hostmask to changes)
     }
 
     @Test

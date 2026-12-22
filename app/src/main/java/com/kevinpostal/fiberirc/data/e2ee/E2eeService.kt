@@ -52,13 +52,19 @@ import java.io.IOException
 /** What the session's IRC side gives the encryption service ([com.kevinpostal.fiberirc.data.irc.IrcSessionManager]). */
 interface E2eeIrcHost {
     /** The runtime context's `networks`: every connected-or-not bouncer network that has a site network id, as
-     *  `{networkId, host, nick?, hostmask?, isupport?, members:{<lowercased buffer>: Member[]}}` with real IRC
-     *  account tags. Direct-IRC networks without a network id are absent (encryption unavailable there). */
+     *  `{networkId, host, connected, connectedAtMs, ownPrefix, nick?, hostmask?, isupport?,
+     *  members:{<lowercased buffer>: Member[]}, channels:{<lowercased channel>: {isJoined, namesComplete, whoComplete,
+     *  rosterEpoch}}}` with real IRC account tags. `connectedAtMs` and `ownPrefix` are the site's (0 and "" while it
+     *  hasn't said): it answers who can read a channel only for those. Direct-IRC networks without a network id are
+     *  absent (encryption unavailable there). */
     fun e2eeNetworks(): JsonArray
 
-    /** Sends `WHO <channel> %tna,152` (WHOX accounts; replies update members silently) on that network; false when
-     *  it isn't connected (nothing sent). */
+    /** Asks the network who is in [channel], with addresses and services accounts (replies update members silently and
+     *  complete the channel's list); false when it isn't connected (nothing sent). */
     fun sendWho(networkId: String, channel: String): Boolean
+
+    /** Returns once the site confirmed our address on that network, where it is being asked for; bounded. */
+    suspend fun awaitOwnAddress(networkId: String)
 }
 
 /** One `transport.sendWire` request: ciphertext lines to write verbatim (tags on the first line only). [label] is
@@ -468,6 +474,7 @@ class E2eeService(
         }
         events.stop()
         val rt = runtime ?: return
+        contextChanged()
         val gen = generation
         val relock = (state.value as? E2eeServiceState.Running)?.status?.requireUnlock == true || localDefaultsRequireUnlock()
         scope.launch {
@@ -562,11 +569,15 @@ class E2eeService(
 
     // ── context ────────────────────────────────────────────────────────────
 
-    /** Membership, account, nick or network changes: refresh the runtime's context (debounced, no group sweep). */
+    /** Membership, account, nick or network changes: refresh the runtime's context (debounced, no group sweep). A
+     *  message on its way may be waiting for just that, so then it doesn't take long. */
     @MainThread
     fun contextChanged() {
-        scheduleContext(CONTEXT_DEBOUNCE_MS, reconnect = false)
+        scheduleContext(if (sending > 0) SENDING_DEBOUNCE_MS else CONTEXT_DEBOUNCE_MS, reconnect = false)
     }
+
+    /** [sendBufferLine] calls in progress. */
+    private var sending = 0
 
     /**
      * The user's "Try Again" after a setup or policy failure: a missing runtime is (re)started from committed
@@ -589,20 +600,28 @@ class E2eeService(
     private fun scheduleContext(delayMs: Long, reconnect: Boolean, resubmit: Boolean = false) {
         if (stopped || runtime == null) return
         if (reconnect) contextSettled = false
-        // A pending reconnect refresh is never downgraded by a later plain one.
+        // A pending reconnect refresh is never downgraded by a later plain one, but followed by it.
         val pendingReconnect = pendingContextReconnect
-        if (contextJob?.isActive == true && pendingReconnect && !reconnect) return
+        if (contextJob?.isActive == true && pendingReconnect && !reconnect) {
+            contextOutdated = true
+            return
+        }
         contextJob?.cancel()
         pendingContextReconnect = reconnect
         contextJob = scope.launch {
             if (delayMs > 0) delay(delayMs)
+            contextOutdated = false
             pushContext(reconnect)
             pendingContextReconnect = false
             if (resubmit) observers.toTypedArray().forEach { it.onResubmitPending() }
+            if (contextOutdated) contextChanged()
         }
     }
 
     private var pendingContextReconnect = false
+
+    /** Something changed after the reconnect refresh under way (it asks the site, too) took its facts. */
+    private var contextOutdated = false
 
     private suspend fun pushContext(reconnect: Boolean) {
         val rt = runtime ?: return
@@ -629,10 +648,21 @@ class E2eeService(
         put("account", acct.username)
         put("userId", acct.userId)
         put("apiOrigin", apiOrigin)
-        put("networks", irc.e2eeNetworks())
+        put("networks", networks())
         put("bufferPrefs", bufferPrefsJson())
         put("localPrefs", JsonObject(localPrefs.mapValues { JsonPrimitive(it.value) }))
         if (reconnect) put("reconnect", true)
+    }
+
+    /**
+     * The networks as they are; while the app is away and nothing is being sent, as not connected. The runtime then
+     * stops finding out who can read the encrypted channels, which takes a request for each every 20 s once the events
+     * socket is closed, for as long as Android keeps the connection service running.
+     */
+    private fun networks(): JsonArray {
+        val networks = irc.e2eeNetworks()
+        if (foreground.isForeground || sending > 0) return networks
+        return JsonArray(networks.map { JsonObject((it as JsonObject) + ("connected" to JsonPrimitive(false))) })
     }
 
     /** The account's buffer prefs (bool/string values) as the runtime's `bufferPrefs` context. */
@@ -1040,7 +1070,8 @@ class E2eeService(
     }
 
     /** Encrypts and sends one logical line (`sendBufferLine`): the shared pipeline's ordering/retry, the
-     *  persisted own-send mapping before any wire byte, and no plaintext fallback. Returns the `SendOutcome`. */
+     *  persisted own-send mapping before any wire byte, and no plaintext fallback. In a channel the runtime waits for
+     *  who can read there. Returns the `SendOutcome`. */
     suspend fun sendBufferLine(
         networkId: String,
         target: String,
@@ -1048,17 +1079,35 @@ class E2eeService(
         label: String? = null,
         tags: Map<String, String> = emptyMap(),
         command: String = "PRIVMSG",
-    ): JsonElement = request(
-        E2eeOp.SendBufferLine,
-        buildJsonObject {
-            put("networkId", networkId)
-            put("target", target)
-            put("text", text)
-            if (label != null) put("label", label)
-            if (tags.isNotEmpty()) put("tags", JsonObject(tags.mapValues { JsonPrimitive(it.value) }))
-            put("command", command)
-        },
-    )
+    ): JsonElement = withContext(Dispatchers.Main.immediate) {
+        sending++
+        try {
+            if (target.startsWith('#') || target.startsWith('&')) irc.awaitOwnAddress(networkId)
+            if (!foreground.isForeground) contextChanged() // the networks were withheld, see [networks]
+            // Encrypted for who is there now, not for who was before the change that waits for its refresh. Twice: a
+            // reconnect refresh under way is followed by another.
+            repeat(2) {
+                if (contextJob?.isActive == true) {
+                    scheduleContext(0, reconnect = false)
+                    contextJob?.join()
+                }
+            }
+            request(
+                E2eeOp.SendBufferLine,
+                buildJsonObject {
+                    put("networkId", networkId)
+                    put("target", target)
+                    put("text", text)
+                    if (label != null) put("label", label)
+                    if (tags.isNotEmpty()) put("tags", JsonObject(tags.mapValues { JsonPrimitive(it.value) }))
+                    put("command", command)
+                },
+            )
+        } finally {
+            sending--
+            if (!foreground.isForeground) contextChanged()
+        }
+    }
 
     /** Decrypts normalized `IRCMessage` rows (stable native row ids) of one network; results merge into those rows. */
     suspend fun decryptBatch(networkId: String, messages: List<JsonObject>): JsonElement = request(
@@ -1235,6 +1284,7 @@ class E2eeService(
         private const val MAX_LOCAL_PREF_CHARS = 64 * 1024
         private const val EVENT_BACKLOG = 256
         private const val CONTEXT_DEBOUNCE_MS = 2_000L
+        private const val SENDING_DEBOUNCE_MS = 100L
         private const val SHUTDOWN_TIMEOUT_MS = 5_000L
         private const val FLUSH_TIMEOUT_MS = 5_000L
         private const val REBUILD_WINDOW_MS = 60_000L

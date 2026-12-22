@@ -15,12 +15,15 @@ import com.kevinpostal.fiberirc.data.e2ee.E2eeServiceState
 import com.kevinpostal.fiberirc.data.e2ee.E2eeWireRequest
 import com.kevinpostal.fiberirc.data.e2ee.E2eeWireTransport
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
 import java.time.Instant
 import kotlinx.serialization.json.JsonArray
@@ -43,10 +46,11 @@ import kotlinx.serialization.json.put
  * manager is done afterwards).
  *
  * Encryption: production sessions own the signed-in account's one [E2eeService] ([e2ee]), started and stopped
- * with the session; the manager is its [E2eeIrcHost] (network/member context, WHO) and tells it about membership,
- * nick and network changes. Every bouncer network's client gets [IrcEncryptionConfig.Encrypted] over that service
- * (sends decided and encrypted, ciphertext decrypted, its `transport.sendWire` written by that client); a network
- * without a site network id (direct IRC) is [IrcEncryptionConfig.Plaintext]. Test sessions (FakeTransport) pass
+ * with the session; the manager is its [E2eeIrcHost] (network/member context, WHO, our own connection and address as
+ * the site confirms them) and tells it about membership, nick and network changes. Every bouncer network's client
+ * gets [IrcEncryptionConfig.Encrypted] over that service (sends decided and encrypted, ciphertext decrypted, its
+ * `transport.sendWire` written by that client); a network without a site network id (direct IRC) is
+ * [IrcEncryptionConfig.Plaintext]. Test sessions (FakeTransport) pass
  * no factory: their clients are explicitly plaintext.
  *
  * @param clientId this install's `X-IRCFiber-Device` id, for [SessionBootstrap.bouncerSettings].
@@ -189,10 +193,15 @@ class IrcSessionManager(
     /** [name] (case-insensitive) on the network keyed [networkId] (or the network name on the direct fallback). */
     fun buffer(networkId: String, name: String): IrcBuffer? = client(networkId)?.buffer(name)
 
-    /** Upstream caps per network (reply/typing/edit support) and the network configs. Failures keep the last rows. */
+    /**
+     * Upstream caps per network (reply/typing/edit support), the network configs, and how the site is connected to each.
+     * Failures keep the last rows.
+     */
     suspend fun refreshNetworks() {
+        val asked = HashMap(moves)
         val infos = api.networks().getOrNull() ?: return
         if (tornDown) return
+        for (info in infos) answered[info.id] = asked[info.id] ?: 0
         _networkInfos.value = infos
         _networksLoaded.value = true
         for (c in _clients.value) {
@@ -253,8 +262,14 @@ class IrcSessionManager(
     // region IrcClientListener (fan-out)
 
     override fun onStateChanged(client: IrcClient, state: IrcState, error: Throwable?) {
-        if (state == IrcState.CONNECTED) e2ee?.contextChanged()
+        // The network may have been left and joined again while this link was down.
+        if (state == IrcState.CONNECTED) confirmIdentity(client)
         forward { it.onStateChanged(client, state, error) }
+    }
+
+    override fun onOwnIdentityChanged(client: IrcClient) {
+        confirmIdentity(client)
+        forward { it.onOwnIdentityChanged(client) }
     }
 
     override fun onBufferAdded(client: IrcClient, buffer: IrcBuffer) {
@@ -386,19 +401,87 @@ class IrcSessionManager(
 
     // endregion
 
+    // region Our connection and address on each network
+    //
+    // The site tells who can read an encrypted channel only to someone it finds in it: by the connection it holds for us
+    // and our address there. The bouncer doesn't pass the connection on, so both come from `/api/networks`.
+
+    /** By network id: how often our connection to it, or our nick or address on it, was another one. */
+    private val moves = HashMap<String, Int>()
+
+    /** By network id: how many of those [moves] the site's last answer had behind it. */
+    private val answered = HashMap<String, Int>()
+
+    /** Asks the site until it knows the current ones, or often enough. */
+    private var confirming: Job? = null
+
+    /** What the site said about [client]'s connection and address may no longer hold. */
+    private fun confirmIdentity(client: IrcClient) {
+        if (client.encryption !is IrcEncryptionConfig.Encrypted) return
+        val id = client.settings.networkId
+        moves[id] = (moves[id] ?: 0) + 1
+        e2ee?.contextChanged()
+        confirming?.cancel()
+        confirming = scope.launch {
+            for (pause in CONFIRM_DELAYS_MS) {
+                delay(pause)
+                refreshNetworks()
+                if (tornDown || encryptedClients().none(::isUnconfirmed)) break
+            }
+        }
+    }
+
+    private fun networkInfo(c: IrcClient): NetworkInfo? = _networkInfos.value.firstOrNull { it.id == c.settings.networkId }
+
+    /** Our `nick!user@host` on [c]'s network; null while the site hasn't confirmed it since the last change. */
+    private fun confirmedAddress(c: IrcClient): String? {
+        val id = c.settings.networkId
+        if (answered[id] != (moves[id] ?: 0)) return null
+        // Right after a new nick the site can still answer with the old one's address.
+        return networkInfo(c)?.ownPrefix?.takeIf { ircFold(it.substringBefore('!')) == ircFold(c.nick) }
+    }
+
+    /** Asking the site again can still tell more. A network it isn't connected to says so itself once it is. */
+    private fun isUnconfirmed(c: IrcClient): Boolean {
+        if (c.state != IrcState.CONNECTED) return false
+        val id = c.settings.networkId
+        if (answered[id] != (moves[id] ?: 0)) return true
+        if (networkInfo(c)?.connected != true) return false
+        val address = confirmedAddress(c)
+        return address == null || c.hostmask.let { it != null && it != address }
+    }
+
+    override suspend fun awaitOwnAddress(networkId: String) {
+        val c = client(networkId) ?: return
+        if (confirming?.isActive != true) return
+        withTimeoutOrNull(ADDRESS_WAIT_MS) { revision.first { confirmedAddress(c) != null } }
+    }
+
+    // endregion
+
     // region E2eeIrcHost
 
+    /** A channel's people: a hash of who is there, and how often that changed. */
+    private class Crowd(val hash: Int, val epoch: Int)
+
+    /** By `<network id>:<lower-cased channel>`. */
+    private val crowds = HashMap<String, Crowd>()
+
     override fun e2eeNetworks(): JsonArray = buildJsonArray {
-        val infos = _networkInfos.value
         for (c in _clients.value) {
             val networkId = c.settings.networkId
             // A direct-ircd session has no site network id: encryption is unavailable there.
             if (networkId.isEmpty() || !c.settings.viaBouncer) continue
+            val info = networkInfo(c)
+            val channels = c.buffers.filter { it.kind == IrcBufferKind.CHANNEL }
             add(
                 buildJsonObject {
                     put("networkId", networkId)
                     // The upstream network's host (the bouncer's address isn't it); "" until /api/networks answers.
-                    put("host", infos.firstOrNull { it.id == networkId }?.host.orEmpty())
+                    put("host", info?.host.orEmpty())
+                    put("connected", info?.connected == true)
+                    put("connectedAtMs", info?.connectedAtMs ?: 0)
+                    put("ownPrefix", confirmedAddress(c).orEmpty())
                     put("nick", c.nick)
                     c.hostmask?.let { put("hostmask", it) }
                     if (c.isupport.isNotEmpty()) {
@@ -411,14 +494,32 @@ class IrcSessionManager(
                                 .associate { b -> b.name.lowercase() to JsonArray(b.members.map { memberJson(it) }) },
                         ),
                     )
+                    put("channels", JsonObject(channels.associate { b -> b.name.lowercase() to rosterJson(networkId, b) }))
                 },
             )
         }
     }
 
+    /**
+     * How far the member list of [b] can be relied on. The epoch moves with who is there, never with ranks or order: the
+     * runtime drops what it was preparing for the people before.
+     */
+    private fun rosterJson(networkId: String, b: IrcBuffer): JsonObject {
+        val key = "$networkId:${b.name.lowercase()}"
+        val hash = b.members.sumOf { "${it.nick}!${it.user}@${it.host}".hashCode() }
+        val crowd = crowds[key]?.let { if (it.hash == hash) it else Crowd(hash, it.epoch + 1) } ?: Crowd(hash, 0)
+        crowds[key] = crowd
+        return buildJsonObject {
+            put("isJoined", b.joined)
+            put("namesComplete", b.namesComplete)
+            put("whoComplete", b.whoComplete)
+            put("rosterEpoch", crowd.epoch)
+        }
+    }
+
     override fun sendWho(networkId: String, channel: String): Boolean {
         val c = _clients.value.firstOrNull { it.settings.networkId == networkId } ?: return false
-        return c.requestWhoAccounts(channel)
+        return c.requestWho(channel)
     }
 
     /** An `IrcMember` as the shared runtime's `Member` (account from the IRC account tag, never the nick). */
@@ -442,6 +543,12 @@ class IrcSessionManager(
 
     companion object {
         private const val RETIRE_DELAY_MS = 2_500L
+
+        /** The pauses before each time the site is asked for our connection and address: it learns them a moment after us. */
+        private val CONFIRM_DELAYS_MS = longArrayOf(500, 2_000, 5_000, 10_000)
+
+        /** An encrypted channel message waits this long for them, then goes ahead and fails with the reason. */
+        private const val ADDRESS_WAIT_MS = 10_000L
         private val REPEAT_WINDOW: Duration = Duration.ofSeconds(60)
 
         /** When the last rejected-credentials recovery ran (process-wide, like the iOS static). */

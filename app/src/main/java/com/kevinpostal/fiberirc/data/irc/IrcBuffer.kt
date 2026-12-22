@@ -210,7 +210,20 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
 
     /** Newest read timestamp (IRCv3 `draft/read-marker`, shared with the web UI via the bouncer). Null = never read. */
     var readMarker: Instant? = null
+
+    /** We are in the channel, as far as this link knows. Every stay starts without a known member list. */
     var joined: Boolean = false
+        set(value) {
+            field = value
+            namesComplete = false
+            whoComplete = false
+        }
+
+    /** Everyone here is in [members]. */
+    var namesComplete: Boolean = false
+
+    /** Everyone's address is known too: a `WHO` of the channel was answered during this stay. */
+    var whoComplete: Boolean = false
 
     /** A `CHATHISTORY` page request is in flight. */
     var historyLoading: Boolean = false
