@@ -16,6 +16,9 @@ import com.kevinpostal.fiberirc.data.people.DirNetwork
 import com.kevinpostal.fiberirc.data.people.Friend
 import com.kevinpostal.fiberirc.data.people.PresenceKind
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -121,11 +124,17 @@ class PeopleUiTest {
 
     @Test
     fun activityTimeBuckets() {
-        val now = 1_700_000_000_000L
+        val evening = LocalDate.of(2023, 11, 14).atTime(22, 0).atZone(ZoneId.systemDefault())
+        val now = evening.toInstant().toEpochMilli()
         assertEquals("now", activityTime(now - 1_000, now))
         assertEquals("5m", activityTime(now - 5 * 60_000, now))
-        assertEquals("Yesterday", activityTime(now - 20 * 3_600_000, now))
-        assertTrue(activityTime(now - 5 * 86_400_000, now).matches(Regex("[A-Z][a-z]{2} \\d{1,2}")))
+
+        val morning = evening.withHour(2)
+        val yesterday = evening.minusDays(1).withHour(23)
+        val older = evening.minusDays(5)
+        assertEquals(DateTimeFormatter.ofPattern("h:mm a").format(morning), activityTime(morning.toInstant().toEpochMilli(), now))
+        assertEquals("Yesterday", activityTime(yesterday.toInstant().toEpochMilli(), now))
+        assertEquals(DateTimeFormatter.ofPattern("MMM d").format(older), activityTime(older.toInstant().toEpochMilli(), now))
     }
 
     @Test
