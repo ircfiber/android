@@ -1,9 +1,30 @@
 package com.kevinpostal.fiberirc.ui.settings
 
+import com.kevinpostal.fiberirc.data.api.Bouncer
+import com.kevinpostal.fiberirc.data.api.BouncerActivity
 import com.kevinpostal.fiberirc.data.api.BouncerClient
 import com.kevinpostal.fiberirc.data.api.BouncerDevice
+import com.kevinpostal.fiberirc.data.api.BouncerField
 import com.kevinpostal.fiberirc.data.api.LoginSession
 import com.kevinpostal.fiberirc.data.api.MeDevice
+import com.kevinpostal.fiberirc.data.api.SiteApiError
+import com.kevinpostal.fiberirc.data.api.activitySummary
+import com.kevinpostal.fiberirc.data.api.bouncerAccessLabel
+import com.kevinpostal.fiberirc.data.api.bouncerEndpoint
+import com.kevinpostal.fiberirc.data.api.bouncerNeedsReauth
+import com.kevinpostal.fiberirc.data.api.bouncerSupportsCertificates
+import com.kevinpostal.fiberirc.data.api.bouncerSupportsConfig
+import com.kevinpostal.fiberirc.data.api.changedFields
+import com.kevinpostal.fiberirc.data.api.cidrListProblem
+import com.kevinpostal.fiberirc.data.api.clientKindLabel
+import com.kevinpostal.fiberirc.data.api.connectionIdentity
+import com.kevinpostal.fiberirc.data.api.fieldEditText
+import com.kevinpostal.fiberirc.data.api.fieldJsonValue
+import com.kevinpostal.fiberirc.data.api.isConfigConflict
+import com.kevinpostal.fiberirc.data.api.parseCidrList
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import com.kevinpostal.fiberirc.data.diagnostics.AppLog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -68,7 +89,12 @@ class SettingsLogicTest {
         assertEquals("unknown address · active now · 2 tabs", sessionDetail(s, "now"))
         val c = BouncerClient(sid = "s", networkName = "", clientId = "", nick = "kev", peer = "1.2.3.4", tls = true)
         assertEquals("kev", clientName(c))
-        assertEquals("bouncer · as kev · 1.2.3.4 · TLS · connected 1 min. ago", clientDetail(c, "1 min. ago"))
+        assertEquals("bouncer · as kev · 1.2.3.4 · TLS · connected 1 min. ago · External", clientDetail(c, "1 min. ago"))
+        val app = c.copy(kind = "app", accessMethod = "certificate")
+        assertEquals(
+            "bouncer · as kev · 1.2.3.4 · TLS · connected 1 min. ago · App · certificate",
+            clientDetail(app, "1 min. ago"),
+        )
         assertEquals("anonymous", clientName(c.copy(nick = "")))
         assertEquals("k (no client id) · online", deviceName(BouncerDevice(id = "1", clientId = "k", anonymous = true, online = true)))
         assertTrue(isExternal(null))
@@ -77,6 +103,95 @@ class SettingsLogicTest {
         assertEquals("Not Registered", pushStatus(MeDevice.PushStatus(on = false)))
         assertEquals("Registered", pushStatus(MeDevice.PushStatus(on = true, environment = "production")))
         assertEquals("Registered (Sandbox)", pushStatus(MeDevice.PushStatus(on = true, environment = "sandbox")))
+    }
+
+    @Test
+    fun bouncerContractGates() {
+        val base = Bouncer(enabled = true, host = "ircfiber.com", port = 6697, tls = true, username = "kev")
+        assertEquals("ircfiber.com:6697", bouncerEndpoint(base))
+        assertEquals("", bouncerEndpoint(base.copy(enabled = false)))
+        // Older servers omit both versions: the Advanced and Certificates panels stay hidden.
+        assertFalse(bouncerSupportsConfig(base))
+        assertFalse(bouncerSupportsCertificates(base))
+        assertFalse(bouncerSupportsConfig(base.copy(configVersion = 0)))
+        assertTrue(bouncerSupportsConfig(base.copy(configVersion = 1)))
+        assertTrue(bouncerSupportsCertificates(base.copy(certificateVersion = 1)))
+        assertEquals("kev/libera", connectionIdentity("kev", "libera"))
+        assertEquals("kev@laptop/libera", connectionIdentity("kev", "libera", "laptop"))
+        assertEquals("App", clientKindLabel("app"))
+        assertEquals("External", clientKindLabel(null))
+        assertEquals("bouncer password", bouncerAccessLabel("token"))
+        assertEquals("login password", bouncerAccessLabel("password"))
+        assertEquals("certificate", bouncerAccessLabel("certificate"))
+        assertEquals("bouncer password", bouncerAccessLabel(null))
+    }
+
+    @Test
+    fun bouncerActivityRows() {
+        val a = BouncerActivity(t = 1, event = "attach", networkName = "Libera", clientId = "laptop", ip = "1.2.3.4")
+        assertEquals("attach · Libera", activityTitle(a))
+        assertEquals("laptop · 1.2.3.4 · 5 min. ago", activityDetail(a, "5 min. ago"))
+        assertEquals(
+            "laptop · 1.2.3.4 · login password · 5 min. ago",
+            activityDetail(a.copy(accessMethod = "password"), "5 min. ago"),
+        )
+        assertEquals("attach · Libera · laptop · 1.2.3.4", activitySummary(a))
+        assertEquals("event", activityTitle(BouncerActivity()))
+        assertTrue(activityDetail(BouncerActivity(), "now").endsWith("now"))
+    }
+
+    @Test
+    fun bouncerCidrEditing() {
+        assertEquals(listOf("10.0.0.0/8", "2001:db8::/32"), parseCidrList("10.0.0.0/8, 2001:db8::/32\n"))
+        assertEquals(emptyList<String>(), parseCidrList("  "))
+        assertNull(cidrListProblem(listOf("10.0.0.0/8", "2001:db8::/32")))
+        assertNull(cidrListProblem(emptyList()))
+        assertEquals("“lan” is not an IP address or CIDR range.", cidrListProblem(listOf("lan")))
+    }
+
+    @Test
+    fun bouncerFieldEditing() {
+        val text = BouncerField(key = "nick", label = "Nick", kind = "text", value = JsonPrimitive("kev"))
+        assertEquals("kev", fieldEditText(text))
+        assertEquals(JsonPrimitive("kil"), fieldJsonValue(text, "kil"))
+        // Secrets arrive blank and write-only; integers respect their range.
+        assertEquals("", fieldEditText(BouncerField(key = "p", kind = "secret", value = JsonPrimitive(""))))
+        val lines = BouncerField(key = "n", kind = "integer", value = JsonPrimitive(5), min = 0, max = 10)
+        assertEquals("5", fieldEditText(lines))
+        assertEquals(JsonPrimitive(7), fieldJsonValue(lines, "7"))
+        assertNull(fieldJsonValue(lines, "11"))
+        assertNull(fieldJsonValue(lines, "many"))
+        val choice = BouncerField(key = "m", kind = "choice", value = JsonPrimitive("a"), choices = listOf("a", "b"))
+        assertEquals("", fieldEditText(choice))
+        assertEquals(JsonPrimitive("b"), fieldJsonValue(choice, "b"))
+        assertNull(fieldJsonValue(choice, "c"))
+        assertNull(fieldJsonValue(BouncerField(key = "x", kind = "boolean"), "true"))
+    }
+
+    @Test
+    fun bouncerChangedFields() {
+        val fields = listOf(
+            BouncerField(key = "a", kind = "integer", value = JsonPrimitive(5)),
+            BouncerField(key = "b", kind = "text", value = JsonPrimitive("x")),
+        )
+        // Retyping the current value is not a change; an explicit null restores an inherited default.
+        assertEquals(
+            mapOf("b" to JsonNull),
+            changedFields(fields, mapOf("a" to JsonPrimitive(5), "b" to JsonNull)),
+        )
+        assertTrue(changedFields(fields, emptyMap()).isEmpty())
+        assertTrue(changedFields(fields, mapOf("c" to JsonPrimitive(1))).isEmpty())
+    }
+
+    @Test
+    fun bouncerWriteErrors() {
+        assertTrue(isConfigConflict(SiteApiError.Conflict(JsonObject(emptyMap()))))
+        assertFalse(isConfigConflict(SiteApiError.Message("nope")))
+        assertTrue(bouncerNeedsReauth(SiteApiError.Message("reauth_required")))
+        assertTrue(bouncerNeedsReauth(SiteApiError.Message("Session expired — sign in again")))
+        assertFalse(bouncerNeedsReauth(SiteApiError.Message("Changed elsewhere — try again")))
+        // Explicit null restores an inherited default; secrets never decode into a value.
+        assertEquals(JsonNull, (BouncerField(key = "k", kind = "text", nullable = true).value ?: JsonNull))
     }
 
     @Test
