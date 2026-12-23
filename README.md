@@ -1,0 +1,56 @@
+# IRC Fiber for Android
+
+Native Android client for IRC Fiber. Sign in and use your IRC networks,
+channels, and conversations with a cloud bouncer that stays joined while the
+phone is offline.
+
+Get the app at <https://ircfiber.com/downloads>. Support:
+<https://ircfiber.com/support>.
+
+## Requirements
+
+- JDK 21 (CI uses Temurin 21).
+- Android SDK with `platforms;android-37.2` and `build-tools;36.0.0`.
+  The project builds with `compileSdk = 37`, `minSdk = 26`, `targetSdk = 36`.
+- No Gradle install needed; use the wrapper (`gradle-9.6.0`).
+
+## Build and test
+
+Same build and unit tests as CI (`.github/workflows/android.yml`):
+
+```sh
+./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest
+```
+
+UI tests run through TestLab on Gradle-managed emulators
+(`tools/testlab`, results in `build/testlab/runs/latest/`):
+
+```sh
+make uitest-smoke     # small smoke tier
+make uitest           # full tier
+make uitest-failed    # rerun only the last run's failures
+make uitest-only ONLY='LoginSessionsLayoutTest'  # one class (regex over Class#method)
+```
+
+`connected*AndroidTest` tasks install on every attached device, so set
+`ANDROID_SERIAL` to one device from `adb devices` first.
+
+## Configuration
+
+The app talks to `https://ircfiber.com` by default. Override it per build:
+
+```sh
+./gradlew :app:assembleDebug -Pfiberirc.apiBaseUrl=https://staging.example
+```
+
+Push notifications and crash reporting stay off unless configured; pass
+`-Pfiberirc.sentryDsn=…` and the `fiberirc.fcmSenderId`,
+`fiberirc.fcmApiKey`, `fiberirc.fcmAppId`, `fiberirc.fcmProjectId`
+properties to enable them.
+
+## Layout
+
+- `app/` — Jetpack Compose client (minSdk 26, targetSdk 36).
+- `tools/testlab/` — UI test runner over Gradle-managed devices.
+- `store/` — Play Store artwork and listing copy.
+- `demo/` — product demo video.
