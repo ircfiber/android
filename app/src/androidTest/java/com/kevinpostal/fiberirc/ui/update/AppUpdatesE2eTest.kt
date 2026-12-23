@@ -568,7 +568,7 @@ class AppUpdatesE2eTest {
         assertEquals(UpdateState.Available(APK_RELEASE), updates.state.value)
         assertEquals(
             listOf(
-                "https://api.github.com/repos/kevinpostal/ircfiber-pages/releases?per_page=100&page=1",
+                "https://api.github.com/repos/ircfiber/pages/releases?per_page=100&page=1",
                 ApkReleaseClient.assetUrl(APK_TAG, ApkReleaseClient.MANIFEST_ASSET),
             ),
             github.requests.map { it.url.toString() },
@@ -900,7 +900,7 @@ class AppUpdatesE2eTest {
         const val AVAILABLE_NAME = "1.0.2"
         const val APK_TAG = "android-v$AVAILABLE_NAME"
         const val PINNED_APK =
-            "https://github.com/kevinpostal/ircfiber-pages/releases/download/$APK_TAG/ircfiber-android.apk"
+            "https://github.com/ircfiber/pages/releases/download/$APK_TAG/ircfiber-android.apk"
         const val PREFS_FILE = "app_updates_e2e"
         const val T0 = 1_800_000_000_000L
         const val MINUTE = 60_000L
@@ -988,7 +988,7 @@ private class GitHubFixture : Interceptor {
         if (offline) throw UnknownHostException("${request.url.host}: device offline")
         val url = request.url
         return when {
-            url.host == "api.github.com" && url.encodedPath == "/repos/kevinpostal/ircfiber-pages/releases" ->
+            url.host == "api.github.com" && url.encodedPath == "/repos/ircfiber/pages/releases" ->
                 respond(request, 200, if (url.queryParameter("page") == "1") RELEASES else "[]")
             url.toString() == ApkReleaseClient.assetUrl(TAG, ApkReleaseClient.MANIFEST_ASSET) ->
                 respond(

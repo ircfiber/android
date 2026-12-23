@@ -630,7 +630,7 @@ class AppUpdatesTest {
         const val DAY = 24 * HOUR
 
         fun apkUrl(code: Int) =
-            "https://github.com/kevinpostal/ircfiber-pages/releases/download/android-v1.0.$code/ircfiber-android.apk"
+            "https://github.com/ircfiber/pages/releases/download/android-v1.0.$code/ircfiber-android.apk"
 
         fun apkRelease(code: Int, minSdk: Int = 26) = ApkRelease(code, "1.0.$code", minSdk, apkUrl(code))
 

@@ -70,11 +70,11 @@ class ApkReleaseClientTest {
         val release = client().latest()
 
         assertEquals(
-            ApkRelease(12, "1.10.0", 28, "https://github.com/kevinpostal/ircfiber-pages/releases/download/android-v1.10.0/ircfiber-android.apk"),
+            ApkRelease(12, "1.10.0", 28, "https://github.com/ircfiber/pages/releases/download/android-v1.10.0/ircfiber-android.apk"),
             release,
         )
         val requests = takeAll()
-        assertEquals("/kevinpostal/ircfiber-pages/releases/download/android-v1.10.0/android-update.json", requests[1].path)
+        assertEquals("/ircfiber/pages/releases/download/android-v1.10.0/android-update.json", requests[1].path)
     }
 
     @Test
@@ -127,8 +127,8 @@ class ApkReleaseClientTest {
             release(tag, asset(tag, APK_ASSET, state = "starter"), asset(tag, MANIFEST_ASSET)),
             release(tag, asset(tag, APK_ASSET), asset(tag, MANIFEST_ASSET, url = "$DOWNLOAD/android-v1.0.1/$MANIFEST_ASSET")),
             release(tag, asset(tag, APK_ASSET, url = "https://github.com/evil/ircfiber-pages/releases/download/$tag/$APK_ASSET"), asset(tag, MANIFEST_ASSET)),
-            release(tag, asset(tag, APK_ASSET, url = "http://github.com/kevinpostal/ircfiber-pages/releases/download/$tag/$APK_ASSET"), asset(tag, MANIFEST_ASSET)),
-            release(tag, asset(tag, APK_ASSET, url = "https://user@github.com/kevinpostal/ircfiber-pages/releases/download/$tag/$APK_ASSET"), asset(tag, MANIFEST_ASSET)),
+            release(tag, asset(tag, APK_ASSET, url = "http://github.com/ircfiber/pages/releases/download/$tag/$APK_ASSET"), asset(tag, MANIFEST_ASSET)),
+            release(tag, asset(tag, APK_ASSET, url = "https://user@github.com/ircfiber/pages/releases/download/$tag/$APK_ASSET"), asset(tag, MANIFEST_ASSET)),
             release(tag, asset(tag, APK_ASSET, url = "$DOWNLOAD/$tag/$APK_ASSET?x=1"), asset(tag, MANIFEST_ASSET)),
             release(tag, asset(tag, APK_ASSET, url = "$DOWNLOAD/$tag/$APK_ASSET#x"), asset(tag, MANIFEST_ASSET)),
             release(tag, asset(tag, APK_ASSET), """{"name":"$MANIFEST_ASSET","state":"uploaded"}"""),
@@ -341,9 +341,9 @@ class ApkReleaseClientTest {
     // ── Fixtures ───────────────────────────────────────────────────────────────────────────────────────────
 
     private companion object {
-        const val RELEASES_PATH = "/repos/kevinpostal/ircfiber-pages/releases"
-        const val DOWNLOAD = "https://github.com/kevinpostal/ircfiber-pages/releases/download"
-        const val MANIFEST_PREFIX = "/kevinpostal/ircfiber-pages/releases/download"
+        const val RELEASES_PATH = "/repos/ircfiber/pages/releases"
+        const val DOWNLOAD = "https://github.com/ircfiber/pages/releases/download"
+        const val MANIFEST_PREFIX = "/ircfiber/pages/releases/download"
 
         fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
 

@@ -545,6 +545,6 @@ class SettingsE2eTest {
         const val INSTALLED_CODE = 2
         const val NEWER_CODE = 3
         const val PINNED_APK_URL =
-            "https://github.com/kevinpostal/ircfiber-pages/releases/download/android-v1.0.2/ircfiber-android.apk"
+            "https://github.com/ircfiber/pages/releases/download/android-v1.0.2/ircfiber-android.apk"
     }
 }

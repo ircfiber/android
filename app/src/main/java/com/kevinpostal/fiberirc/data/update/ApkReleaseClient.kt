@@ -28,7 +28,7 @@ data class ApkRelease(val versionCode: Int, val versionName: String, val minSdk:
 class ApkReleaseUnavailableException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
- * Reads the GitHub releases of `kevinpostal/ircfiber-pages` for APK installs. Every page is read until exhaustion,
+ * Reads the GitHub releases of `ircfiber/pages` for APK installs. Every page is read until exhaustion,
  * the highest numeric published, non-draft, non-prerelease `android-v<versionName>` release that carries both
  * [APK_ASSET] and [MANIFEST_ASSET] is selected, and its manifest must name this package, positive integer
  * code/minSdk and exactly that versionName. One [deadlineMillis] budget covers the whole [latest] call — every
@@ -168,8 +168,8 @@ class ApkReleaseClient(
 
     companion object {
         const val APPLICATION_ID = "com.kevinpostal.fiberirc"
-        const val RELEASES_URL = "https://api.github.com/repos/kevinpostal/ircfiber-pages/releases"
-        const val DOWNLOAD_BASE = "https://github.com/kevinpostal/ircfiber-pages/releases/download"
+        const val RELEASES_URL = "https://api.github.com/repos/ircfiber/pages/releases"
+        const val DOWNLOAD_BASE = "https://github.com/ircfiber/pages/releases/download"
         const val TAG_PREFIX = "android-v"
         const val APK_ASSET = "ircfiber-android.apk"
         const val MANIFEST_ASSET = "android-update.json"
