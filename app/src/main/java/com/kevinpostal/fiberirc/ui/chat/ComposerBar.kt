@@ -25,11 +25,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
@@ -40,11 +46,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
@@ -65,6 +75,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -167,7 +178,8 @@ data class ReplyTarget(val nick: String, val excerpt: String)
  * message field (one control tall, up to five lines, then it scrolls), the encryption lock, the "Aa" style button, the
  * gear, which stays while typing, and Send once there is text. The completion chips, the "is typing" chip, a thread's
  * "Replying to" bar and the encryption line stack above it. The field is plain text; whole-message styling is [style],
- * applied at send time.
+ * applied at send time. Words the system spell checker flags get a wavy underline, and its suggestions join the text
+ * toolbar ([ComposerSpelling]).
  *
  * Sending (Return, the keyboard's Send action, hardware Enter, or the Send button) with text in the field:
  * [interceptSend] gets the plain text first (`/paste`, the snippet offer, `/list` — return true to take over; the
@@ -236,6 +248,18 @@ fun ComposerBar(
     val inset = with(LocalDensity.current) {
         max(Grid.unit.value, floor((Grid.tapTarget.toPx() - lineHeight.toPx()) / 2 / density)).dp
     }
+    var focused by remember { mutableStateOf(false) }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val fieldScroll = rememberScrollState()
+    val caretInView = remember { BringIntoViewRequester() }
+    val spelling = rememberComposerSpellChecker(value.text, enabled = fieldOverlay == null)
+    val misspelled = ComposerSpelling.current(spelling.checked, value.text, spelling.misses)
+    val underlined = ComposerSpelling.visible(misspelled, value, focused)
+    val maxFieldHeight = with(LocalDensity.current) { lineHeight.toDp() } * 5
+    LaunchedEffect(value.selection, layout, focused) {
+        val l = layout ?: return@LaunchedEffect
+        if (focused) caretInView.bringIntoView(l.getCursorRect(value.selection.end.coerceIn(0, l.layoutInput.text.length)))
+    }
 
     Column(modifier.fillMaxWidth().padding(bottom = Grid.gutter)) {
         if (showSuggestions && suggestions.isNotEmpty()) {
@@ -272,18 +296,42 @@ fun ComposerBar(
                     textStyle = textStyle,
                     cursorBrush = SolidColor(c.accent),
                     minLines = 1,
-                    maxLines = 5,
                     keyboardOptions = KeyboardOptions(
                         capitalization = if (autoCapitalization) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
                         keyboardType = KeyboardType.Text,
                         imeAction = ImeAction.Send,
                     ),
                     keyboardActions = KeyboardActions(onSend = { send() }),
+                    onTextLayout = { layout = it },
                     modifier = Modifier
-                        .onFocusChanged { onInputFocusChange(it.isFocused) }
                         .fillMaxWidth()
                         .alpha(if (fieldOverlay == null) 1f else 0f)
                         .padding(vertical = inset)
+                        .heightIn(max = maxFieldHeight)
+                        .verticalScroll(fieldScroll)
+                        // Inside the scroll, whose focus group never counts as focused itself.
+                        .onFocusChanged {
+                            focused = it.isFocused
+                            onInputFocusChange(it.isFocused)
+                        }
+                        .bringIntoViewRequester(caretInView)
+                        .drawWithContent {
+                            drawContent()
+                            layout?.takeIf { it.layoutInput.text.text == value.text }?.let { drawMisspellings(it, underlined, c.error) }
+                        }
+                        .appendTextContextMenuComponents {
+                            // The checker's state is read here, so an answer arriving while the toolbar is up refreshes it.
+                            val miss = ComposerSpelling.at(ComposerSpelling.current(spelling.checked, value.text, spelling.misses), value.selection)
+                                ?: return@appendTextContextMenuComponents
+                            if (miss.suggestions.isEmpty()) return@appendTextContextMenuComponents
+                            separator()
+                            miss.suggestions.take(3).forEach { s ->
+                                item(key = SpellingSuggestion(s), label = s) {
+                                    onValueChange(ComposerSpelling.replace(value, miss, s))
+                                    close()
+                                }
+                            }
+                        }
                         .testTag("messageInput")
                         .semantics { contentDescription = placeholder }
                         .onPreviewKeyEvent { e ->
