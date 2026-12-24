@@ -43,10 +43,13 @@ The app talks to `https://ircfiber.com` by default. Override it per build:
 ./gradlew :app:assembleDebug -Pfiberirc.apiBaseUrl=https://staging.example
 ```
 
-Push notifications and crash reporting stay off unless configured; pass
-`-Pfiberirc.sentryDsn=…` and the `fiberirc.fcmSenderId`,
-`fiberirc.fcmApiKey`, `fiberirc.fcmAppId`, `fiberirc.fcmProjectId`
-properties to enable them.
+Release builds send crash reports to our Bugsink: what failed, where, and on
+which versions, never messages or account details. Debug builds send none, and
+`-Pfiberirc.sentryDsn=` turns them off for a release build too.
+
+Push notifications stay off unless configured; pass the
+`fiberirc.fcmSenderId`, `fiberirc.fcmApiKey`, `fiberirc.fcmAppId` and
+`fiberirc.fcmProjectId` properties to enable them.
 
 ## Layout
 

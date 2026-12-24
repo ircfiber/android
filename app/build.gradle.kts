@@ -23,9 +23,8 @@ android {
         val apiBaseUrl = (project.findProperty("fiberirc.apiBaseUrl") as String?) ?: "https://ircfiber.com"
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
 
-        // Sentry error reporting (to self-hosted Bugsink via the gateway's reverse proxy). Blank = SDK never starts.
-        val sentryDsn = ((project.findProperty("fiberirc.sentryDsn") as String?) ?: "").trim()
-        buildConfigField("String", "SENTRY_DSN", "\"$sentryDsn\"")
+        // Crash reports. Blank = SDK never starts; the release build type sets it.
+        buildConfigField("String", "SENTRY_DSN", "\"\"")
 
         // Firebase Cloud Messaging (Android push), without the google-services plugin, mirroring
         // vanlife/android/app/build.gradle.kts's Firebase.init pattern. Blank = Firebase never starts (M12 §1).
@@ -57,6 +56,9 @@ android {
 
     buildTypes {
         release {
+            // Bugsink, via the gateway's reverse proxy. `-Pfiberirc.sentryDsn=` turns it off.
+            val sentryDsn = (project.findProperty("fiberirc.sentryDsn") as String?) ?: "https://17d819d8b4c14d159f613d2ec5b02ce6@ircfiber.com/8"
+            buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn.trim()}\"")
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
         }
