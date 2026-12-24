@@ -42,7 +42,7 @@
         <meta-data
             android:name="firebase_messaging_auto_init_enabled"
             android:value="false" />
-        <!-- Sentry starts by hand (data/crash/SentryInit.kt) only when fiberirc.sentryDsn is set. -->
+        <!-- Sentry starts by hand (data/crash/SentryInit.kt), in release builds only. -->
         <meta-data
             android:name="io.sentry.auto-init"
             android:value="false" />

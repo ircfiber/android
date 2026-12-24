@@ -52,7 +52,8 @@ The connection service uses an ongoing Android notification while you are signed
 The saved Data safety questionnaire describes the uploaded default release and the current ircfiber.com server. Revisit it whenever collection, SDK configuration or server behavior changes.
 
 Release-configuration context:
-- Firebase/FCM and Sentry are present in the code but inert in the default release build because their keys are blank (no `-P` overrides were used for the current bundle). The current build sends no FCM push token and no Sentry crash reports. Do not declare push-token or automatic crash-report collection for this build; if a later build supplies those keys, revisit the form.
+- Firebase/FCM is present in the code but inert in the default release build because its keys are blank (no `-P` overrides were used for the current bundle). The current build sends no FCM push token. Do not declare push-token collection for this build; if a later build supplies those keys, revisit the form.
+- Crash reports: versions up to 1.3.1 send none. Every later release build sends them to our own Bugsink server (`data/crash/SentryInit.kt`): type of crash, stack trace, app version, Android version and phone model. No messages, account details, identifiers or exception text. Before such a build goes public, add **App info and performance → Crash logs** to the form: collected, not shared, not ephemeral, required, purpose *Analytics* (Google counts diagnosing crashes there).
 - No analytics SDK and no ad SDK.
 
 Collected by the app's own server (ircfiber.com), automatically or through user actions:
