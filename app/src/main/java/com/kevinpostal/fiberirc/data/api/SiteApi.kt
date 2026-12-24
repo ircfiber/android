@@ -40,6 +40,8 @@ sealed class SiteApiError(message: String) : Exception(message) {
     data class Server(val code: Int) : SiteApiError("Server error ($code)")
     data object Malformed : SiteApiError("Unexpected response from ircfiber.com")
     data object RateLimited : SiteApiError("Too many reports in the last hour — try again later")
+    /** 403 `reauth_required`: the change needs a sign-in from the last 15 minutes ([confirmPassword]). */
+    data object ReauthRequired : SiteApiError("Confirm it's you to continue")
     /** Server-provided explanation (`{"error": "…"}`). */
     data class Message(val text: String) : SiteApiError(text)
     /**
@@ -83,9 +85,9 @@ sealed class SiteApiError(message: String) : Exception(message) {
          * a JSON object body is a [Conflict].
          */
         fun failure(code: Int, body: String): SiteApiError {
-            if (code == 409) {
-                (runCatching { SiteJson.parseToJsonElement(body) }.getOrNull() as? JsonObject)?.let { return Conflict(it) }
-            }
+            val obj = runCatching { SiteJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+            if (code == 409 && obj != null) return Conflict(obj)
+            if (code == 403 && obj?.string("code") == "reauth_required") return ReauthRequired
             val error = serverError(code, body)
             if (code != 401) return error
             if (error is Message && error.text != "Unauthorized") return error

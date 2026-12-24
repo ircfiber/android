@@ -1,11 +1,13 @@
 package com.kevinpostal.fiberirc.ui.settings
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,12 +33,12 @@ import com.kevinpostal.fiberirc.data.api.BouncerConfig
 import com.kevinpostal.fiberirc.data.api.BouncerDevice
 import com.kevinpostal.fiberirc.data.api.BouncerField
 import com.kevinpostal.fiberirc.data.api.SiteApi
+import com.kevinpostal.fiberirc.data.api.SiteApiError
 import com.kevinpostal.fiberirc.data.api.bouncer
 import com.kevinpostal.fiberirc.data.api.bouncerAccessLabel
 import com.kevinpostal.fiberirc.data.api.bouncerClients
 import com.kevinpostal.fiberirc.data.api.bouncerCertificates
 import com.kevinpostal.fiberirc.data.api.bouncerConfig
-import com.kevinpostal.fiberirc.data.api.bouncerNeedsReauth
 import com.kevinpostal.fiberirc.data.api.bouncerOutboundCert
 import com.kevinpostal.fiberirc.data.api.bouncerSupportsCertificates
 import com.kevinpostal.fiberirc.data.api.bouncerSupportsConfig
@@ -44,6 +46,7 @@ import com.kevinpostal.fiberirc.data.api.changedFields
 import com.kevinpostal.fiberirc.data.api.clientKindLabel
 import com.kevinpostal.fiberirc.data.api.cidrListProblem
 import com.kevinpostal.fiberirc.data.api.confirmInboundCert
+import com.kevinpostal.fiberirc.data.api.confirmPassword
 import com.kevinpostal.fiberirc.data.api.connectionIdentity
 import com.kevinpostal.fiberirc.data.api.bouncerEndpoint
 import com.kevinpostal.fiberirc.data.api.createBouncerToken
@@ -59,8 +62,10 @@ import com.kevinpostal.fiberirc.data.api.runBouncerAction
 import com.kevinpostal.fiberirc.data.api.saveBouncerConfig
 import com.kevinpostal.fiberirc.data.api.updateBouncerAccess
 import com.kevinpostal.fiberirc.ui.components.AlertDialog
+import com.kevinpostal.fiberirc.ui.components.AlertMessage
 import com.kevinpostal.fiberirc.ui.components.DropdownMenu
 import com.kevinpostal.fiberirc.ui.components.DropdownMenuItem
+import com.kevinpostal.fiberirc.ui.components.FieldCaption
 import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
 import com.kevinpostal.fiberirc.ui.components.Stepper
 import com.kevinpostal.fiberirc.ui.components.Switch
@@ -324,8 +329,8 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                                 add {
                                     SettingsRow(
                                         net.name,
-                                        value = connectionIdentity(b.username, net.slug),
-                                        subtitle = "As ${net.nick.ifEmpty { b.username }} on ${net.host.ifEmpty { "this network" }}" +
+                                        subtitle = connectionIdentity(b.username, net.slug) +
+                                            "\nAs ${net.nick.ifEmpty { b.username }} on ${net.host.ifEmpty { "this network" }}" +
                                             (if (net.managed) " · managed" else ""),
                                     )
                                 }
@@ -333,8 +338,8 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                             add {
                                 SettingsRow(
                                     "Another Client Id",
-                                    value = connectionIdentity(b.username, b.networks.first().slug, "laptop"),
-                                    subtitle = "External clients add their own id: username@clientId/network. " +
+                                    subtitle = connectionIdentity(b.username, b.networks.first().slug, "laptop") +
+                                        "\nExternal clients add their own id: username@clientId/network. " +
                                         "Log in with PASS username:password" +
                                         (if (b.allowPasswordAuth) " (your login password works too)." else "."),
                                 )
@@ -343,8 +348,7 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                             add {
                                 SettingsRow(
                                     "Username",
-                                    value = "${b.username}/network",
-                                    subtitle = "External clients add their own id: username@clientId/network. " +
+                                    subtitle = "${b.username}/network\nExternal clients add their own id: username@clientId/network. " +
                                         "Log in with PASS username:password" +
                                         (if (b.allowPasswordAuth) " (your login password works too)." else "."),
                                 )
@@ -468,20 +472,15 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                     val values = parseCidrList(draft)
                     val problem = cidrListProblem(values)
                     val dirty = draft != server
-                    Column(Modifier.fillMaxWidth().padding(vertical = Grid.gutter)) {
-                        OutlinedTextField(
-                            value = draft,
-                            onValueChange = { cidrDraft = it },
-                            label = { Text("Allowed Addresses") },
-                            placeholder = { Text("Any address") },
-                            supportingText = {
-                                Text(problem ?: "IPs or CIDR ranges, separated by commas. Empty means any address.")
-                            },
-                            isError = problem != null,
-                            singleLine = false,
-                            enabled = !accessBusy,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                    NamedField(
+                        "Allowed Addresses",
+                        value = draft,
+                        onValueChange = { cidrDraft = it },
+                        placeholder = "Any address",
+                        note = "IPs or CIDR ranges, separated by commas. Empty means any address.",
+                        problem = problem,
+                        enabled = !accessBusy,
+                    ) {
                         if (dirty && problem == null) {
                             TextButton(
                                 onClick = { saveAccessText(allowedCidrs = values) },
@@ -494,17 +493,14 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                     val server = b?.awayMessage.orEmpty()
                     val draft = awayDraft ?: server
                     val dirty = draft != server
-                    Column(Modifier.fillMaxWidth().padding(vertical = Grid.gutter)) {
-                        OutlinedTextField(
-                            value = draft,
-                            onValueChange = { awayDraft = it },
-                            label = { Text("Away Message") },
-                            placeholder = { Text("Off") },
-                            supportingText = { Text("Sent as AWAY upstream while nothing is attached. Empty turns it off.") },
-                            singleLine = false,
-                            enabled = !accessBusy,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                    NamedField(
+                        "Away Message",
+                        value = draft,
+                        onValueChange = { awayDraft = it },
+                        placeholder = "Off",
+                        note = "Sent as AWAY upstream while nothing is attached. Empty turns it off.",
+                        enabled = !accessBusy,
+                    ) {
                         if (dirty) {
                             TextButton(
                                 onClick = { saveAccessText(awayMessage = draft) },
@@ -526,6 +522,7 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
     ErrorDialog(alerts)
     AdvancedActionDialog(api, advanced)
     CertificatesConfirmDialog(certsUi)
+    CertificatesPasswordDialog(certsUi)
 }
 
 /**
@@ -556,16 +553,19 @@ private class AdvancedUiState {
         this.io = io
     }
 
-    fun targetReady(): Boolean = scopeSel == "account" || network != null
+    /** Whether everything the scope needs has been picked. Until then there is nothing to load. */
+    fun targetReady(): Boolean = when (scopeSel) {
+        "account" -> true
+        "network" -> network != null
+        "channel" -> network != null && channel.isNotBlank()
+        else -> network != null && client.isNotBlank()
+    }
 
     fun load(api: SiteApi, keepDrafts: Boolean = false) {
-        if (!targetReady()) {
-            error = "Choose a network first."
-            return
-        }
+        error = null
+        if (!targetReady()) return
         val io = io ?: return
         loading = true
-        error = null
         conflict = false
         io.launch {
             api.bouncerConfig(
@@ -735,33 +735,15 @@ private fun LazyListScope.advancedSection(api: SiteApi, bouncer: Bouncer, ui: Ad
             }
             if (ui.scopeSel == "channel") {
                 add {
-                    Column(Modifier.fillMaxWidth().padding(vertical = Grid.gutter)) {
-                        OutlinedTextField(
-                            value = ui.channel,
-                            onValueChange = { ui.channel = it },
-                            label = { Text("Channel") },
-                            placeholder = { Text("#channel") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        TextButton(onClick = { ui.load(api) }, enabled = !ui.loading) { Text("Load Channel") }
+                    NamedField("Channel", ui.channel, { ui.channel = it }, placeholder = "#channel", singleLine = true) {
+                        TextButton(onClick = { ui.load(api) }, enabled = !ui.loading && ui.targetReady()) { Text("Load Channel") }
                     }
                 }
             }
             if (ui.scopeSel == "device") {
                 add {
-                    Column(Modifier.fillMaxWidth().padding(vertical = Grid.gutter)) {
-                        OutlinedTextField(
-                            value = ui.client,
-                            onValueChange = { ui.client = it },
-                            label = { Text("Client Id") },
-                            placeholder = { Text("laptop") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        TextButton(onClick = { ui.load(api) }, enabled = !ui.loading) { Text("Load Device") }
+                    NamedField("Client Id", ui.client, { ui.client = it }, placeholder = "laptop", singleLine = true) {
+                        TextButton(onClick = { ui.load(api) }, enabled = !ui.loading && ui.targetReady()) { Text("Load Device") }
                     }
                 }
             }
@@ -918,6 +900,48 @@ private fun moduleReason(module: BouncerModule): String {
     return listOfNotNull(base, state).joinToString(" · ").ifEmpty { module.availability }
 }
 
+/**
+ * A text setting: its name over the field, which itself only shows a label while it is empty, what there is to know
+ * underneath, then its buttons.
+ */
+@Composable
+private fun NamedField(
+    name: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String = "",
+    note: String? = null,
+    problem: String? = null,
+    enabled: Boolean = true,
+    singleLine: Boolean = false,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    actions: @Composable () -> Unit,
+) {
+    val c = LocalFiberIrcColors.current
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter),
+        verticalArrangement = Arrangement.spacedBy(Grid.unit),
+    ) {
+        FieldCaption(name)
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = { Text(placeholder) },
+            isError = problem != null,
+            enabled = enabled,
+            singleLine = singleLine,
+            visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        (problem ?: note)?.let {
+            Text(it, color = if (problem != null) c.error else c.textSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+        actions()
+    }
+}
+
 /** One typed field editor: switches for booleans, menus for choices, text for the rest. */
 @Composable
 private fun FieldRow(
@@ -930,7 +954,7 @@ private fun FieldRow(
     onSaveOne: (() -> Unit)?,
 ) {
     val current = draft ?: field.value
-    val inheritedTag = if (field.inherited) " · inherited" else ""
+    val name = field.label.ifEmpty { field.key } + if (field.inherited) " · inherited" else ""
     when (field.kind) {
         "boolean" -> {
             val checked = (current as? JsonPrimitive)?.booleanOrNull
@@ -952,7 +976,7 @@ private fun FieldRow(
             val options = field.choices.orEmpty()
             val selected = (current as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
             PopUpRow(
-                title = (field.label.ifEmpty { field.key }) + inheritedTag,
+                title = name,
                 options = options,
                 selected = selected,
                 label = { it.ifEmpty { "Choose…" } },
@@ -960,38 +984,38 @@ private fun FieldRow(
                 choose = { onEdit(JsonPrimitive(it), null) },
             )
         }
-        else -> {
-            val text = (draft as? JsonPrimitive)?.takeIf { it.isString }?.content
-                ?: (draft as? JsonPrimitive)?.contentOrNull
-                ?: fieldEditText(field)
+        else -> if (!field.writable) {
+            // Often a whole sentence, so it goes under the name instead of beside it.
+            SettingsRow(name, subtitle = listOfNotNull(fieldEditText(field).ifEmpty { "—" }, field.help).joinToString("\n"))
+        } else {
+            val text = if (draft == null) fieldEditText(field) else (draft as? JsonPrimitive)?.contentOrNull.orEmpty()
             val secret = field.kind == "secret"
-            Column(Modifier.fillMaxWidth().padding(vertical = Grid.gutter)) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { edit ->
-                        if (!field.writable) return@OutlinedTextField
-                        if (secret) {
-                            onEdit(JsonPrimitive(edit), null)
-                            return@OutlinedTextField
-                        }
+            NamedField(
+                name,
+                value = text,
+                onValueChange = { edit ->
+                    if (secret) {
+                        onEdit(JsonPrimitive(edit), null)
+                    } else {
                         val value = fieldJsonValue(field, edit)
                         // Keep the keystroke when the field rejects it, and explain inline instead of sending.
                         onEdit(value ?: JsonPrimitive(edit), if (value == null) invalidText(field) else null)
-                    },
-                    label = { Text((field.label.ifEmpty { field.key }) + inheritedTag) },
-                    supportingText = { Text(invalid ?: field.help.orEmpty()) },
-                    isError = invalid != null,
-                    singleLine = field.kind != "text" || !text.contains('\n'),
-                    enabled = field.writable && !busy,
-                    visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                    keyboardOptions = if (field.kind == "integer") {
-                        KeyboardOptions(keyboardType = KeyboardType.Number)
-                    } else {
-                        KeyboardOptions.Default
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (field.writable && field.nullable && field.inherited && draft !is JsonNull) {
+                    }
+                },
+                placeholder = if (draft is JsonNull) "Default" else "",
+                note = field.help,
+                problem = invalid,
+                enabled = !busy,
+                singleLine = field.kind != "text" || !text.contains('\n'),
+                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = if (field.kind == "integer") {
+                    KeyboardOptions(keyboardType = KeyboardType.Number)
+                } else {
+                    KeyboardOptions.Default
+                },
+            ) {
+                // An empty value already is the default.
+                if (field.nullable && !field.inherited && fieldEditText(field).isNotEmpty() && draft !is JsonNull) {
                     TextButton(onClick = onRestoreDefault, enabled = !busy) { Text("Restore Default") }
                 }
                 // Unmodified fields are never sent: retyping the current value hides its Save again.
@@ -1021,7 +1045,7 @@ private fun ActionRow(
     onArgument: (String) -> Unit,
     onRun: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(vertical = Grid.gutter)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter)) {
         if (action.argument != null) {
             OutlinedTextField(
                 value = argument,
@@ -1045,8 +1069,8 @@ private fun ActionRow(
 }
 
 /**
- * State for the Certificates panel, hoisted like [AlertState]. Certificate writes need a recent sign-in: a 403
- * `reauth_required` surfaces the retry path instead of a bare failure.
+ * State for the Certificates panel, hoisted like [AlertState]. Certificate writes need a sign-in from the last
+ * 15 minutes: when the server asks for one, the account password is confirmed and the change goes ahead.
  */
 @Stable
 private class CertificatesUiState {
@@ -1058,6 +1082,9 @@ private class CertificatesUiState {
     var networkId by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
     var confirmation by mutableStateOf<Confirmation?>(null)
+
+    /** Takes the password and finishes the change that waits for it. */
+    var passwordNeeded by mutableStateOf<((String) -> Unit)?>(null)
 
     fun attach(io: CoroutineScope) {
         this.io = io
@@ -1085,21 +1112,29 @@ private class CertificatesUiState {
         failure: String,
         perform: suspend () -> Result<*>,
     ) {
+        confirmation = Confirmation(title, message, button) { run(api, alerts, failure, perform) }
+    }
+
+    private fun run(api: SiteApi, alerts: AlertState, failure: String, perform: suspend () -> Result<*>) {
         val io = io ?: return
-        confirmation = Confirmation(title, message, button) {
-            io.launch {
-                busy = true
-                perform().fold(
-                    onSuccess = { load(api) },
-                    onFailure = {
-                        alerts.show(
-                            failure,
-                            if (bouncerNeedsReauth(it)) "Sign in again, then retry this change." else it.message,
-                        )
-                    },
-                )
-                busy = false
-            }
+        io.launch {
+            busy = true
+            perform().fold(
+                onSuccess = { load(api) },
+                onFailure = { error ->
+                    if (error is SiteApiError.ReauthRequired) {
+                        passwordNeeded = { password ->
+                            run(api, alerts, failure) {
+                                val confirmed = api.confirmPassword(password)
+                                if (confirmed.isSuccess) perform() else confirmed
+                            }
+                        }
+                    } else {
+                        alerts.show(failure, error.message)
+                    }
+                },
+            )
+            busy = false
         }
     }
 }
@@ -1200,6 +1235,22 @@ private fun LazyListScope.certificatesSection(
                     }
                     val outbound = current.outbound
                     if (outbound != null) {
+                        if (!outbound.available) {
+                            val shown = ui.networkId ?: bouncer.networks.firstOrNull()?.id
+                            val managed = bouncer.networks.any { it.id == shown && it.managed }
+                            add {
+                                SettingsRow(
+                                    if (managed) "No Certificate Needed" else "Certificates Not Available Yet",
+                                    subtitle = if (managed) {
+                                        "IRC Fiber signs you in by itself, so this network needs no certificate."
+                                    } else {
+                                        "This network has to be connected over TLS and check the server's certificate. Under Advanced, " +
+                                            "choose the network and run “Check the server's certificate on the next connection”. " +
+                                            "You can still revoke or discard a stored key."
+                                    },
+                                )
+                            }
+                        }
                         val active = outbound.active
                         if (active != null) {
                             add {
@@ -1251,19 +1302,19 @@ private fun LazyListScope.certificatesSection(
                                     destructive = true,
                                 ) { Text("Discard") }
                             }
-                        } else {
+                        } else if (outbound.available) {
                             add {
                                 TextButton(
                                     onClick = {
                                         val net = ui.networkId ?: bouncer.networks.firstOrNull()?.id ?: return@TextButton
                                         ui.ask(api, alerts, 
-                                            "Generate Replacement?",
-                                            "Stages a new fingerprint without touching the active one.",
+                                            if (active == null) "Generate Certificate?" else "Generate Replacement?",
+                                            "Stages a new fingerprint. Nothing changes until you activate it.",
                                             "Generate", "Certificate not generated",
                                         ) { api.bouncerOutboundCert("generate", net, outbound.revision) }
                                     },
-                                    enabled = !ui.busy && outbound.available,
-                                ) { Text(if (outbound.available) "Generate Replacement" else "Generate Replacement (unavailable)") }
+                                    enabled = !ui.busy,
+                                ) { Text(if (active == null) "Generate Certificate" else "Generate Replacement") }
                             }
                         }
                         if (active != null) {
@@ -1285,7 +1336,7 @@ private fun LazyListScope.certificatesSection(
                                 ) { Text("Revoke") }
                             }
                         }
-                        if (outbound.available) {
+                        if (outbound.available && active != null) {
                             add {
                                 TextButton(
                                     onClick = {
@@ -1294,7 +1345,7 @@ private fun LazyListScope.certificatesSection(
                                             "Rewrap Keys?",
                                             "Re-seals the stored key without changing the fingerprint.",
                                             "Rewrap", "Keys not rewrapped",
-                                        ) { api.bouncerOutboundCert("rewrap", net, outbound.revision) }
+                                        ) { api.bouncerOutboundCert("rewrap", net, outbound.revision, active.generation) }
                                     },
                                     enabled = !ui.busy,
                                 ) { Text("Rewrap Keys") }
@@ -1312,4 +1363,36 @@ private fun LazyListScope.certificatesSection(
 private fun CertificatesConfirmDialog(ui: CertificatesUiState) {
     val confirmation = ui.confirmation ?: return
     ConfirmDialog(confirmation) { ui.confirmation = null }
+}
+
+@Composable
+private fun CertificatesPasswordDialog(ui: CertificatesUiState) {
+    val proceed = ui.passwordNeeded ?: return
+    var password by remember(proceed) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { ui.passwordNeeded = null },
+        title = { Text("Confirm It's You") },
+        text = {
+            AlertMessage("Enter your IRC Fiber password to make this change. No password? Sign out and in again instead.")
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("Password") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        dismissButton = { TextButton(onClick = { ui.passwordNeeded = null }) { Text("Cancel") } },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    ui.passwordNeeded = null
+                    proceed(password)
+                },
+                enabled = password.isNotEmpty(),
+            ) { Text("Confirm") }
+        },
+    )
 }

@@ -43,6 +43,12 @@ import com.kevinpostal.fiberirc.ui.theme.Corners
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
+/** The small secondary caption over a field (LoginViewController's field labels). */
+@Composable
+fun FieldCaption(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = LocalFiberIrcColors.current.textSecondary)
+}
+
 /**
  * A form field: white, with a hairline border and square-ish corners, its [label] (or [placeholder]) shown while it is
  * empty. Inside an [AlertDialog] it is the alert's borderless capsule. Named after the Material3 field it replaces.

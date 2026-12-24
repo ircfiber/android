@@ -11,7 +11,6 @@ import com.kevinpostal.fiberirc.data.api.SiteApiError
 import com.kevinpostal.fiberirc.data.api.activitySummary
 import com.kevinpostal.fiberirc.data.api.bouncerAccessLabel
 import com.kevinpostal.fiberirc.data.api.bouncerEndpoint
-import com.kevinpostal.fiberirc.data.api.bouncerNeedsReauth
 import com.kevinpostal.fiberirc.data.api.bouncerSupportsCertificates
 import com.kevinpostal.fiberirc.data.api.bouncerSupportsConfig
 import com.kevinpostal.fiberirc.data.api.changedFields
@@ -187,9 +186,12 @@ class SettingsLogicTest {
     fun bouncerWriteErrors() {
         assertTrue(isConfigConflict(SiteApiError.Conflict(JsonObject(emptyMap()))))
         assertFalse(isConfigConflict(SiteApiError.Message("nope")))
-        assertTrue(bouncerNeedsReauth(SiteApiError.Message("reauth_required")))
-        assertTrue(bouncerNeedsReauth(SiteApiError.Message("Session expired — sign in again")))
-        assertFalse(bouncerNeedsReauth(SiteApiError.Message("Changed elsewhere — try again")))
+        // The server's exact answer when a certificate change needs a recent sign-in. Any other 403 keeps its text.
+        assertEquals(
+            SiteApiError.ReauthRequired,
+            SiteApiError.failure(403, """{"error":"Confirm it's you to continue.","code":"reauth_required"}"""),
+        )
+        assertEquals(SiteApiError.Message("Not your network"), SiteApiError.failure(403, """{"error":"Not your network"}"""))
         // Explicit null restores an inherited default; secrets never decode into a value.
         assertEquals(JsonNull, (BouncerField(key = "k", kind = "text", nullable = true).value ?: JsonNull))
     }

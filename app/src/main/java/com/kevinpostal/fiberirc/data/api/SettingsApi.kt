@@ -104,6 +104,10 @@ suspend fun SiteApi.changePassword(current: String, new: String): Result<Int> =
     postJson(ME + "password", buildJsonObject { put("oldPassword", current); put("newPassword", new) })
         .decodeAs(PasswordChanged.serializer()).map { it.sessionsEnded }
 
+/** POST /api/me/reauth — the account password counts as a fresh sign-in for the next 15 minutes. */
+suspend fun SiteApi.confirmPassword(password: String): Result<Unit> =
+    postJson(ME + "reauth", buildJsonObject { put("password", password) }).map { }
+
 /** GET /api/me/bouncer, typed. */
 suspend fun SiteApi.bouncer(): Result<Bouncer> = bouncerSettings().decodeAs(Bouncer.serializer())
 

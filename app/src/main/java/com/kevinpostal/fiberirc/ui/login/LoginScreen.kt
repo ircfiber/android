@@ -80,6 +80,7 @@ import com.kevinpostal.fiberirc.ui.components.AlertMessage
 import com.kevinpostal.fiberirc.ui.components.Button
 import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
 import com.kevinpostal.fiberirc.ui.components.NavBar
+import com.kevinpostal.fiberirc.ui.components.FieldCaption
 import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
 import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.theme.Corners
@@ -382,12 +383,6 @@ private fun LogoTile() {
             drawLine(dark, Offset(x, size.height * 14f / 56f), Offset(x, size.height * 42f / 56f), strokeWidth = w, cap = StrokeCap.Round)
         }
     }
-}
-
-/** The small secondary caption over each field (LoginViewController's field labels). */
-@Composable
-private fun FieldCaption(text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = LocalFiberIrcColors.current.textSecondary)
 }
 
 /**

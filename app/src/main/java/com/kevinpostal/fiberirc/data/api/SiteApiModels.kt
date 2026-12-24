@@ -363,15 +363,6 @@ internal fun changedFields(
 ): Map<String, JsonElement?> =
     fields.mapNotNull { f -> drafts[f.key]?.takeIf { it != f.value }?.let { f.key to it } }.toMap()
 
-/**
- * True when a certificate write failed for want of a recent sign-in: the server answers 403 `reauth_required`
- * (which surfaces as its message). The UI must prompt a fresh sign-in, then require an explicit retry.
- */
-internal fun bouncerNeedsReauth(error: Throwable): Boolean {
-    val text = error.message.orEmpty()
-    return text.contains("reauth", ignoreCase = true) || text.contains("sign in again", ignoreCase = true)
-}
-
 @Serializable
 data class BouncerDevice(
     val id: String,
