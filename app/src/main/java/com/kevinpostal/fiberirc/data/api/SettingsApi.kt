@@ -1,8 +1,13 @@
 package com.kevinpostal.fiberirc.data.api
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 // Account-settings calls of `SiteAPI.swift` (Settings → Account / Login Sessions / Bouncer / This Device).
 // Every non-2xx answer is `SiteApiError.failure` (a wrong current password stays a `Message`, not `Unauthorized`).
@@ -39,6 +44,8 @@ data class BouncerClient(
     val lastSendMs: Long = 0,
     /** "app" (an IRC Fiber app's own connection) or "external"; null on an older row — reads as external. */
     val kind: String? = null,
+    /** How this session authenticated: token, password, certificate or app; null on older rows. */
+    val accessMethod: String? = null,
 )
 
 @Serializable
@@ -97,6 +104,10 @@ suspend fun SiteApi.changePassword(current: String, new: String): Result<Int> =
     postJson(ME + "password", buildJsonObject { put("oldPassword", current); put("newPassword", new) })
         .decodeAs(PasswordChanged.serializer()).map { it.sessionsEnded }
 
+/** POST /api/me/reauth — the account password counts as a fresh sign-in for the next 15 minutes. */
+suspend fun SiteApi.confirmPassword(password: String): Result<Unit> =
+    postJson(ME + "reauth", buildJsonObject { put("password", password) }).map { }
+
 /** GET /api/me/bouncer, typed. */
 suspend fun SiteApi.bouncer(): Result<Bouncer> = bouncerSettings().decodeAs(Bouncer.serializer())
 
@@ -119,15 +130,166 @@ suspend fun SiteApi.createBouncerToken(): Result<Bouncer> =
 /** DELETE /api/me/bouncer (204) — revokes the account-wide password (the app's own token is unaffected). */
 suspend fun SiteApi.revokeBouncerPassword(): Result<Unit> = deletePath(ME + "bouncer")
 
-/** POST /api/me/bouncer/settings — partial patch of `{requireTls, maxClients}`. */
-suspend fun SiteApi.updateBouncerAccess(requireTls: Boolean? = null, maxClients: Int? = null): Result<BouncerAccessSettings> =
+/**
+ * POST /api/me/bouncer/settings — partial patch of `{playbackLines, requireTls, allowPasswordAuth,
+ * allowedCidrs, maxClients, awayMessage}`. Every present key is validated before it is stored; only the given
+ * keys change, so callers send just what the user edited.
+ */
+suspend fun SiteApi.updateBouncerAccess(
+    requireTls: Boolean? = null,
+    maxClients: Int? = null,
+    playbackLines: Int? = null,
+    allowPasswordAuth: Boolean? = null,
+    allowedCidrs: List<String>? = null,
+    awayMessage: String? = null,
+): Result<BouncerAccessSettings> =
     postJson(
         ME + listOf("bouncer", "settings"),
         buildJsonObject {
+            playbackLines?.let { put("playbackLines", it) }
             requireTls?.let { put("requireTls", it) }
+            allowPasswordAuth?.let { put("allowPasswordAuth", it) }
+            allowedCidrs?.let { cidrs ->
+                put("allowedCidrs", buildJsonArray { cidrs.forEach { c -> add(JsonPrimitive(c)) } })
+            }
             maxClients?.let { put("maxClients", it) }
+            awayMessage?.let { put("awayMessage", it) }
         },
     ).decodeAs(BouncerAccessSettings.serializer())
+
+/**
+ * GET /api/me/bouncer/config — the typed per-scope settings contract. Fetched lazily for the selected scope
+ * only (`networkId` for network/channel/device, `channel` also for channel, `clientId` also for device,
+ * `module` for one installed module's rules). A server predating the contract has no `configVersion` and the
+ * UI never calls this.
+ */
+suspend fun SiteApi.bouncerConfig(
+    scope: String,
+    networkId: String? = null,
+    channel: String? = null,
+    clientId: String? = null,
+    module: String? = null,
+): Result<BouncerConfig> {
+    val query = LinkedHashMap<String, String>()
+    query["scope"] = scope
+    networkId?.let { query["networkId"] = it }
+    channel?.let { query["channel"] = it }
+    clientId?.let { query["clientId"] = it }
+    module?.let { query["module"] = it }
+    return getJson(ME + listOf("bouncer", "config"), query).decodeAs(BouncerConfig.serializer())
+}
+
+/**
+ * POST /api/me/bouncer/config — saves the typed contract. Only [fields]' changed entries are sent (an explicit
+ * null restores an inherited default); a 409 [SiteApiError.Conflict] means someone else saved first. Answers
+ * the canonical GET shape.
+ */
+suspend fun SiteApi.saveBouncerConfig(
+    scope: String,
+    expectedRevision: String,
+    fields: Map<String, JsonElement?>,
+    networkId: String? = null,
+    channel: String? = null,
+    clientId: String? = null,
+): Result<BouncerConfig> =
+    postJson(
+        ME + listOf("bouncer", "config"),
+        buildJsonObject {
+            put("scope", scope)
+            networkId?.let { put("networkId", it) }
+            channel?.let { put("channel", it) }
+            clientId?.let { put("clientId", it) }
+            put("expectedRevision", expectedRevision)
+            putJsonObject("fields") { for ((k, v) in fields) put(k, v ?: JsonNull) }
+        },
+    ).decodeAs(BouncerConfig.serializer())
+
+/**
+ * POST /api/me/bouncer/config — runs one server-offered [action] (load/unload, rule edits, notes, Add channel…).
+ * [argument] fills the action's labeled entry; [confirmed] must be true when the action is destructive or
+ * reconnects. The caller's draft is never discarded on failure.
+ */
+suspend fun SiteApi.runBouncerAction(
+    scope: String,
+    expectedRevision: String,
+    action: String,
+    module: String? = null,
+    argument: String? = null,
+    confirmed: Boolean? = null,
+    networkId: String? = null,
+    channel: String? = null,
+    clientId: String? = null,
+): Result<BouncerConfig> =
+    postJson(
+        ME + listOf("bouncer", "config"),
+        buildJsonObject {
+            put("scope", scope)
+            networkId?.let { put("networkId", it) }
+            channel?.let { put("channel", it) }
+            clientId?.let { put("clientId", it) }
+            module?.let { put("module", it) }
+            put("expectedRevision", expectedRevision)
+            put("action", action)
+            argument?.let { put("argument", it) }
+            if (confirmed == true) put("confirmed", true)
+        },
+    ).decodeAs(BouncerConfig.serializer())
+
+/**
+ * GET /api/me/bouncer/certificates — enrolled client certificates, plus the outbound identity when
+ * [networkId] selects a network. A server predating the contract omits `certificateVersion` and the UI hides
+ * this panel instead of calling.
+ */
+suspend fun SiteApi.bouncerCertificates(networkId: String? = null): Result<BouncerCertificates> {
+    val query = LinkedHashMap<String, String>()
+    networkId?.let { query["networkId"] = it }
+    return getJson(ME + listOf("bouncer", "certificates"), query).decodeAs(BouncerCertificates.serializer())
+}
+
+/** POST /api/me/bouncer/certificates — confirms a pending inbound enrollment (TLS `*certauth Add` first). */
+suspend fun SiteApi.confirmInboundCert(id: String): Result<BouncerCertificates> =
+    postJson(
+        ME + listOf("bouncer", "certificates"),
+        buildJsonObject {
+            put("operation", "confirm")
+            put("id", id)
+            put("confirmed", true)
+        },
+    ).decodeAs(BouncerCertificates.serializer())
+
+/** POST /api/me/bouncer/certificates — removes an inbound enrollment (its sessions drop, other logins keep). */
+suspend fun SiteApi.removeInboundCert(id: String): Result<BouncerCertificates> =
+    postJson(
+        ME + listOf("bouncer", "certificates"),
+        buildJsonObject {
+            put("operation", "remove")
+            put("id", id)
+            put("confirmed", true)
+        },
+    ).decodeAs(BouncerCertificates.serializer())
+
+/**
+ * POST /api/me/bouncer/certificates — the outbound lifecycle on one network: `generate` stages a replacement
+ * (the active identity keeps working until `activate` reconnects — register the new fingerprint with network
+ * services first), `discard` drops the staged one, `revoke` removes the active identity, `rewrap` re-seals the
+ * key (only while issuance is available). Revoking locally never removes a service-side registration.
+ */
+suspend fun SiteApi.bouncerOutboundCert(
+    operation: String,
+    networkId: String,
+    expectedRevision: Int,
+    generation: String? = null,
+): Result<BouncerCertificates> =
+    postJson(
+        ME + listOf("bouncer", "certificates"),
+        buildJsonObject {
+            put("operation", operation)
+            put("networkId", networkId)
+            put("expectedRevision", expectedRevision)
+            generation?.let { put("generation", it) }
+            put("confirmed", true)
+        },
+    ).decodeAs(BouncerCertificates.serializer())
 
 /** GET /api/me/devices/mine — this install's own row (null until the server has seen it). */
 suspend fun SiteApi.myDevice(): Result<MyDevice> =

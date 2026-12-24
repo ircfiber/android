@@ -15,6 +15,8 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 
 /** The one JSON configuration for ircfiber.com answers: fields the app doesn't use are ignored, not errors. */
 val SiteJson: Json = Json {
@@ -136,11 +138,30 @@ data class Bouncer(
     val username: String,
     /** 48-hex account-wide token; null until minted. */
     val password: String? = null,
+    val passwordCreatedAt: Long = 0,
+    val passwordLastUsedAt: Long = 0,
+    val passwordLastIp: String = "",
+    val passwordLastClient: String = "",
+    /** Lines per buffer replayed on attach for clients without CHATHISTORY (0 = none). */
+    val playbackLines: Int = 0,
+    /** Server-side cap for `playbackLines`. */
+    val playbackMax: Int = 0,
     val requireTls: Boolean = false,
+    /** Also accept the account's login password for bouncer clients. */
+    val allowPasswordAuth: Boolean = false,
+    /** IPs/CIDRs allowed to attach; empty = any address. */
+    val allowedCidrs: List<String> = emptyList(),
     val maxClients: Int = 0,
     val maxClientsCeiling: Int = 0,
+    /** Sent as AWAY upstream while nothing is attached ("" = off). */
+    val awayMessage: String = "",
     val networks: List<BouncerNetwork> = emptyList(),
     val devices: List<BouncerDevice>? = null,
+    val activity: List<BouncerActivity> = emptyList(),
+    /** Typed per-scope config contract version; null on servers predating it (hide Advanced). */
+    val configVersion: Int? = null,
+    /** Certificate contract version; null on servers predating it (hide Certificates). */
+    val certificateVersion: Int? = null,
 )
 
 @Serializable
@@ -149,10 +170,198 @@ data class BouncerNetwork(
     val slug: String,
     val name: String,
     val host: String = "",
+    val port: Int = 0,
     val nick: String = "",
+    val ident: String = "",
+    val realName: String = "",
     val managed: Boolean = false,
+    /** Channels detached for the bouncer (no live traffic, backlog kept). */
+    val detached: List<String> = emptyList(),
     val connected: Boolean = false,
 )
+
+/** One bouncer event from the account's trail (last 20, 90-day retention). */
+@Serializable
+data class BouncerActivity(
+    val t: Long = 0,
+    val event: String = "",
+    val reason: String = "",
+    val ip: String = "",
+    val clientId: String = "",
+    val networkName: String = "",
+    /** How the client authenticated: token, password, certificate or app; null on older rows. */
+    val accessMethod: String? = null,
+)
+
+// MARK: Bouncer typed config + certificates (phase 5; both absent on older servers).
+
+/** GET /api/me/bouncer/config — one typed field in the per-scope settings contract. */
+@Serializable
+data class BouncerField(
+    val key: String,
+    val label: String = "",
+    val kind: String = "text",
+    /** Current value (string, number or boolean); secret fields always arrive blank and write-only. */
+    val value: JsonElement? = null,
+    val writable: Boolean = false,
+    val inherited: Boolean = false,
+    val group: String = "",
+    val help: String? = null,
+    val min: Int? = null,
+    val max: Int? = null,
+    val choices: List<String>? = null,
+    /** Saving this field reconnects attached clients. */
+    val reconnect: Boolean = false,
+    /** Null restores the inherited default. */
+    val nullable: Boolean = false,
+)
+
+/** One module on the account/network scope: installed, native, restricted, retired or unavailable. */
+@Serializable
+data class BouncerModule(
+    val name: String,
+    val description: String = "",
+    val availability: String = "installed",
+    val enabled: Boolean = false,
+    val inherited: Boolean = false,
+    val writable: Boolean = false,
+)
+
+/** One server-offered action (load/unload, rule edits, notes, Add channel…). Never a raw command. */
+@Serializable
+data class BouncerAction(
+    val key: String,
+    val label: String = "",
+    /** Labeled single-line syntax/help for the argument entry; null = no argument. */
+    val argument: String? = null,
+    val destructive: Boolean = false,
+    val reconnect: Boolean = false,
+    /** The argument entry hides its text. */
+    val secret: Boolean = false,
+)
+
+/** GET (+ POST) /api/me/bouncer/config — the canonical per-scope answer; POST returns the same shape. */
+@Serializable
+data class BouncerConfig(
+    val version: Int = 1,
+    val scope: String = "account",
+    /** Opaque save token: POSTs send it back as expectedRevision; a 409 means someone else saved first. */
+    val revision: String = "",
+    val fields: List<BouncerField> = emptyList(),
+    val channels: List<String>? = null,
+    val modules: List<BouncerModule>? = null,
+    val actions: List<BouncerAction>? = null,
+    /** Safe current-state display kept even after a successful action. */
+    val rows: List<String>? = null,
+)
+
+/** One enrolled client certificate (inbound TLS identity). */
+@Serializable
+data class InboundCert(
+    val id: String,
+    val fingerprint: String = "",
+    val expiresMs: Long = 0,
+    val status: String = "",
+)
+
+/** One outbound generation: the active login identity or a staged replacement. */
+@Serializable
+data class CertGeneration(
+    val generation: String = "",
+    val fingerprint: String = "",
+    val expiresMs: Long = 0,
+)
+
+@Serializable
+data class OutboundCerts(
+    val available: Boolean = false,
+    val revision: Int = 0,
+    val active: CertGeneration? = null,
+    val pending: CertGeneration? = null,
+)
+
+/** GET (+ POST) /api/me/bouncer/certificates — client enrollments, plus outbound identity per network. */
+@Serializable
+data class BouncerCertificates(
+    val inbound: List<InboundCert> = emptyList(),
+    val outbound: OutboundCerts? = null,
+)
+
+/** "ircfiber.com:6697" (TLS) for the setup guide; "" when the bouncer is off. */
+internal fun bouncerEndpoint(b: Bouncer): String =
+    if (!b.enabled || b.host.isEmpty()) "" else "${b.host}:${b.port}"
+
+/** The new typed-config contract is usable only when the server advertises it. */
+internal fun bouncerSupportsConfig(b: Bouncer): Boolean = (b.configVersion ?: 0) >= 1
+
+/** The certificate contract is usable only when the server advertises it. */
+internal fun bouncerSupportsCertificates(b: Bouncer): Boolean = (b.certificateVersion ?: 0) >= 1
+
+/** `user/network` for the app's own login, `user@clientId/network` for an external client id. */
+internal fun connectionIdentity(username: String, slug: String, clientId: String? = null): String =
+    if (clientId.isNullOrEmpty()) "$username/$slug" else "$username@$clientId/$slug"
+
+/** "App" for the IRC Fiber apps' own connection, "External" otherwise. */
+internal fun clientKindLabel(kind: String?): String = if ((kind ?: "external") == "app") "App" else "External"
+
+/** How a session authenticated, for the Connected rows ("Bouncer password", "Login password", …). */
+internal fun bouncerAccessLabel(accessMethod: String?): String = when (accessMethod) {
+    "token" -> "bouncer password"
+    "password" -> "login password"
+    "certificate" -> "certificate"
+    "app" -> "app token"
+    else -> "bouncer password"
+}
+
+/** "attach · Libera · laptop · 1.2.3.4" for an activity-trail row. */
+internal fun activitySummary(a: BouncerActivity): String =
+    listOf(a.event, a.networkName, a.clientId, a.ip).filter { it.isNotEmpty() }.joinToString(" · ")
+
+/** Splits a CIDR allowlist edit (commas, spaces or new lines) into entries; "" = any address. */
+internal fun parseCidrList(text: String): List<String> =
+    text.split(',', ' ', '\n', '\t').map { it.trim() }.filter { it.isNotEmpty() }
+
+/** Null when every entry looks like an IP address or CIDR range. */
+internal fun cidrListProblem(values: List<String>): String? {
+    val bad = values.firstOrNull { !it.contains('.') && !it.contains(':') }
+    return if (bad == null) null else "“$bad” is not an IP address or CIDR range."
+}
+
+/** The editable text of a text/integer/secret field; "" for booleans and choices (they use controls). */
+internal fun fieldEditText(field: BouncerField): String {
+    val v = field.value as? JsonPrimitive ?: return ""
+    return when (field.kind) {
+        "integer" -> v.intOrNull?.toString() ?: v.longOrNull?.toString() ?: ""
+        "text", "secret" -> if (v.isString) v.content else ""
+        else -> ""
+    }
+}
+
+/**
+ * The typed value for a text/integer/choice edit. Null = rejected (not a number, out of range, or not an
+ * offered choice); the caller keeps the draft and explains instead of sending.
+ */
+internal fun fieldJsonValue(field: BouncerField, text: String): JsonElement? = when (field.kind) {
+    "text", "secret" -> JsonPrimitive(text)
+    "integer" -> {
+        val n = text.trim().toIntOrNull() ?: return null
+        if (field.min != null && n < field.min) return null
+        if (field.max != null && n > field.max) return null
+        JsonPrimitive(n)
+    }
+    "choice" -> if (field.choices?.contains(text) == true) JsonPrimitive(text) else null
+    else -> null
+}
+
+/** True for a 409: someone else saved first — keep the draft, offer refresh, never retry blindly. */
+internal fun isConfigConflict(error: Throwable): Boolean = error is SiteApiError.Conflict
+
+/** Only the drafts that differ from the server's values; unmodified fields are never sent. */
+internal fun changedFields(
+    fields: List<BouncerField>,
+    drafts: Map<String, JsonElement>,
+): Map<String, JsonElement?> =
+    fields.mapNotNull { f -> drafts[f.key]?.takeIf { it != f.value }?.let { f.key to it } }.toMap()
 
 @Serializable
 data class BouncerDevice(
