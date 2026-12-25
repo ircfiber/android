@@ -7,6 +7,7 @@ import com.kevinpostal.fiberirc.data.voice.VoiceRoom
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomKind
 import com.kevinpostal.fiberirc.data.voice.VoiceSession
 import com.kevinpostal.fiberirc.data.voice.VoiceSessionStatus
+import com.kevinpostal.fiberirc.data.voice.VoiceSideFit
 import com.kevinpostal.fiberirc.data.voice.VoiceSnapshot
 import com.kevinpostal.fiberirc.data.voice.VoiceVideoSource
 import com.kevinpostal.fiberirc.data.voice.VoiceVideoTrackInfo
@@ -17,6 +18,7 @@ import com.kevinpostal.fiberirc.data.voice.voiceGridColumns
 import com.kevinpostal.fiberirc.data.voice.voiceGridRows
 import com.kevinpostal.fiberirc.data.voice.voiceRoomInviteUrl
 import com.kevinpostal.fiberirc.data.voice.voiceRoomJoinBlockedReason
+import com.kevinpostal.fiberirc.data.voice.voiceSideFit
 import com.kevinpostal.fiberirc.data.voice.voiceStageFocus
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
@@ -193,6 +195,19 @@ class VoiceVideoTest {
             assertEquals("publishPermission", e.step)
         }
         assertEquals(listOf("permission", "patchOn", "await", "unpublish", "patchOff"), gates.order)
+    }
+
+    @Test fun sideColumnKeepsItsButtonsAndShowsTheRestAsItFits() {
+        // A phone on its side, 411 dp less the status and gesture bars: Back, Mute, Camera, More, Leave.
+        assertEquals(VoiceSideFit(heading = true, strip = true, scroll = false), voiceSideFit(363f, 5, others = true))
+        assertEquals(VoiceSideFit(heading = true, strip = false, scroll = false), voiceSideFit(363f, 5, others = false))
+        // With Chat as a sixth button the name still fits, a strip of tiles no longer.
+        assertEquals(VoiceSideFit(heading = true, strip = false, scroll = false), voiceSideFit(363f, 6, others = true))
+        // Five buttons need 256 dp, and 296 with the name.
+        assertEquals(VoiceSideFit(heading = true, strip = false, scroll = false), voiceSideFit(296f, 5, others = true))
+        assertEquals(VoiceSideFit(heading = false, strip = false, scroll = false), voiceSideFit(256f, 5, others = true))
+        // Under the keyboard not even the buttons fit: they scroll.
+        assertEquals(VoiceSideFit(heading = false, strip = false, scroll = true), voiceSideFit(180f, 5, others = true))
     }
 
     @Test fun cameraOffUnpublishesThenPatches() = runTest {

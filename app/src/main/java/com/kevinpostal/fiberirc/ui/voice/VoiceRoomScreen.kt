@@ -6,19 +6,32 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,6 +57,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -51,6 +66,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -64,12 +81,17 @@ import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcSessionManager
 import com.kevinpostal.fiberirc.data.irc.IrcState
 import com.kevinpostal.fiberirc.data.irc.LinkOpener
+import com.kevinpostal.fiberirc.data.voice.VOICE_LOW_WINDOW_DP
+import com.kevinpostal.fiberirc.data.voice.VOICE_SIDE_BUTTON_DP
+import com.kevinpostal.fiberirc.data.voice.VOICE_SIDE_GAP_DP
+import com.kevinpostal.fiberirc.data.voice.VOICE_SIDE_HEADING_DP
 import com.kevinpostal.fiberirc.data.voice.VoiceAudioProfile
 import com.kevinpostal.fiberirc.data.voice.VoiceParticipant
 import com.kevinpostal.fiberirc.data.voice.VoiceRoom
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomKind
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
 import com.kevinpostal.fiberirc.data.voice.VoiceVideoSource
+import com.kevinpostal.fiberirc.data.voice.VoiceWatchState
 import com.kevinpostal.fiberirc.data.voice.humanCount
 import com.kevinpostal.fiberirc.data.voice.humans
 import com.kevinpostal.fiberirc.data.voice.seatCapacity
@@ -77,6 +99,7 @@ import com.kevinpostal.fiberirc.data.voice.voiceGridColumns
 import com.kevinpostal.fiberirc.data.voice.voiceGridRows
 import com.kevinpostal.fiberirc.data.voice.voiceRoomInviteUrl
 import com.kevinpostal.fiberirc.data.voice.voiceRoomJoinBlockedReason
+import com.kevinpostal.fiberirc.data.voice.voiceSideFit
 import com.kevinpostal.fiberirc.data.voice.voiceStageFocus
 import com.kevinpostal.fiberirc.ui.actions.ActionSheet
 import com.kevinpostal.fiberirc.ui.actions.SheetAction
@@ -177,9 +200,16 @@ private sealed interface RoomPage {
     data class Admin(val start: VoiceAdminPage) : RoomPage
 }
 
+/** True in a low window (a phone on its side), by the window's height whichever way the device is held. */
+@Composable
+internal fun voiceWindowIsLow(): Boolean =
+    with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < VOICE_LOW_WINDOW_DP.dp
+
 /**
  * A voice room (`VoiceRoomViewController`): its name and people over the pre-join card until joined, then over the video
- * stage and the control bar. Call rooms show the other party's nick and Leave becomes End call.
+ * stage and the control bar. Call rooms show the other party's nick and Leave becomes End call. In a low window the
+ * joined room gives the stage the whole height: the bars above it and the film strip go, and the buttons stand in a
+ * column beside it ([RoomFrame]).
  */
 @Composable
 fun VoiceRoomScreen(
@@ -217,85 +247,142 @@ fun VoiceRoomScreen(
     }
     val session = state.session
     val joined = room != null && session?.ownedByThisClient == true && session.roomId == roomId
-
-    Column(modifier.fillMaxSize().background(c.groupedBackground)) {
-        NavBar(title, leading = { NavBackButton(onBack) })
-        Column(Modifier.fillMaxWidth().padding(start = Grid.margin, end = Grid.margin, top = Grid.gutter)) {
-            Text(title, color = c.heading, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (room != null) {
-                val people = when (val count = room.humanCount()) {
-                    null -> stringResource(R.string.voice_restricted)
-                    1 -> stringResource(R.string.voice_people_one)
-                    else -> stringResource(R.string.voice_people_count, count)
-                }
-                Text(
-                    people + if (state.phase == "reconnecting") " ⚠" else "",
-                    color = c.textSecondary,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            if (joined) {
-                SegmentedControl(
-                    options = listOf(stringResource(R.string.voice_layout_grid), stringResource(R.string.voice_layout_spotlight)),
-                    selectedIndex = if (layout == VOICE_LAYOUT_SPOTLIGHT) 1 else 0,
-                    onSelect = { layout = if (it == 1) VOICE_LAYOUT_SPOTLIGHT else VOICE_LAYOUT_GRID },
-                    modifier = Modifier.padding(top = 2.dp).testTag("voiceLayout"),
-                )
-            }
+    val people = when (val count = room?.humanCount()) {
+        null -> stringResource(R.string.voice_restricted)
+        1 -> stringResource(R.string.voice_people_one)
+        else -> stringResource(R.string.voice_people_count, count)
+    } + if (state.phase == "reconnecting") " ⚠" else ""
+    val channel = validVoiceChannel(room?.textChannel.orEmpty())
+    fun openChat() {
+        val client = fiberClient ?: return
+        var buffer = client.buffer(channel)
+        if (buffer == null || !buffer.joined) {
+            client.joinChannel(channel)
+            buffer = client.buffer(channel)
         }
-        VoiceHubStatusLine(owner, Modifier.padding(horizontal = Grid.margin).padding(top = Grid.unit))
-        if (room == null) {
-            Text(
-                stringResource(R.string.voice_missing_room),
-                color = c.textSecondary,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = Grid.margin).padding(top = Grid.unit),
-            )
-            return@Column
-        }
-        val channel = validVoiceChannel(room.textChannel)
-        fun openChat() {
-            val client = fiberClient ?: return
-            var buffer = client.buffer(channel)
-            if (buffer == null || !buffer.joined) {
-                client.joinChannel(channel)
-                buffer = client.buffer(channel)
-            }
-            if (buffer != null) onOpenThread(client, buffer)
-        }
-        if (!joined) {
-            VoicePreJoin(owner, room, channel, onOpenChannel = ::openChat, modifier = Modifier.weight(1f))
-            return@Column
-        }
-
-        // joinTextChannel: joining voice also JOINs the linked channel when not already joined.
-        LaunchedEffect(channel, room.joinTextChannel) {
-            if (channel.isEmpty() || !room.joinTextChannel) return@LaunchedEffect
-            val client = fiberClient ?: return@LaunchedEffect
-            if (client.buffer(channel)?.joined != true) client.joinChannel(channel)
-        }
-        VoiceStage(
-            owner = owner,
-            room = room,
-            title = title,
-            channel = channel,
-            baseUrl = baseUrl,
-            fiberClient = fiberClient,
-            spotlight = layout == VOICE_LAYOUT_SPOTLIGHT,
-            onOpen = { push(RoomPage.Participant(it)) },
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(top = Grid.gutter),
-        )
-        VoiceControlBar(
-            owner = owner,
-            room = room,
-            channel = channel,
-            calls = calls,
-            onOpenChat = ::openChat,
-            onOpenMore = { moreOpen = true },
-            onOpenDevices = { push(RoomPage.Preferences) },
-        )
+        if (buffer != null) onOpenThread(client, buffer)
     }
-    if (moreOpen && room != null) VoiceMore(owner, room, title, baseUrl, onOpen = push, onDismiss = { moreOpen = false })
+
+    if (room == null || !joined) {
+        Column(modifier.fillMaxSize().background(c.groupedBackground)) {
+            NavBar(title, leading = { NavBackButton(onBack) })
+            RoomHeading(title, people.takeIf { room != null })
+            VoiceHubStatusLine(owner, Modifier.padding(horizontal = Grid.margin).padding(top = Grid.unit))
+            if (room == null) {
+                Text(
+                    stringResource(R.string.voice_missing_room),
+                    color = c.textSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = Grid.margin).padding(top = Grid.unit),
+                )
+            } else {
+                VoicePreJoin(owner, room, channel, onOpenChannel = ::openChat, modifier = Modifier.weight(1f))
+            }
+        }
+        return
+    }
+
+    // joinTextChannel: joining voice also JOINs the linked channel when not already joined.
+    LaunchedEffect(channel, room.joinTextChannel) {
+        if (channel.isEmpty() || !room.joinTextChannel) return@LaunchedEffect
+        val client = fiberClient ?: return@LaunchedEffect
+        if (client.buffer(channel)?.joined != true) client.joinChannel(channel)
+    }
+    val low = voiceWindowIsLow()
+    val plan = stagePlan(owner, room, spotlight = layout == VOICE_LAYOUT_SPOTLIGHT)
+    val onOpen = { person: VoiceParticipant -> push(RoomPage.Participant(person)) }
+    RoomFrame(
+        low = low,
+        // Low, the room draws no bar of its own into the status bar, and nothing may sit under a camera cut-out
+        // at the side, the gesture bar or the keyboard.
+        modifier = modifier.fillMaxSize().background(c.groupedBackground)
+            .then(if (low) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier),
+        top = {
+            if (!low) {
+                NavBar(title, leading = { NavBackButton(onBack) })
+                RoomHeading(title, people) {
+                    SegmentedControl(
+                        options = listOf(stringResource(R.string.voice_layout_grid), stringResource(R.string.voice_layout_spotlight)),
+                        selectedIndex = if (layout == VOICE_LAYOUT_SPOTLIGHT) 1 else 0,
+                        onSelect = { layout = if (it == 1) VOICE_LAYOUT_SPOTLIGHT else VOICE_LAYOUT_GRID },
+                        modifier = Modifier.padding(top = 2.dp).testTag("voiceLayout"),
+                    )
+                }
+            }
+            VoiceHubStatusLine(owner, Modifier.padding(horizontal = Grid.margin).padding(top = Grid.unit))
+        },
+        stage = {
+            VoiceStage(
+                owner = owner,
+                room = room,
+                plan = plan,
+                title = title,
+                channel = channel,
+                baseUrl = baseUrl,
+                fiberClient = fiberClient,
+                filmStrip = !low,
+                onOpen = onOpen,
+                modifier = Modifier.fillMaxSize().padding(top = if (low) 0.dp else Grid.gutter),
+            )
+        },
+        controls = {
+            if (low) {
+                VoiceSideColumn(owner, room, title, people, channel, calls, plan, onBack, ::openChat, { moreOpen = true }, { push(RoomPage.Preferences) }, onOpen)
+            } else {
+                VoiceControlBar(owner, room, channel, calls, ::openChat, onOpenMore = { moreOpen = true }, onOpenDevices = { push(RoomPage.Preferences) })
+            }
+        },
+    )
+    if (moreOpen) VoiceMore(owner, room, title, baseUrl, onOpen = push, onDismiss = { moreOpen = false })
+}
+
+/** The room's name over its people count, and under them whatever [below] adds (the layout switch once joined). */
+@Composable
+private fun RoomHeading(title: String, people: String?, below: @Composable () -> Unit = {}) {
+    val c = LocalFiberIrcColors.current
+    Column(Modifier.fillMaxWidth().padding(start = Grid.margin, end = Grid.margin, top = Grid.gutter)) {
+        Text(title, color = c.heading, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (people != null) Text(people, color = c.textSecondary, style = MaterialTheme.typography.bodyMedium)
+        below()
+    }
+}
+
+/**
+ * The joined room's three parts in their places. Usually a column: [top], the [stage] in what is left, [controls]
+ * at the bottom. In a [low] window the stage has the full height (under [top], which is then only a status line)
+ * and [controls] is a column at its side. The stage is the same child either way, so turning the phone moves what
+ * it shows, a playing video included, without building it anew.
+ */
+@Composable
+private fun RoomFrame(
+    low: Boolean,
+    modifier: Modifier,
+    top: @Composable ColumnScope.() -> Unit,
+    stage: @Composable () -> Unit,
+    controls: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            Column(content = top)
+            Box(propagateMinConstraints = true) { stage() }
+            Box { controls() }
+        },
+    ) { (topBox, stageBox, controlsBox), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val side = if (low) controlsBox.measure(loose) else null
+        val width = constraints.maxWidth - (side?.width ?: 0)
+        val above = topBox.measure(loose.copy(maxWidth = width))
+        val below = if (low) null else controlsBox.measure(loose)
+        val stageHeight = (constraints.maxHeight - above.height - (below?.height ?: 0)).coerceAtLeast(0)
+        val middle = stageBox.measure(Constraints.fixed(width.coerceAtLeast(0), stageHeight))
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            above.placeRelative(0, 0)
+            middle.placeRelative(0, above.height)
+            side?.placeRelative(width, 0)
+            below?.placeRelative(0, above.height + middle.height)
+        }
+    }
 }
 
 /** The pre-join card (`reloadPrejoin`): the room's name, description, capabilities and people, then Join and its channel. */
@@ -375,23 +462,27 @@ private fun CapabilityChip(text: String, on: Boolean) {
 }
 
 /**
- * The joined room's stage (`reloadStage`): everyone else on 16:9 tiles, or the invite card while there is nobody. A live
- * screen share is always in the spotlight. Your own camera has a tile too while it is on. The room's synced video takes
- * the main place while there is one, with every tile in the filmstrip. The server browser's bot is no person: it has
- * no camera tile, and its screen share is the browser's tile.
+ * What the joined stage shows: every tile, the room's synced video while there is one, the tile for the main place
+ * and whether that place is a spotlight ([split]) or one of a grid.
+ */
+private class StagePlan(val tiles: List<StageTile>, val watch: VoiceWatchState?, val main: StageTile?, val split: Boolean) {
+    /** The tiles beside the main place: the film strip's, and in a low window the side column's. */
+    val rest: List<StageTile>
+        get() = when {
+            watch != null -> tiles
+            split -> tiles.filter { it !== main }
+            else -> emptyList()
+        }
+    val alone: Boolean get() = watch == null && tiles.none { !it.local }
+}
+
+/**
+ * The stage's tiles (`reloadStage`): everyone else, and your own camera while it is on. A live screen share is always
+ * in the spotlight. The room's synced video takes the main place while there is one, with every tile beside it. The
+ * server browser's bot is no person: it has no camera tile, and its screen share is the browser's tile.
  */
 @Composable
-private fun VoiceStage(
-    owner: VoiceRoomOwner,
-    room: VoiceRoom,
-    title: String,
-    channel: String,
-    baseUrl: String,
-    fiberClient: IrcClient?,
-    spotlight: Boolean,
-    onOpen: (VoiceParticipant) -> Unit,
-    modifier: Modifier,
-) {
+private fun stagePlan(owner: VoiceRoomOwner, room: VoiceRoom, spotlight: Boolean): StagePlan {
     val state by owner.state.collectAsState()
     val people = room.participants.orEmpty()
     val live = state.videoTracks.filter { it.live }
@@ -409,50 +500,77 @@ private fun VoiceStage(
         )
     }.filter { !it.local || it.showVideo }
     val tiles = screens + cameras
-    val watch = room.watch
-    val alone = watch == null && tiles.none { !it.local }
-    val tile: @Composable (StageTile) -> Unit = { t ->
-        if (t.person?.bot == true) {
-            VoiceBrowserTile(owner, t.sessionId, room.browser)
-        } else {
-            // Your own tile has nothing to adjust, unless you moderate the room.
-            val opens = t.person?.takeIf { !t.local || room.canModerate }
-            VoiceTile(owner, t, speaking = t.sessionId in state.speakers, onTap = opens?.let { { onOpen(it) } })
-        }
+    val focus = voiceStageFocus(state.videoTracks, state.speakers.toList(), null)
+    val main = tiles.firstOrNull { it.sessionId == focus?.sessionId && it.source == focus.source }
+        ?: tiles.firstOrNull { it.sessionId in state.speakers && !it.local }
+        ?: tiles.firstOrNull()
+    return StagePlan(tiles, room.watch, main, split = (spotlight || screens.isNotEmpty()) && tiles.size > 1)
+}
+
+/** One tile, on the stage or beside it: the shared browser for its bot's picture, the person's tile for everyone else. */
+@Composable
+private fun StageTileView(owner: VoiceRoomOwner, room: VoiceRoom, tile: StageTile, onOpen: (VoiceParticipant) -> Unit) {
+    if (tile.person?.bot == true) {
+        VoiceBrowserTile(owner, tile.sessionId, room.browser)
+        return
     }
-    val filmstrip: @Composable (List<StageTile>) -> Unit = { strip ->
-        LazyRow(
-            Modifier.fillMaxWidth().height(FILMSTRIP_HEIGHT + Grid.gutter).padding(horizontal = Grid.gutter),
-            horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
-        ) {
-            items(strip, key = { it.key }) { t -> Box(Modifier.size(FILMSTRIP_WIDTH, FILMSTRIP_HEIGHT)) { tile(t) } }
-        }
-    }
+    val state by owner.state.collectAsState()
+    // Your own tile has nothing to adjust, unless you moderate the room.
+    val opens = tile.person?.takeIf { !tile.local || room.canModerate }
+    VoiceTile(owner, tile, speaking = tile.sessionId in state.speakers, onTap = opens?.let { { onOpen(it) } })
+}
+
+/**
+ * The joined room's stage: the synced video, the spotlight tile or the grid of everyone, or the invite card while
+ * there is nobody. The tiles beside the main place follow in a film strip, unless the caller shows them itself
+ * ([filmStrip] false: the low layout's side column).
+ */
+@Composable
+private fun VoiceStage(
+    owner: VoiceRoomOwner,
+    room: VoiceRoom,
+    plan: StagePlan,
+    title: String,
+    channel: String,
+    baseUrl: String,
+    fiberClient: IrcClient?,
+    filmStrip: Boolean,
+    onOpen: (VoiceParticipant) -> Unit,
+    modifier: Modifier,
+) {
+    val state by owner.state.collectAsState()
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Grid.gutter)) {
+        val watch = plan.watch
+        val main = plan.main
         if (watch != null) {
             // Edge to edge: YouTube needs 356 points of width, which a narrow phone only just has.
             Box(Modifier.weight(1f).fillMaxWidth().testTag("voiceStage")) { VoiceWatchTile(owner, room, watch, baseUrl) }
-            if (tiles.isNotEmpty()) filmstrip(tiles)
-            return@Column
-        }
-        if (alone) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (state.phase == "connecting") Text(stringResource(R.string.voice_connecting), color = LocalFiberIrcColors.current.textSecondary)
-                // A private call is between two people: nobody else is invited to it.
-                else if (room.kind != VoiceRoomKind.CALL) VoiceSoloCard(title, channel, baseUrl, fiberClient)
+        } else {
+            if (plan.alone) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (state.phase == "connecting") Text(stringResource(R.string.voice_connecting), color = LocalFiberIrcColors.current.textSecondary)
+                    // A private call is between two people: nobody else is invited to it.
+                    else if (room.kind != VoiceRoomKind.CALL) VoiceSoloCard(title, channel, baseUrl, fiberClient)
+                }
+            }
+            if (main != null && plan.split) {
+                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Grid.gutter).testTag("voiceStage")) {
+                    key(main.key) { StageTileView(owner, room, main, onOpen) }
+                }
+            } else if (main != null) {
+                TileGrid(plan.tiles.size, Modifier.weight(1f).fillMaxWidth().padding(horizontal = Grid.gutter).testTag("voiceStage")) {
+                    for (t in plan.tiles) key(t.key) { StageTileView(owner, room, t, onOpen) }
+                }
             }
         }
-        if (tiles.isEmpty()) return@Column
-        val focus = voiceStageFocus(state.videoTracks, state.speakers.toList(), null)
-        val main = tiles.firstOrNull { it.sessionId == focus?.sessionId && it.source == focus.source }
-            ?: tiles.firstOrNull { it.sessionId in state.speakers && !it.local }
-            ?: tiles.first()
-        if ((spotlight || screens.isNotEmpty()) && tiles.size > 1) {
-            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Grid.gutter).testTag("voiceStage")) { key(main.key) { tile(main) } }
-            filmstrip(tiles.filter { it !== main })
-        } else {
-            TileGrid(tiles.size, Modifier.weight(1f).fillMaxWidth().padding(horizontal = Grid.gutter).testTag("voiceStage")) {
-                for (t in tiles) key(t.key) { tile(t) }
+        if (filmStrip && plan.rest.isNotEmpty()) {
+            LazyRow(
+                Modifier.fillMaxWidth().height(FILMSTRIP_HEIGHT + Grid.gutter).padding(horizontal = Grid.gutter),
+                horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
+            ) {
+                items(plan.rest, key = { it.key }) { t ->
+                    Box(Modifier.size(FILMSTRIP_WIDTH, FILMSTRIP_HEIGHT)) { StageTileView(owner, room, t, onOpen) }
+                }
             }
         }
     }
@@ -601,7 +719,7 @@ private fun ControlCapsule(
     }
 }
 
-/** The joined control bar: Mute, Camera, Chat, More, and Leave or End call. */
+/** The joined control bar: the room's controls in a row along the bottom. */
 @Composable
 private fun VoiceControlBar(
     owner: VoiceRoomOwner,
@@ -612,10 +730,6 @@ private fun VoiceControlBar(
     onOpenMore: () -> Unit,
     onOpenDevices: () -> Unit,
 ) {
-    val state by owner.state.collectAsState()
-    val connected = state.phase == "connected"
-    val camera = state.session?.camera == true
-    val call = room.kind == VoiceRoomKind.CALL
     Row(
         Modifier
             .fillMaxWidth()
@@ -623,53 +737,132 @@ private fun VoiceControlBar(
             .padding(bottom = LocalBottomBarInset.current),
         horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
     ) {
-        // Held, the microphone opens its route and test.
-        ControlCapsule(
-            stringResource(if (state.muted) R.string.voice_control_unmute else R.string.voice_control_mute),
-            stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute),
-            onClick = { owner.perform { owner.setMuted(!state.muted) } },
-            onLongClick = onOpenDevices,
-            enabled = connected,
-            modifier = Modifier.weight(1f).testTag("voiceMic"),
-        )
-        // Absent where the room forbids cameras. Held, it switches between front and back.
-        if (room.cameraAllowed) {
-            if (state.cameraBusy) {
-                Box(Modifier.weight(1f).height(Grid.tapTarget).clip(Corners.capsule).background(LocalFiberIrcColors.current.inputArea), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(20.dp))
-                }
-            } else {
-                ControlCapsule(
-                    stringResource(if (camera) R.string.voice_control_stop_video else R.string.voice_control_camera),
-                    stringResource(if (camera) R.string.voice_camera_turn_off else R.string.voice_camera_turn_on),
-                    onClick = { owner.perform { owner.setCameraEnabled(!camera) } },
-                    onLongClick = { owner.perform { owner.switchCamera() } },
-                    enabled = connected,
-                    modifier = Modifier.weight(1f).testTag("voiceCamera"),
-                )
+        VoiceControls(owner, room, channel, calls, onOpenChat, onOpenMore, onOpenDevices, slot = Modifier.weight(1f))
+    }
+}
+
+/** How many controls [VoiceControls] puts out for this room. */
+private fun voiceControlCount(room: VoiceRoom, channel: String): Int =
+    3 + (if (room.cameraAllowed) 1 else 0) + (if (channel.isNotEmpty()) 1 else 0)
+
+/** The joined room's controls, each laid out by [slot]: Mute, Camera, Chat, More, and Leave or End call. */
+@Composable
+private fun VoiceControls(
+    owner: VoiceRoomOwner,
+    room: VoiceRoom,
+    channel: String,
+    calls: CallCenter?,
+    onOpenChat: () -> Unit,
+    onOpenMore: () -> Unit,
+    onOpenDevices: () -> Unit,
+    slot: Modifier,
+) {
+    val state by owner.state.collectAsState()
+    val connected = state.phase == "connected"
+    val camera = state.session?.camera == true
+    val call = room.kind == VoiceRoomKind.CALL
+    // Held, the microphone opens its route and test.
+    ControlCapsule(
+        stringResource(if (state.muted) R.string.voice_control_unmute else R.string.voice_control_mute),
+        stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute),
+        onClick = { owner.perform { owner.setMuted(!state.muted) } },
+        onLongClick = onOpenDevices,
+        enabled = connected,
+        modifier = slot.testTag("voiceMic"),
+    )
+    // Absent where the room forbids cameras. Held, it switches between front and back.
+    if (room.cameraAllowed) {
+        if (state.cameraBusy) {
+            Box(slot.height(Grid.tapTarget).clip(Corners.capsule).background(LocalFiberIrcColors.current.inputArea), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(20.dp))
             }
-        }
-        if (channel.isNotEmpty()) {
+        } else {
             ControlCapsule(
-                stringResource(R.string.voice_control_chat),
-                stringResource(R.string.voice_open_channel, channel),
-                onClick = onOpenChat,
-                modifier = Modifier.weight(1f).testTag("voiceChat"),
+                stringResource(if (camera) R.string.voice_control_stop_video else R.string.voice_control_camera),
+                stringResource(if (camera) R.string.voice_camera_turn_off else R.string.voice_camera_turn_on),
+                onClick = { owner.perform { owner.setCameraEnabled(!camera) } },
+                onLongClick = { owner.perform { owner.switchCamera() } },
+                enabled = connected,
+                modifier = slot.testTag("voiceCamera"),
             )
         }
+    }
+    if (channel.isNotEmpty()) {
         ControlCapsule(
-            stringResource(R.string.voice_control_more),
-            stringResource(R.string.voice_more_actions),
-            onClick = onOpenMore,
-            modifier = Modifier.weight(1f).testTag("voiceMore"),
+            stringResource(R.string.voice_control_chat),
+            stringResource(R.string.voice_open_channel, channel),
+            onClick = onOpenChat,
+            modifier = slot.testTag("voiceChat"),
         )
-        ControlCapsule(
-            stringResource(if (call) R.string.voice_end_call else R.string.voice_control_leave),
-            stringResource(if (call) R.string.voice_end_call else R.string.voice_leave),
-            onClick = { if (call) calls?.hangUp() else owner.perform { owner.leave() } },
-            destructive = true,
-            modifier = Modifier.weight(1f).testTag("voiceLeave"),
-        )
+    }
+    ControlCapsule(
+        stringResource(R.string.voice_control_more),
+        stringResource(R.string.voice_more_actions),
+        onClick = onOpenMore,
+        modifier = slot.testTag("voiceMore"),
+    )
+    ControlCapsule(
+        stringResource(if (call) R.string.voice_end_call else R.string.voice_control_leave),
+        stringResource(if (call) R.string.voice_end_call else R.string.voice_leave),
+        onClick = { if (call) calls?.hangUp() else owner.perform { owner.leave() } },
+        destructive = true,
+        modifier = slot.testTag("voiceLeave"),
+    )
+}
+
+private val SIDE_COLUMN_WIDTH = 112.dp
+
+/**
+ * The low layout's controls, a column beside the stage: Back, the room's name and people count, the tiles that are
+ * not on the stage, then the same controls as the bar. The buttons are always there and 48 dp high; the rest shows
+ * as far as the height allows ([voiceSideFit]).
+ */
+@Composable
+private fun VoiceSideColumn(
+    owner: VoiceRoomOwner,
+    room: VoiceRoom,
+    title: String,
+    people: String,
+    channel: String,
+    calls: CallCenter?,
+    plan: StagePlan,
+    onBack: () -> Unit,
+    onOpenChat: () -> Unit,
+    onOpenMore: () -> Unit,
+    onOpenDevices: () -> Unit,
+    onOpen: (VoiceParticipant) -> Unit,
+) {
+    val c = LocalFiberIrcColors.current
+    val gap = VOICE_SIDE_GAP_DP.dp
+    val button = VOICE_SIDE_BUTTON_DP.dp
+    BoxWithConstraints(Modifier.width(SIDE_COLUMN_WIDTH).fillMaxHeight().padding(horizontal = Grid.unit)) {
+        val fit = voiceSideFit(maxHeight.value, 1 + voiceControlCount(room, channel), plan.rest.isNotEmpty())
+        Column(
+            Modifier.fillMaxSize().then(if (fit.scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            NavBackButton(onBack, Modifier.size(button))
+            if (fit.heading) {
+                Column(Modifier.fillMaxWidth().height(VOICE_SIDE_HEADING_DP.dp), verticalArrangement = Arrangement.Center) {
+                    Text(title, color = c.heading, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(people, color = c.textSecondary, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (fit.strip) {
+                val strip = rememberLazyListState()
+                // There is room for about one tile: a new first one (a screen someone starts sharing) is shown, where
+                // the list would stay on the tile it had.
+                LaunchedEffect(plan.rest.firstOrNull()?.key) { strip.scrollToItem(0) }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("voiceSideStrip"), strip, verticalArrangement = Arrangement.spacedBy(gap)) {
+                    items(plan.rest, key = { it.key }) { t ->
+                        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) { StageTileView(owner, room, t, onOpen) }
+                    }
+                }
+            } else if (!fit.scroll) {
+                Spacer(Modifier.weight(1f))
+            }
+            VoiceControls(owner, room, channel, calls, onOpenChat, onOpenMore, onOpenDevices, slot = Modifier.fillMaxWidth().height(button))
+        }
     }
 }
 
@@ -753,6 +946,10 @@ private fun VoiceMore(
         }
         MoreStep.LINK -> {
             var draft by remember { mutableStateOf("") }
+            val share = {
+                owner.perform { owner.shareLink(draft) }
+                onDismiss()
+            }
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text(stringResource(R.string.voice_link_panel)) },
@@ -762,18 +959,15 @@ private fun VoiceMore(
                         { draft = it },
                         Modifier.fillMaxWidth().testTag("voiceShareLink"),
                         placeholder = { Text(stringResource(R.string.voice_link_placeholder)) },
+                        // The keyboard shares too: on a phone held on its side it covers the dialog's buttons.
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions { if (draft.isNotBlank()) share() },
                         singleLine = true,
                     )
                 },
                 dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.voice_cancel)) } },
                 confirmButton = {
-                    TextButton(
-                        onClick = {
-                            owner.perform { owner.shareLink(draft) }
-                            onDismiss()
-                        },
-                        enabled = draft.isNotBlank(),
-                    ) { Text(stringResource(R.string.voice_link_share)) }
+                    TextButton(onClick = share, enabled = draft.isNotBlank()) { Text(stringResource(R.string.voice_link_share)) }
                 },
             )
         }

@@ -75,6 +75,12 @@ import livekit.org.webrtc.VideoSink
 private val BROWSER_CONTROLS_MIN_WIDTH = 280.dp
 
 /**
+ * The lowest page the controls may leave. With less (a small phone on its side with the keyboard open) the page has
+ * the whole tile and the controls come back when the keyboard goes.
+ */
+private val BROWSER_PAGE_MIN_HEIGHT = 64.dp
+
+/**
  * What the hidden type field holds in front of what was typed: a run of zero-width spaces. A soft keyboard reports
  * Backspace only as a deletion, so there must be something to delete for the page to get the key; each space that
  * goes is one Backspace, and the run is filled up again before it ends.
@@ -126,6 +132,8 @@ internal fun VoiceBrowserTile(owner: VoiceRoomOwner, sessionId: String, browser:
     ) {
         val steering = browser != null && browser.canControl && browser.running && maxWidth >= BROWSER_CONTROLS_MIN_WIDTH
         val send: (JsonObject) -> Unit = owner::queueBrowser
+        val typing = remember { FocusRequester() }
+        val keyboard = LocalSoftwareKeyboardController.current
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 // Exactly the picture's shape, so a touch maps straight onto the page and the bars beside it send nothing.
@@ -136,8 +144,20 @@ internal fun VoiceBrowserTile(owner: VoiceRoomOwner, sessionId: String, browser:
                     LiveKitVideoRenderer(owner, sessionId, VoiceVideoSource.SCREEN, mirror = false)
                 }
                 if (!steering && browser != null) BrowserLabel(label, Modifier.align(Alignment.BottomStart).padding(6.dp))
+                // Not in the bar: the keyboard must stay open, and typing go on, while the bar has no room.
+                if (steering) BrowserTypeField(typing, send)
             }
-            if (steering) BrowserBar(label, send, onStop = { owner.perform { owner.stopBrowser() } })
+            if (steering && this@BoxWithConstraints.maxHeight >= Grid.tapTarget + BROWSER_PAGE_MIN_HEIGHT) {
+                BrowserBar(
+                    label,
+                    send,
+                    onKeyboard = {
+                        typing.requestFocus()
+                        keyboard?.show()
+                    },
+                    onStop = { owner.perform { owner.stopBrowser() } },
+                )
+            }
         }
     }
 }
@@ -178,15 +198,41 @@ private fun BrowserLabel(label: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** The label where it fits, then Back, Forward, Reload, the keyboard and Stop. The keyboard types into a field nobody sees. */
+/** The field nobody sees that the keyboard types into: what is typed goes to the page as it changes. */
 @Composable
-private fun BrowserBar(label: String, send: (JsonObject) -> Unit, onStop: () -> Unit) {
-    val c = LocalFiberIrcColors.current
-    val focus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
+private fun BrowserTypeField(focus: FocusRequester, send: (JsonObject) -> Unit) {
     val typeLabel = stringResource(R.string.voice_browser_type)
     val resting = remember { TextFieldValue(TYPE_REST.toString().repeat(TYPE_REST_RUN), TextRange(TYPE_REST_RUN)) }
     var typed by remember { mutableStateOf(resting) }
+    BasicTextField(
+        value = typed,
+        onValueChange = { next ->
+            // The page gets every change at once, as the difference to what it has: a keyboard that suggests
+            // words keeps one "composing" and rewrites it letter by letter, and may correct it when it is done.
+            // The field itself is left as the keyboard made it. Putting it back to rest after every change
+            // raced with the keyboard's next edit, which then repeated what was already sent.
+            val had = typed.text.takeWhile { it == TYPE_REST }.length
+            val rest = next.text.takeWhile { it == TYPE_REST }.length
+            val (back, insert) = typedChange(typed.text.substring(had), next.text.substring(rest))
+            repeat(back + (had - rest).coerceAtLeast(0)) { send(BrowserCommands.key("Backspace")) }
+            BrowserCommands.text(insert)?.let(send)
+            val spent = rest < TYPE_REST_LOW || (next.composition == null && next.text.length > TYPE_KEEP)
+            typed = if (spent) resting else next
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions { send(BrowserCommands.key("Enter")) },
+        modifier = Modifier.size(1.dp).alpha(0f).focusRequester(focus)
+            .onFocusChanged { if (!it.isFocused) typed = resting }
+            .testTag("voiceBrowserType")
+            .semantics { contentDescription = typeLabel },
+    )
+}
+
+/** The label where it fits, then Back, Forward, Reload, the keyboard and Stop. */
+@Composable
+private fun BrowserBar(label: String, send: (JsonObject) -> Unit, onKeyboard: () -> Unit, onStop: () -> Unit) {
+    val c = LocalFiberIrcColors.current
     // Whole or not at all: beside five buttons a phone has no room for the label, and the tile carries it for a
     // screen reader either way.
     var cut by remember(label) { mutableStateOf(false) }
@@ -201,36 +247,10 @@ private fun BrowserBar(label: String, send: (JsonObject) -> Unit, onStop: () -> 
             onTextLayout = { cut = it.hasVisualOverflow },
             modifier = Modifier.weight(1f).alpha(if (cut) 0f else 1f),
         )
-        BasicTextField(
-            value = typed,
-            onValueChange = { next ->
-                // The page gets every change at once, as the difference to what it has: a keyboard that suggests
-                // words keeps one "composing" and rewrites it letter by letter, and may correct it when it is done.
-                // The field itself is left as the keyboard made it. Putting it back to rest after every change
-                // raced with the keyboard's next edit, which then repeated what was already sent.
-                val had = typed.text.takeWhile { it == TYPE_REST }.length
-                val rest = next.text.takeWhile { it == TYPE_REST }.length
-                val (back, insert) = typedChange(typed.text.substring(had), next.text.substring(rest))
-                repeat(back + (had - rest).coerceAtLeast(0)) { send(BrowserCommands.key("Backspace")) }
-                BrowserCommands.text(insert)?.let(send)
-                val spent = rest < TYPE_REST_LOW || (next.composition == null && next.text.length > TYPE_KEEP)
-                typed = if (spent) resting else next
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions { send(BrowserCommands.key("Enter")) },
-            modifier = Modifier.size(1.dp).alpha(0f).focusRequester(focus)
-                .onFocusChanged { if (!it.isFocused) typed = resting }
-                .testTag("voiceBrowserType")
-                .semantics { contentDescription = typeLabel },
-        )
         BarButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.voice_browser_back), "voiceBrowserBack") { send(BrowserCommands.back) }
         BarButton(Icons.AutoMirrored.Filled.ArrowForward, stringResource(R.string.voice_browser_forward), "voiceBrowserForward") { send(BrowserCommands.forward) }
         BarButton(Icons.Filled.Refresh, stringResource(R.string.voice_browser_reload), "voiceBrowserReload") { send(BrowserCommands.reload) }
-        BarButton(Icons.Filled.Keyboard, typeLabel, "voiceBrowserKeyboard") {
-            focus.requestFocus()
-            keyboard?.show()
-        }
+        BarButton(Icons.Filled.Keyboard, stringResource(R.string.voice_browser_type), "voiceBrowserKeyboard", onKeyboard)
         BarButton(Icons.Filled.Close, stringResource(R.string.voice_browser_stop), "voiceBrowserStop", onStop)
     }
 }

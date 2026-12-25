@@ -95,6 +95,7 @@ import com.kevinpostal.fiberirc.ui.voice.VoiceMiniPlayer
 import com.kevinpostal.fiberirc.ui.voice.VoiceRoomScreen
 import com.kevinpostal.fiberirc.ui.voice.VoiceRoomsScreen
 import com.kevinpostal.fiberirc.ui.voice.fiberVoiceClient
+import com.kevinpostal.fiberirc.ui.voice.voiceWindowIsLow
 import kotlin.math.abs
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -299,7 +300,16 @@ fun HubScaffold(
     val backdrop = rememberGlassBackdrop()
     var dockHeight by remember { mutableStateOf(0.dp) }
     val systemBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val barsHeight = if (keyboard) 0.dp else TabBarHeight + Grid.gutter * (if (voiceLive) 1 else 2) + systemBar + dockHeight
+    // A joined room in a low window (a phone on its side) lays its controls beside the stage and needs the whole
+    // height: the floating bars go then too, and Back on the room brings them back.
+    val lowRoom = top is HubRoute.Room && tab == HubTab.VOICE && voiceWindowIsLow() &&
+        voiceState.session?.let { it.ownedByThisClient && it.roomId == top.roomId } == true
+    val barsHidden = keyboard || lowRoom
+    val barsHeight = when {
+        keyboard -> 0.dp
+        lowRoom -> systemBar
+        else -> TabBarHeight + Grid.gutter * (if (voiceLive) 1 else 2) + systemBar + dockHeight
+    }
 
     Box(
         modifier
@@ -448,7 +458,7 @@ fun HubScaffold(
         CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 SnackbarHost(toasts.host, Modifier.padding(bottom = Grid.gutter)) { ToastPill(it) }
-                if (!keyboard) {
+                if (!barsHidden) {
                     Box(Modifier.onSizeChanged { dockHeight = with(density) { it.height.toDp() } }) {
                         if (voiceLive) VoiceLivePill(owner = voice, onOpen = openVoiceRoom, calls = calls)
                     }

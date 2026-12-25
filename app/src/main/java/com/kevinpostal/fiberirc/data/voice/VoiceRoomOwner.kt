@@ -3,6 +3,8 @@ package com.kevinpostal.fiberirc.data.voice
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
@@ -97,9 +99,17 @@ class VoiceRoomOwner(
     /**
      * True while the room's synced video has its web view on screen (set by the player, main thread only). The web
      * view takes audio focus for the video's sound, so a focus loss in that time is this app's own and must not
-     * mute the microphone.
+     * mute the microphone. When the player leaves, the call takes the focus back ([retakeAudioFocus]).
      */
-    var watchPlayerMounted = false
+    var watchPlayerMounted: Boolean
+        get() = watchMounted
+        set(value) {
+            if (watchMounted == value) return
+            watchMounted = value
+            if (!value) retakeAudioFocus()
+        }
+    private var watchMounted = false
+    private var retakenFocus: AudioFocusRequest? = null
     val actionGeneration: Long get() = generation
     val instanceId: String? get() = api?.instanceId
     val controlApi: VoiceApi get() = checkNotNull(api) { "Sign in to use Audio" }
@@ -676,7 +686,7 @@ class VoiceRoomOwner(
     }
     private fun stopCapture() { runCatching { room?.setMicrophoneMute(true) }; capture.stop() }
     private fun closeRoom() {
-        micTest.stop(); membershipCues.stop(); membershipRule.clear(); watchPlayerMounted = false
+        micTest.stop(); membershipCues.stop(); membershipRule.clear(); watchMounted = false; abandonRetakenFocus()
         browserSender?.cancel(); browserSender = null; browserQueue.clear()
         stopCapture(); roomEvents?.cancel(); roomEvents = null
         val r = room; room = null
@@ -748,7 +758,7 @@ class VoiceRoomOwner(
             // Audio focus belongs to one requester, not to the app: when the shared video starts or resumes with
             // sound, its web view takes focus from the call. While that player is mounted a focus loss is ours, so it
             // no longer mutes. A removed audio device still does (below).
-            if (generation == epoch && room === r && change != AudioManager.AUDIOFOCUS_GAIN && !watchPlayerMounted) interrupt(state.value.phase)
+            if (generation == epoch && room === r && change != AudioManager.AUDIOFOCUS_GAIN && !watchMounted) interrupt(state.value.phase)
         } }
         val devices = object : AudioDeviceChangeListener {
             override fun invoke(audioDevices: List<AudioDevice>, selectedAudioDevice: AudioDevice?) { scope.launch {
@@ -765,6 +775,28 @@ class VoiceRoomOwner(
         }
         focusListener = focus; deviceListener = devices
         handler.registerOnAudioFocusChangeListener(focus); handler.registerAudioDeviceChangeListener(devices)
+    }
+    /**
+     * The video's web view took the audio focus from the call for good: the SDK asks for it once, when the call
+     * starts, and is not told when the web view lets go. So when the player has left the screen the call asks again
+     * itself, for the same kind of focus and with the listener above. Otherwise another app taking the audio later
+     * would no longer mute the microphone. Only the focus: the route is not touched.
+     */
+    private fun retakeAudioFocus() {
+        val handler = room?.audioSwitchHandler ?: return
+        val listener = focusListener ?: return
+        abandonRetakenFocus()
+        val request = AudioFocusRequest.Builder(handler.focusMode)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(handler.audioAttributeUsageType)
+                .setContentType(handler.audioAttributeContentType).build())
+            .setOnAudioFocusChangeListener(listener)
+            .build()
+        retakenFocus = request
+        (app.getSystemService(Application.AUDIO_SERVICE) as AudioManager).requestAudioFocus(request)
+    }
+    private fun abandonRetakenFocus() {
+        retakenFocus?.let { (app.getSystemService(Application.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(it) }
+        retakenFocus = null
     }
     fun refreshAudioRoutes() {
         val handler = room?.audioSwitchHandler ?: return

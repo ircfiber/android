@@ -21,6 +21,33 @@ fun voiceGridRows(count: Int): Int {
     return ceil(count.toDouble() / voiceGridColumns(count)).toInt().coerceAtLeast(1)
 }
 
+/** A window lower than this many dp is "low", a phone on its side: the call screen then puts its buttons beside the stage. */
+const val VOICE_LOW_WINDOW_DP = 480
+
+/** The low layout's side column: the height of a button, of the room's name over its people count, and of the smallest strip of other tiles. */
+const val VOICE_SIDE_BUTTON_DP = 48
+const val VOICE_SIDE_GAP_DP = 4
+const val VOICE_SIDE_HEADING_DP = 36
+const val VOICE_SIDE_STRIP_DP = 56
+
+/** What the side column holds beside its buttons: they always come first, and [scroll] when even they do not fit. */
+data class VoiceSideFit(val heading: Boolean, val strip: Boolean, val scroll: Boolean)
+
+/**
+ * The side column of a window [heightDp] high with [buttons] buttons: the room's name and people count if they
+ * fit under the buttons' needs, then a strip of the tiles that are not on the stage ([others]) if there is still
+ * room for one. Without room for a strip, those people stay reachable in the list under More.
+ */
+fun voiceSideFit(heightDp: Float, buttons: Int, others: Boolean): VoiceSideFit {
+    val needed = buttons * VOICE_SIDE_BUTTON_DP + (buttons - 1) * VOICE_SIDE_GAP_DP
+    val withHeading = needed + VOICE_SIDE_GAP_DP + VOICE_SIDE_HEADING_DP
+    return VoiceSideFit(
+        heading = heightDp >= withHeading,
+        strip = others && heightDp >= withHeading + VOICE_SIDE_GAP_DP + VOICE_SIDE_STRIP_DP,
+        scroll = heightDp < needed,
+    )
+}
+
 enum class VoiceVideoSource { CAMERA, SCREEN }
 
 /** One attachable video: a participant session plus which of its sources (ports `VoiceStageFocus`). */
