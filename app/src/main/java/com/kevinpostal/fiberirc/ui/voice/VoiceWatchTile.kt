@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Message
 import android.os.SystemClock
+import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -22,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -90,18 +92,24 @@ internal fun VoiceWatchTile(owner: VoiceRoomOwner, room: VoiceRoom, watch: Voice
     // arrives the video's position has no clock to count from, so nothing is handed to the page yet.
     val paired = state.watchArrivedAt != 0L
     val elapsedMs = { if (paired) watchElapsedMs(watch, SystemClock.elapsedRealtime() - state.watchArrivedAt) else 0L }
+    val onYoutube = {
+        val seconds = (watch.positionMs + elapsedMs()) / 1000
+        LinkOpener.openExternally(context, "https://www.youtube.com/watch?v=${watch.videoId}&t=${seconds}s")
+        Unit
+    }
+    // False where the screen leaves the player less than YouTube allows (a phone on its side): then the box stays
+    // empty, too small for anything readable, and the bar offers the video on YouTube instead.
+    var roomy by remember { mutableStateOf(true) }
     Layout(
         modifier = modifier.fillMaxSize().testTag("voiceWatch"),
         content = {
             // Its size changes with the bar's, which only recomposes this box: the web view inside is kept.
             BoxWithConstraints(Modifier.clip(Corners.field).background(Color.Black), contentAlignment = Alignment.Center) {
                 val fits = maxWidth >= WATCH_MIN_WIDTH && maxHeight >= WATCH_MIN_HEIGHT
-                if (failed || !fits) {
-                    WatchUnavailable {
-                        val seconds = (watch.positionMs + elapsedMs()) / 1000
-                        LinkOpener.openExternally(context, "https://www.youtube.com/watch?v=${watch.videoId}&t=${seconds}s")
-                    }
-                } else if (lifecycle.isAtLeast(Lifecycle.State.STARTED)) {
+                SideEffect { roomy = fits }
+                if (fits && failed) {
+                    WatchUnavailable(onYoutube)
+                } else if (fits && lifecycle.isAtLeast(Lifecycle.State.STARTED)) {
                     key(room.id) {
                         WatchPlayer(
                             owner = owner,
@@ -117,7 +125,7 @@ internal fun VoiceWatchTile(owner: VoiceRoomOwner, room: VoiceRoom, watch: Voice
                     }
                 }
             }
-            WatchBar(watch, blocked = blocked && !failed, onStop = { owner.perform { owner.stopWatch() } })
+            WatchBar(watch, blocked = blocked && !failed && roomy, onYoutube = onYoutube.takeIf { !roomy }, onStop = { owner.perform { owner.stopWatch() } })
         },
     ) { (playerBox, barRow), constraints ->
         // The bar first, at its own height; the player gets the largest 16:9 box in what is left, centred above it.
@@ -137,11 +145,12 @@ internal fun VoiceWatchTile(owner: VoiceRoomOwner, room: VoiceRoom, watch: Voice
 
 /**
  * The bar under the player: the label, then who steers the video (dimmed) or, while the device waits for a tap,
- * the hint to tap, then `Stop video` for whoever controls it. Where one row is too narrow for all of it the
- * texts take the first row and the button the second, so no text is cut short while a full row can hold it.
+ * the hint to tap, then `Watch on YouTube` where the player has no room ([onYoutube]) and `Stop video` for
+ * whoever controls it. Where one row is too narrow for all of it the texts take the first row and the buttons
+ * the second, so no text is cut short while a full row can hold it.
  */
 @Composable
-private fun WatchBar(watch: VoiceWatchState, blocked: Boolean, onStop: () -> Unit) {
+private fun WatchBar(watch: VoiceWatchState, blocked: Boolean, onYoutube: (() -> Unit)?, onStop: () -> Unit) {
     val c = LocalFiberIrcColors.current
     Layout(
         modifier = Modifier.padding(horizontal = Grid.gutter),
@@ -171,9 +180,18 @@ private fun WatchBar(watch: VoiceWatchState, blocked: Boolean, onStop: () -> Uni
                     )
                 }
             }
-            if (watch.canControl) {
-                TextButton(onClick = onStop, modifier = Modifier.testTag("voiceWatchStop")) {
-                    Text(stringResource(R.string.voice_watch_stop))
+            if (onYoutube != null || watch.canControl) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onYoutube != null) {
+                        TextButton(onClick = onYoutube, modifier = Modifier.testTag("voiceWatchOnYoutube")) {
+                            Text(stringResource(R.string.voice_watch_on_youtube))
+                        }
+                    }
+                    if (watch.canControl) {
+                        TextButton(onClick = onStop, modifier = Modifier.testTag("voiceWatchStop")) {
+                            Text(stringResource(R.string.voice_watch_stop))
+                        }
+                    }
                 }
             }
         },
@@ -192,7 +210,7 @@ private fun WatchBar(watch: VoiceWatchState, blocked: Boolean, onStop: () -> Uni
     }
 }
 
-/** What stands in for the player when YouTube cannot play the video here, or no player can be shown. */
+/** What stands in for the player when YouTube cannot play the video here, or the device has no web view. */
 @Composable
 private fun WatchUnavailable(onWatch: () -> Unit) {
     Column(Modifier.padding(Grid.margin), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -288,6 +306,9 @@ private fun watchWebView(context: Context, page: String, onGone: () -> Unit): We
         // Before anything else touches the view: a profile cannot be changed once the view was used.
         WebViewCompat.setProfile(this, WATCH_PROFILE)
     }
+    // A web view lays its page out zero pixels tall while its own layout params say "wrap content", whatever size it
+    // is given, and the page fills its height: without this the player is there, plays and cannot be seen.
+    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     setBackgroundColor(android.graphics.Color.BLACK)
     settings.javaScriptEnabled = true
     settings.mediaPlaybackRequiresUserGesture = false

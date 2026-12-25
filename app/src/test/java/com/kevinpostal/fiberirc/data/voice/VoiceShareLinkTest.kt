@@ -127,6 +127,23 @@ class VoiceShareLinkTest {
     }
 
     @Test
+    fun aWordInProgressReachesThePageAsTheDifferenceToWhatItHas() {
+        // A suggesting keyboard rewrites its word letter by letter; the page must end with "the", not "tththe".
+        assertEquals(0 to "t", typedChange("", "t"))
+        assertEquals(0 to "h", typedChange("t", "th"))
+        assertEquals(0 to "e", typedChange("th", "the"))
+        assertEquals(0 to "", typedChange("the", "the"))
+        // Backspace inside the word, and the keyboard's correction of a finished one.
+        assertEquals(1 to "", typedChange("the", "th"))
+        assertEquals(2 to "he", typedChange("teh", "the"))
+        assertEquals(3 to "", typedChange("the", ""))
+        // Counted in characters, and never half of one.
+        assertEquals(1 to "", typedChange("a😀", "a"))
+        assertEquals(1 to "😁", typedChange("😀", "😁"))
+        assertEquals(0 to "😁", typedChange("😀", "😀😁"))
+    }
+
+    @Test
     fun typedTextCarriesNoControlCharactersAndAtMostTwoThousand() {
         fun sent(typed: String) = BrowserCommands.text(typed)?.getValue("text")?.jsonPrimitive?.content
         // The gateway refuses tab and newline like any other control character: each run becomes one space.

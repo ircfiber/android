@@ -29,6 +29,19 @@ internal const val BROWSER_PAGE_WIDTH = 1280
  */
 internal fun browserPagePixels(dragPx: Float, shownWidthPx: Int): Float = dragPx * BROWSER_PAGE_WIDTH / shownWidthPx
 
+/**
+ * What turns [sent], the text a page already has, into [now]: how many characters to delete from its end, then
+ * what to type. A keyboard's word in progress changes like this: it grows by a letter, loses one, or is replaced
+ * by its correction.
+ */
+internal fun typedChange(sent: String, now: String): Pair<Int, String> {
+    var same = 0
+    while (same < sent.length && same < now.length && sent[same] == now[same]) same++
+    // Two characters outside the basic plane can share their first half: never cut one in two.
+    if (same > 0 && Character.isHighSurrogate(sent[same - 1])) same--
+    return sent.codePointCount(same, sent.length) to now.substring(same)
+}
+
 /** What "Share link" does with a pasted text, given the room's server browser. */
 internal sealed interface ShareLinkStep {
     /** Neither a YouTube link nor an http(s) address. */
