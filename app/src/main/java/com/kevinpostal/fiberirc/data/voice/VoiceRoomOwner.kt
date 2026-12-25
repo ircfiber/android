@@ -577,6 +577,10 @@ class VoiceRoomOwner(
         runCatching { room?.initVideoRenderer(renderer) }
     }
 
+    /** A number for each track object seen, for [VoiceVideoTrackInfo.track]. The map forgets a track with the SDK. */
+    private val videoTrackIds = java.util.WeakHashMap<Track, Int>()
+    private var lastVideoTrackId = 0
+    private fun videoTrackId(track: Track?): Int = if (track == null) 0 else videoTrackIds.getOrPut(track) { ++lastVideoTrackId }
     private fun refreshVideoTracks() {
         val live = room
         val session = state.value.session
@@ -586,17 +590,17 @@ class VoiceRoomOwner(
         }
         val selfId = session.id
         val out = ArrayList<VoiceVideoTrackInfo>()
-        for ((publication, _) in live.localParticipant.videoTrackPublications) {
+        for ((publication, track) in live.localParticipant.videoTrackPublications) {
             val source = when (publication.source) {
                 Track.Source.CAMERA -> VoiceVideoSource.CAMERA
                 Track.Source.SCREEN_SHARE -> VoiceVideoSource.SCREEN
                 else -> null
             } ?: continue
-            out += VoiceVideoTrackInfo(selfId, source, local = true, live = session.camera && !publication.muted)
+            out += VoiceVideoTrackInfo(selfId, source, local = true, live = session.camera && !publication.muted, track = videoTrackId(track))
         }
         for (participant in live.remoteParticipants.values) {
             val sid = participant.identity?.value ?: continue
-            for ((publication, _) in participant.videoTrackPublications) {
+            for ((publication, track) in participant.videoTrackPublications) {
                 val remote = publication as? RemoteTrackPublication ?: continue
                 val source = when (remote.source) {
                     Track.Source.CAMERA -> VoiceVideoSource.CAMERA
@@ -604,7 +608,7 @@ class VoiceRoomOwner(
                     else -> null
                 } ?: continue
                 out += VoiceVideoTrackInfo(sid, source, local = false,
-                    live = remote.subscribed && !remote.muted && remote.track != null)
+                    live = remote.subscribed && !remote.muted && remote.track != null, track = videoTrackId(track))
             }
         }
         _state.update { if (it.videoTracks == out) it else it.copy(videoTracks = out) }

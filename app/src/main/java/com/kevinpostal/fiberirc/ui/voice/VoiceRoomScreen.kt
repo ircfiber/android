@@ -122,7 +122,11 @@ internal fun fiberVoiceClient(manager: IrcSessionManager): IrcClient? {
 private const val VOICE_LAYOUT_GRID = "grid"
 private const val VOICE_LAYOUT_SPOTLIGHT = "spotlight"
 
-/** A LiveKit video track rendered in a tile (added on attach, removed on dispose). */
+/**
+ * A LiveKit video track rendered in a tile (added on attach, removed on dispose). The track is looked up again
+ * whenever the owner reports another track object for this person and source, so a tile composed before its
+ * track arrived, or kept while the person shared again, never stays on nothing or on the track that ended.
+ */
 @Composable
 fun LiveKitVideoRenderer(
     owner: VoiceRoomOwner,
@@ -132,14 +136,16 @@ fun LiveKitVideoRenderer(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val liveSession = owner.state.collectAsState().value.session?.id
+    val voice by owner.state.collectAsState()
+    val liveSession = voice.session?.id
     val renderer = remember(context, liveSession) {
         TextureViewRenderer(context).also { owner.initVideoRenderer(it) }
     }
     DisposableEffect(renderer) {
         onDispose { runCatching { renderer.release() } }
     }
-    val track = remember(sessionId, source, renderer) { owner.videoTrackFor(sessionId, source) }
+    val published = voice.videoTracks.firstOrNull { it.sessionId == sessionId && it.source == source }?.track
+    val track = remember(sessionId, source, renderer, published) { owner.videoTrackFor(sessionId, source) }
     DisposableEffect(renderer, track) {
         if (track != null) track.addRenderer(renderer)
         onDispose { if (track != null) runCatching { track.removeRenderer(renderer) } }
@@ -432,7 +438,8 @@ private fun VoiceStage(
         if (alone) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (state.phase == "connecting") Text(stringResource(R.string.voice_connecting), color = LocalFiberIrcColors.current.textSecondary)
-                else VoiceSoloCard(title, channel, baseUrl, fiberClient)
+                // A private call is between two people: nobody else is invited to it.
+                else if (room.kind != VoiceRoomKind.CALL) VoiceSoloCard(title, channel, baseUrl, fiberClient)
             }
         }
         if (tiles.isEmpty()) return@Column

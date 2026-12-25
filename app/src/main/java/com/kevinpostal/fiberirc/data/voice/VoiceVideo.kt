@@ -33,6 +33,11 @@ data class VoiceVideoTrackInfo(
     val local: Boolean,
     /** Subscribed and unmuted with a live track. */
     val live: Boolean,
+    /**
+     * Which track object the publication holds now; 0 while it has none. It changes when the track arrives and
+     * when the same person publishes or is subscribed again, so a tile can tell that what it shows was replaced.
+     */
+    val track: Int = 0,
 )
 
 /**

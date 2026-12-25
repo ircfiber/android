@@ -90,9 +90,11 @@ internal fun VoiceBrowserTile(owner: VoiceRoomOwner, sessionId: String, browser:
     val c = LocalFiberIrcColors.current
     val shape = RoundedCornerShape(12.dp)
     val label = browser?.let { stringResource(R.string.voice_browser_tile, it.starterUsername) }.orEmpty()
-    val liveSession = owner.state.collectAsState().value.session?.id
-    // The renderer reports no size, so the tile reads the picture's shape from its frames.
-    val track = remember(sessionId, liveSession) { owner.videoTrackFor(sessionId, VoiceVideoSource.SCREEN) }
+    val voice by owner.state.collectAsState()
+    // The renderer reports no size, so the tile reads the picture's shape from its frames: from the track the bot
+    // publishes now, looked up again when the owner reports another one (the bot shares again after a restart).
+    val published = voice.videoTracks.firstOrNull { it.sessionId == sessionId && it.source == VoiceVideoSource.SCREEN }?.track
+    val track = remember(sessionId, voice.session?.id, published) { owner.videoTrackFor(sessionId, VoiceVideoSource.SCREEN) }
     var picture by remember(track) { mutableStateOf(IntSize.Zero) }
     DisposableEffect(track) {
         val sink = VideoSink { frame ->

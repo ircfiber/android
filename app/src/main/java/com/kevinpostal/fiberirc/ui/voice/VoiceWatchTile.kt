@@ -12,16 +12,11 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,14 +33,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.coerceAtLeast
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.min
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -81,11 +76,11 @@ private const val WATCH_READY_TIMEOUT_MS = 10_000L
  * The room's synced YouTube video (`VoiceWatchView`): the site's hosted player page in a web view, with the
  * starter's name and who steers it underneath. The page holds the YouTube embed and every sync rule; this tile
  * only hands it the room's state and passes on what it reports. The player exists only while this tile is on
- * screen and large enough, so nothing plays hidden.
+ * screen and large enough, so nothing plays hidden. Nothing of ours lies over the player (YouTube's rules for
+ * embeds forbid it): every text and button is in the bar below, and the player keeps 16:9 in what the bar leaves.
  */
 @Composable
 internal fun VoiceWatchTile(owner: VoiceRoomOwner, room: VoiceRoom, watch: VoiceWatchState, baseUrl: String, modifier: Modifier = Modifier) {
-    val c = LocalFiberIrcColors.current
     val context = LocalContext.current
     val state by owner.state.collectAsState()
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
@@ -95,12 +90,12 @@ internal fun VoiceWatchTile(owner: VoiceRoomOwner, room: VoiceRoom, watch: Voice
     // arrives the video's position has no clock to count from, so nothing is handed to the page yet.
     val paired = state.watchArrivedAt != 0L
     val elapsedMs = { if (paired) watchElapsedMs(watch, SystemClock.elapsedRealtime() - state.watchArrivedAt) else 0L }
-    BoxWithConstraints(modifier.fillMaxSize().testTag("voiceWatch"), contentAlignment = Alignment.Center) {
-        val width = min(maxWidth, (maxHeight - Grid.tapTarget) * 16 / 9).coerceAtLeast(0.dp)
-        val height = width * 9 / 16
-        val fits = width >= WATCH_MIN_WIDTH && height >= WATCH_MIN_HEIGHT
-        Column(Modifier.width(width)) {
-            Box(Modifier.fillMaxWidth().height(height).clip(Corners.field).background(Color.Black), contentAlignment = Alignment.Center) {
+    Layout(
+        modifier = modifier.fillMaxSize().testTag("voiceWatch"),
+        content = {
+            // Its size changes with the bar's, which only recomposes this box: the web view inside is kept.
+            BoxWithConstraints(Modifier.clip(Corners.field).background(Color.Black), contentAlignment = Alignment.Center) {
+                val fits = maxWidth >= WATCH_MIN_WIDTH && maxHeight >= WATCH_MIN_HEIGHT
                 if (failed || !fits) {
                     WatchUnavailable {
                         val seconds = (watch.positionMs + elapsedMs()) / 1000
@@ -120,28 +115,38 @@ internal fun VoiceWatchTile(owner: VoiceRoomOwner, room: VoiceRoom, watch: Voice
                             onFailed = { failed = true },
                         )
                     }
-                    // Over the top edge and without input of its own, so the tap lands on YouTube's play button.
-                    if (blocked) {
-                        Text(
-                            stringResource(R.string.voice_watch_blocked),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(6.dp)
-                                .clip(Corners.field)
-                                .background(Color.Black.copy(alpha = 0.55f))
-                                .padding(horizontal = 4.dp)
-                                .testTag("voiceWatchBlocked"),
-                        )
-                    }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().height(Grid.tapTarget).padding(horizontal = Grid.gutter),
-                horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            WatchBar(watch, blocked = blocked && !failed, onStop = { owner.perform { owner.stopWatch() } })
+        },
+    ) { (playerBox, barRow), constraints ->
+        // The bar first, at its own height; the player gets the largest 16:9 box in what is left, centred above it.
+        val bar = barRow.measure(Constraints.fixedWidth(constraints.maxWidth))
+        val left = (constraints.maxHeight - bar.height).coerceAtLeast(0)
+        val wide = constraints.maxWidth * 9 / 16 <= left
+        val player = playerBox.measure(
+            if (wide) Constraints.fixed(constraints.maxWidth, constraints.maxWidth * 9 / 16) else Constraints.fixed(left * 16 / 9, left),
+        )
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            val top = (constraints.maxHeight - player.height - bar.height).coerceAtLeast(0) / 2
+            player.place((constraints.maxWidth - player.width) / 2, top)
+            bar.place(0, top + player.height)
+        }
+    }
+}
+
+/**
+ * The bar under the player: the label, then who steers the video (dimmed) or, while the device waits for a tap,
+ * the hint to tap, then `Stop video` for whoever controls it. Where one row is too narrow for all of it the
+ * texts take the first row and the button the second, so no text is cut short while a full row can hold it.
+ */
+@Composable
+private fun WatchBar(watch: VoiceWatchState, blocked: Boolean, onStop: () -> Unit) {
+    val c = LocalFiberIrcColors.current
+    Layout(
+        modifier = Modifier.padding(horizontal = Grid.gutter),
+        content = {
+            Row(horizontalArrangement = Arrangement.spacedBy(Grid.gutter), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     stringResource(R.string.voice_watch_tile, watch.starterUsername),
                     color = c.textPrimary,
@@ -150,20 +155,39 @@ internal fun VoiceWatchTile(owner: VoiceRoomOwner, room: VoiceRoom, watch: Voice
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (watch.canControl) {
-                    TextButton(onClick = { owner.perform { owner.stopWatch() } }, modifier = Modifier.testTag("voiceWatchStop")) {
-                        Text(stringResource(R.string.voice_watch_stop))
-                    }
-                } else {
+                val note = when {
+                    blocked -> stringResource(R.string.voice_watch_blocked)
+                    !watch.canControl -> stringResource(R.string.voice_watch_following, watch.starterUsername)
+                    else -> null
+                }
+                if (note != null) {
                     Text(
-                        stringResource(R.string.voice_watch_following, watch.starterUsername),
+                        note,
                         color = c.textSecondary,
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag(if (blocked) "voiceWatchBlocked" else "voiceWatchFollowing"),
                     )
                 }
             }
+            if (watch.canControl) {
+                TextButton(onClick = onStop, modifier = Modifier.testTag("voiceWatchStop")) {
+                    Text(stringResource(R.string.voice_watch_stop))
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val gap = Grid.gutter.roundToPx()
+        val button = measurables.getOrNull(1)?.measure(Constraints(maxWidth = constraints.maxWidth))
+        val oneRow = button == null ||
+            measurables[0].maxIntrinsicWidth(Constraints.Infinity) + gap + button.width <= constraints.maxWidth
+        val beside = if (oneRow && button != null) gap + button.width else 0
+        val texts = measurables[0].measure(Constraints.fixedWidth((constraints.maxWidth - beside).coerceAtLeast(0)))
+        val first = maxOf(Grid.tapTarget.roundToPx(), texts.height, if (oneRow) button?.height ?: 0 else 0)
+        layout(constraints.maxWidth, if (oneRow || button == null) first else first + button.height) {
+            texts.place(0, (first - texts.height) / 2)
+            button?.place(constraints.maxWidth - button.width, if (oneRow) (first - button.height) / 2 else first)
         }
     }
 }
