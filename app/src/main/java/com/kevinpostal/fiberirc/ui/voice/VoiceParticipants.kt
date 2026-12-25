@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.semantics
 import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.voice.VoiceParticipant
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
+import com.kevinpostal.fiberirc.data.voice.humans
 import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
 import com.kevinpostal.fiberirc.ui.components.NavBackButton
 import com.kevinpostal.fiberirc.ui.components.NavBar
@@ -48,7 +49,7 @@ internal fun VoiceParticipantsScreen(owner: VoiceRoomOwner, roomId: String, onOp
     val state by owner.state.collectAsState()
     val c = LocalFiberIrcColors.current
     val room = state.snapshot?.rooms?.firstOrNull { it.id == roomId }
-    val people = room?.participants.orEmpty()
+    val people = room?.humans().orEmpty()
     Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
         NavBar(stringResource(R.string.voice_participants), leading = { NavBackButton(onBack) })
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = LocalBottomBarInset.current)) {

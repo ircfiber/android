@@ -94,9 +94,8 @@ fun voiceRoomJoinBlockedReason(
     val room = snapshot.rooms.firstOrNull { it.id == roomId } ?: return "missingRoom"
     if (room.closed) return "closed"
     if (!room.canJoin) return "locked"
-    if (room.participantCount != null && room.participantCount >= room.capacity && session?.roomId != roomId) {
-        return "full"
-    }
+    val people = room.humanCount()
+    if (people != null && people >= room.seatCapacity() && session?.roomId != roomId) return "full"
     if (busy) return "pending"
     return null
 }

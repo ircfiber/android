@@ -77,4 +77,25 @@ class VoiceApi(private val site: SiteApi, val instanceId: String, private val is
     suspend fun moderate(room: String, account: String, action: String) { awaitResult(request("POST", "rooms", room, "moderation", body = buildJsonObject {
         put("accountId", account); put("action", action); put("requestId", UUID.randomUUID().toString())
     })) }
+    /** Starts the room's synced video, or moves the one that is playing. */
+    suspend fun putWatch(room: String, videoId: String, playing: Boolean, positionMs: Long) {
+        request("PUT", "rooms", room, "watch", body = buildJsonObject {
+            put("clientInstanceId", instanceId); put("videoId", videoId); put("playing", playing); put("positionMs", positionMs)
+        })
+    }
+    suspend fun deleteWatch(room: String) {
+        request("DELETE", "rooms", room, "watch", body = buildJsonObject { put("clientInstanceId", instanceId) })
+    }
+    suspend fun startBrowser(room: String, url: String) {
+        request("POST", "rooms", room, "browser", body = buildJsonObject { put("clientInstanceId", instanceId); put("url", url) })
+    }
+    suspend fun stopBrowser(room: String) {
+        request("DELETE", "rooms", room, "browser", body = buildJsonObject { put("clientInstanceId", instanceId) })
+    }
+    /** One batch of 1 to 16 server-browser commands, run in order. */
+    suspend fun browserCommands(room: String, commands: JsonArray) {
+        request("POST", "rooms", room, "browser", "commands", body = buildJsonObject {
+            put("clientInstanceId", instanceId); put("commands", commands)
+        })
+    }
 }

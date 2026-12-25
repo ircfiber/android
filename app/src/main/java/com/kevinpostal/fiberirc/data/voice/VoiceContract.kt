@@ -23,6 +23,28 @@ data class VoiceParticipant(
     val accountId: String, val sessionId: String, val username: String, val avatarUrl: String?,
     val role: VoiceRole, val muted: Boolean, val deafened: Boolean, val serverMuted: Boolean,
     val camera: Boolean = false, val screenShare: Boolean = false,
+    /** The server browser's participant: on the roster, but not a person and without a seat. */
+    val bot: Boolean = false,
+)
+/** A room's server browser. [status] stays text, so a value added later never breaks the room list. */
+@Serializable
+data class VoiceBrowserState(
+    val id: String, val status: String, val url: String, val title: String,
+    val starterAccountId: String, val starterUsername: String, val botAccountId: String,
+    val botSessionId: String? = null, val startedAtMs: Long, val canControl: Boolean,
+) {
+    /** Still running: `starting` or `live`, not `stopping`. */
+    val running: Boolean get() = status == "starting" || status == "live"
+}
+/**
+ * A room's synced YouTube video. [positionMs] was the media position at server time [updatedAtMs] and
+ * [nowMs] is the server clock when the answer was built; [seq] differs for every stored state.
+ */
+@Serializable
+data class VoiceWatchState(
+    val id: String, val videoId: String, val playing: Boolean, val positionMs: Long,
+    val updatedAtMs: Long, val nowMs: Long, val seq: Int,
+    val starterAccountId: String, val starterUsername: String, val startedAtMs: Long, val canControl: Boolean,
 )
 @Serializable
 enum class VoiceSessionStatus {
@@ -52,7 +74,15 @@ data class VoiceRoom(
     val cameraAllowed: Boolean = false, val screenShareAllowed: Boolean = false, val textChannel: String = "",
     val joinTextChannel: Boolean = true, val chatBubbles: Boolean = true, val announceVoiceActivity: Boolean = false,
     val participantCount: Int?, val participants: List<VoiceParticipant>?,
+    val browser: VoiceBrowserState? = null, val watch: VoiceWatchState? = null,
 )
+/** The people in the room: its roster without bots. */
+fun VoiceRoom.humans(): List<VoiceParticipant> = participants.orEmpty().filter { !it.bot }
+private fun VoiceRoom.botCount(): Int = participants?.count { it.bot } ?: 0
+/** How many people are in the room, or null where the count is hidden. */
+fun VoiceRoom.humanCount(): Int? = participantCount?.minus(botCount())
+/** Seats for people: a call room's projected capacity includes its bots, which take no seat. */
+fun VoiceRoom.seatCapacity(): Int = capacity - if (kind == VoiceRoomKind.CALL) botCount() else 0
 @Serializable
 data class VoiceLimits(val maxRoomCapacity: Int, val maxParticipants: Int)
 @Serializable
@@ -119,6 +149,7 @@ object VoiceContract {
         require(join.session.ownedByThisClient)
     }
     private val textChannelPattern = Regex("^[#&][^\\s,\u0007:]{1,49}$")
+    private val watchVideoIdPattern = Regex("^[A-Za-z0-9_-]{11}$")
     /** Legacy rows predate room media flags: absent `kind` reads as a browsable room, absent video flags follow
      * visibility, absent `textChannel` reads as none, and the chat flags read as the backend's legacy defaults
      * (site `decodeRoomKind`/`decodeRoomVideoFlag`/`decodeTextChannel`/`decodeOptionalFlag`). Present values
@@ -169,7 +200,15 @@ object VoiceContract {
                     val personRaw = objectValue(person)
                     strings(personRaw, "accountId", "sessionId", "username", "role")
                     if (personRaw["avatarUrl"] != JsonNull) strings(personRaw, "avatarUrl")
+                    if ("bot" in personRaw) booleans(personRaw, "bot")
                 }
+            }
+            if (room.watch != null) {
+                val watchRaw = objectValue(roomRaw.getValue("watch"))
+                strings(watchRaw, "id", "videoId", "starterAccountId", "starterUsername")
+                booleans(watchRaw, "playing", "canControl")
+                for (key in arrayOf("positionMs", "updatedAtMs", "nowMs", "seq", "startedAtMs")) integer(watchRaw, key)
+                require(watchVideoIdPattern.matches(room.watch.videoId) && room.watch.seq >= 1)
             }
         }
         result.session?.let { validateSession(it, objectValue(raw.getValue("session"))) }

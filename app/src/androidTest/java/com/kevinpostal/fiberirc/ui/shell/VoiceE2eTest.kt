@@ -22,14 +22,19 @@ class VoiceE2eTest {
     private lateinit var deps: Deps
     private var microphoneRequests = 0
     private var openedRoom: String? = null
-    private fun snapshot(session: String = "null") = """{
+    private val joinedLobby = """{"id":"own-session","roomId":"lobby","status":"connected","muted":true,
+      "deafened":false,"serverMuted":false,"canSpeak":true,"controlRevision":4,"ownedByThisClient":true}"""
+    private val watch = """{"id":"watch-1","videoId":"dQw4w9WgXcQ","playing":true,"positionMs":12000,
+      "updatedAtMs":1766640000000,"nowMs":1766640001234,"seq":7,"starterAccountId":"starter",
+      "starterUsername":"kev","startedAtMs":1766639990000,"canControl":true}"""
+    private fun snapshot(session: String = "null", watch: String = "null") = """{
       "version":1,"enabled":true,"available":true,"canManage":false,"revision":"1",
       "limits":{"maxRoomCapacity":12,"maxParticipants":24},"defaultRoomId":"lobby",
       "rooms":[{"id":"lobby","slug":"lobby","name":"Lobby","description":"Community room",
         "visibility":"public","joinPolicy":"members","speakPolicy":"members","capacity":12,"revision":"1",
         "cameraAllowed":true,"screenShareAllowed":true,"textChannel":"","joinTextChannel":true,
         "closed":false,"isDefault":true,"canJoin":true,"canSpeak":true,"canModerate":false,"canManage":false,
-        "participantCount":0,"participants":[]},
+        "participantCount":0,"participants":[],"watch":$watch},
        {"id":"restricted","slug":"restricted","name":"Restricted","description":"Access required",
         "visibility":"public","joinPolicy":"members","speakPolicy":"members","capacity":4,"revision":"1",
         "closed":false,"isDefault":false,"canJoin":false,"canSpeak":false,"canModerate":false,"canManage":false,
@@ -52,8 +57,8 @@ class VoiceE2eTest {
         compose.setContent { VoiceRoomsScreen(deps.voice, onOpenRoom = { openedRoom = it }) }
         compose.waitUntil(5_000) { deps.voice.state.value.snapshot != null }
     }
-    private fun hostRoom(roomId: String, session: String = "null") {
-        server.on("GET", "/api/voice", body = snapshot(session))
+    private fun hostRoom(roomId: String, session: String = "null", watch: String = "null") {
+        server.on("GET", "/api/voice", body = snapshot(session, watch))
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             deps.voice.bind("real-website-account-id")
             deps.voice.setVisible(true)
@@ -108,6 +113,22 @@ class VoiceE2eTest {
         compose.onNodeWithTag("hubVoiceRoom.lobby").assertIsDisplayed()
         compose.onNodeWithTag("hubVoiceRoom.restricted").assertIsDisplayed()
         assertTrue(compose.onAllNodesWithTag("hubVoiceRoom.call-1").fetchSemanticsNodes().isEmpty())
+    }
+    @Test fun syncedVideoTakesTheStageInPlaceOfTheSoloCard() {
+        hostRoom("lobby", joinedLobby, watch)
+        compose.onNodeWithTag("voiceWatch").assertIsDisplayed()
+        compose.onNodeWithText("YouTube · started by kev").assertIsDisplayed()
+        compose.onNodeWithTag("voiceWatchStop").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithTag("voiceSoloBody").fetchSemanticsNodes().isEmpty())
+    }
+    @Test fun moreSheetOffersShareLink() {
+        hostRoom("lobby", joinedLobby)
+        compose.onNodeWithTag("voiceSoloBody").assertIsDisplayed()
+        compose.onNodeWithTag("voiceMore").performClick()
+        compose.onNodeWithText("Share link…").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("voiceShareLink").assertIsDisplayed()
+        assertEquals(0, server.count("PUT", "/api/voice/rooms/lobby/watch"))
+        assertEquals(0, server.count("POST", "/api/voice/rooms/lobby/browser"))
     }
     @Test fun cancelledReplacementLeavesTheExistingSessionUntouched() {
         val active = """{"id":"old-session","roomId":"other-room","status":"connected","muted":true,

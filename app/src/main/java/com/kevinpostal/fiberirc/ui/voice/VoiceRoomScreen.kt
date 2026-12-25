@@ -70,6 +70,9 @@ import com.kevinpostal.fiberirc.data.voice.VoiceRoom
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomKind
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
 import com.kevinpostal.fiberirc.data.voice.VoiceVideoSource
+import com.kevinpostal.fiberirc.data.voice.humanCount
+import com.kevinpostal.fiberirc.data.voice.humans
+import com.kevinpostal.fiberirc.data.voice.seatCapacity
 import com.kevinpostal.fiberirc.data.voice.voiceGridColumns
 import com.kevinpostal.fiberirc.data.voice.voiceGridRows
 import com.kevinpostal.fiberirc.data.voice.voiceRoomInviteUrl
@@ -214,7 +217,7 @@ fun VoiceRoomScreen(
         Column(Modifier.fillMaxWidth().padding(start = Grid.margin, end = Grid.margin, top = Grid.gutter)) {
             Text(title, color = c.heading, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (room != null) {
-                val people = when (val count = room.participantCount ?: room.participants?.size) {
+                val people = when (val count = room.humanCount()) {
                     null -> stringResource(R.string.voice_restricted)
                     1 -> stringResource(R.string.voice_people_one)
                     else -> stringResource(R.string.voice_people_count, count)
@@ -295,7 +298,7 @@ private fun VoicePreJoin(owner: VoiceRoomOwner, room: VoiceRoom, channel: String
     val c = LocalFiberIrcColors.current
     val state by owner.state.collectAsState()
     val blocked = voiceRoomJoinBlockedReason(state.snapshot, room.id, state.session, busy = state.pending)
-    val people = room.participants.orEmpty()
+    val people = room.humans()
     Column(
         modifier
             .fillMaxWidth()
@@ -312,7 +315,7 @@ private fun VoicePreJoin(owner: VoiceRoomOwner, room: VoiceRoom, channel: String
                 stringResource(if (room.screenShareAllowed) R.string.voice_cap_screen else R.string.voice_cap_screen_off),
                 room.screenShareAllowed,
             )
-            CapabilityChip(stringResource(R.string.voice_cap_capacity, room.capacity), true)
+            CapabilityChip(stringResource(R.string.voice_cap_capacity, room.seatCapacity()), true)
         }
         if (people.isNotEmpty()) {
             Text(
@@ -367,7 +370,9 @@ private fun CapabilityChip(text: String, on: Boolean) {
 
 /**
  * The joined room's stage (`reloadStage`): everyone else on 16:9 tiles, or the invite card while there is nobody. A live
- * screen share is always in the spotlight. Your own camera has a tile too while it is on.
+ * screen share is always in the spotlight. Your own camera has a tile too while it is on. The room's synced video takes
+ * the main place while there is one, with every tile in the filmstrip. The server browser's bot is no person: it has
+ * no camera tile, and its screen share is the browser's tile.
  */
 @Composable
 private fun VoiceStage(
@@ -390,7 +395,7 @@ private fun VoiceStage(
         val person = people.firstOrNull { it.sessionId == track.sessionId }
         StageTile(track.sessionId, track.source, person?.username ?: if (track.local) you else unknown, person, track.local, showVideo = true)
     }
-    val cameras = people.map { person ->
+    val cameras = room.humans().map { person ->
         StageTile(
             person.sessionId, VoiceVideoSource.CAMERA, person.username, person,
             local = person.sessionId == state.session?.id,
@@ -398,13 +403,32 @@ private fun VoiceStage(
         )
     }.filter { !it.local || it.showVideo }
     val tiles = screens + cameras
-    val alone = tiles.none { !it.local }
+    val watch = room.watch
+    val alone = watch == null && tiles.none { !it.local }
     val tile: @Composable (StageTile) -> Unit = { t ->
-        // Your own tile has nothing to adjust, unless you moderate the room.
-        val opens = t.person?.takeIf { !t.local || room.canModerate }
-        VoiceTile(owner, t, speaking = t.sessionId in state.speakers, onTap = opens?.let { { onOpen(it) } })
+        if (t.person?.bot == true) {
+            VoiceBrowserTile(owner, t.sessionId, room.browser)
+        } else {
+            // Your own tile has nothing to adjust, unless you moderate the room.
+            val opens = t.person?.takeIf { !t.local || room.canModerate }
+            VoiceTile(owner, t, speaking = t.sessionId in state.speakers, onTap = opens?.let { { onOpen(it) } })
+        }
+    }
+    val filmstrip: @Composable (List<StageTile>) -> Unit = { strip ->
+        LazyRow(
+            Modifier.fillMaxWidth().height(FILMSTRIP_HEIGHT + Grid.gutter).padding(horizontal = Grid.gutter),
+            horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
+        ) {
+            items(strip, key = { it.key }) { t -> Box(Modifier.size(FILMSTRIP_WIDTH, FILMSTRIP_HEIGHT)) { tile(t) } }
+        }
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Grid.gutter)) {
+        if (watch != null) {
+            // Edge to edge: YouTube needs 356 points of width, which a narrow phone only just has.
+            Box(Modifier.weight(1f).fillMaxWidth().testTag("voiceStage")) { VoiceWatchTile(owner, room, watch, baseUrl) }
+            if (tiles.isNotEmpty()) filmstrip(tiles)
+            return@Column
+        }
         if (alone) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (state.phase == "connecting") Text(stringResource(R.string.voice_connecting), color = LocalFiberIrcColors.current.textSecondary)
@@ -418,12 +442,7 @@ private fun VoiceStage(
             ?: tiles.first()
         if ((spotlight || screens.isNotEmpty()) && tiles.size > 1) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Grid.gutter).testTag("voiceStage")) { key(main.key) { tile(main) } }
-            LazyRow(
-                Modifier.fillMaxWidth().height(FILMSTRIP_HEIGHT + Grid.gutter).padding(horizontal = Grid.gutter),
-                horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
-            ) {
-                items(tiles.filter { it !== main }, key = { it.key }) { t -> Box(Modifier.size(FILMSTRIP_WIDTH, FILMSTRIP_HEIGHT)) { tile(t) } }
-            }
+            filmstrip(tiles.filter { it !== main })
         } else {
             TileGrid(tiles.size, Modifier.weight(1f).fillMaxWidth().padding(horizontal = Grid.gutter).testTag("voiceStage")) {
                 for (t in tiles) key(t.key) { tile(t) }
@@ -647,7 +666,7 @@ private fun VoiceControlBar(
     }
 }
 
-private enum class MoreStep { ACTIONS, QUALITY, VOLUME, ACCOUNT }
+private enum class MoreStep { ACTIONS, QUALITY, VOLUME, ACCOUNT, LINK }
 
 /** The room's More sheet (`openMore`) and what it leads to; pages open through [onOpen]. */
 @Composable
@@ -673,6 +692,15 @@ private fun VoiceMore(
                         add(SheetAction((if (profile == state.profile) "✓ " else "") + profile.label()) { owner.perform { owner.setProfile(profile) } })
                     }
                     return@buildList
+                }
+                if (state.session?.canSpeak == true && room.screenShareAllowed) {
+                    add(SheetAction(stringResource(R.string.voice_share_link)) { next = MoreStep.LINK })
+                }
+                if (room.watch?.canControl == true) {
+                    add(SheetAction(stringResource(R.string.voice_watch_stop)) { owner.perform { owner.stopWatch() } })
+                }
+                if (room.browser?.canControl == true) {
+                    add(SheetAction(stringResource(R.string.voice_browser_stop)) { owner.perform { owner.stopBrowser() } })
                 }
                 add(SheetAction(stringResource(if (state.deafened) R.string.voice_undeafen else R.string.voice_deafen)) {
                     owner.perform { owner.setDeafened(!state.deafened) }
@@ -713,6 +741,32 @@ private fun VoiceMore(
                 dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.voice_cancel)) } },
                 confirmButton = {
                     TextButton(onClick = { account = draft.trim() }, enabled = draft.isNotBlank()) { Text(stringResource(R.string.voice_done)) }
+                },
+            )
+        }
+        MoreStep.LINK -> {
+            var draft by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(stringResource(R.string.voice_link_panel)) },
+                text = {
+                    OutlinedTextField(
+                        draft,
+                        { draft = it },
+                        Modifier.fillMaxWidth().testTag("voiceShareLink"),
+                        placeholder = { Text(stringResource(R.string.voice_link_placeholder)) },
+                        singleLine = true,
+                    )
+                },
+                dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.voice_cancel)) } },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            owner.perform { owner.shareLink(draft) }
+                            onDismiss()
+                        },
+                        enabled = draft.isNotBlank(),
+                    ) { Text(stringResource(R.string.voice_link_share)) }
                 },
             )
         }

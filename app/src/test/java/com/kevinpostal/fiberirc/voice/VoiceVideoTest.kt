@@ -122,6 +122,21 @@ class VoiceVideoTest {
             listOf(room().copy(kind = VoiceRoomKind.CALL))).isEmpty())
     }
 
+    @Test fun theServerBrowsersBotTakesNoSeat() {
+        fun person(n: Int, bot: Boolean = false) = com.kevinpostal.fiberirc.data.voice.VoiceParticipant(
+            accountId = "account-$n", sessionId = "session-$n", username = "person-$n", avatarUrl = null,
+            role = com.kevinpostal.fiberirc.data.voice.VoiceRole.MEMBER, muted = false, deafened = false, serverMuted = false, bot = bot,
+        )
+        // A call's projected capacity counts its bot, so two people and the browser fill it.
+        val call = room("call", count = 3, capacity = 3)
+            .copy(kind = VoiceRoomKind.CALL, participants = listOf(person(1), person(2), person(3, bot = true)))
+        val big = room("big", count = 12, capacity = 12)
+            .copy(participants = (1..11).map { person(it) } + person(12, bot = true))
+        val snap = snapshot(listOf(call, big))
+        assertEquals("full", voiceRoomJoinBlockedReason(snap, "call", null))
+        assertNull(voiceRoomJoinBlockedReason(snap, "big", null))
+    }
+
     private class FakeGates(
         var permission: Boolean = true,
         var publishPermission: Boolean = true,

@@ -172,6 +172,61 @@ class VoiceContractTest {
     }
 
     @Test
+    fun roomsDecodeBotsTheServerBrowserAndTheSyncedVideo() {
+        val value = rows(fixture(), "snapshots")[0].getValue("value").jsonObject
+        val lobbyJson = (value.getValue("rooms") as JsonArray)[0].jsonObject
+        val person = (lobbyJson.getValue("participants") as JsonArray)[0].jsonObject
+        val bot = JsonObject(person + mapOf(
+            "accountId" to JsonPrimitive("bot-account"), "sessionId" to JsonPrimitive("bot-session"),
+            "username" to JsonPrimitive("browser"), "bot" to JsonPrimitive(true),
+        ))
+        // A status this version has never heard of must not cost the whole room list.
+        val browser = SiteJson.parseToJsonElement("""{"id":"browser-1","status":"warming","url":"https://example.com/",
+            "title":"Example","starterAccountId":"starter","starterUsername":"kev","botAccountId":"bot-account",
+            "botSessionId":"bot-session","startedAtMs":1766639990000,"canControl":true}""").jsonObject
+        val watch = SiteJson.parseToJsonElement("""{"id":"watch-1","videoId":"dQw4w9WgXcQ","playing":true,
+            "positionMs":12000,"updatedAtMs":1766640000000,"nowMs":1766640001234,"seq":7,"starterAccountId":"starter",
+            "starterUsername":"kev","startedAtMs":1766639990000,"canControl":false}""").jsonObject
+        val sharing = JsonObject(lobbyJson + mapOf(
+            "kind" to JsonPrimitive("call"), "capacity" to JsonPrimitive(3), "participantCount" to JsonPrimitive(2),
+            "participants" to JsonArray(listOf(person, bot)), "browser" to browser, "watch" to watch,
+        ))
+        fun decode(room: JsonObject) = VoiceContract.decodeSnapshot(JsonObject(value + ("rooms" to JsonArray(listOf(room))))).rooms.single()
+
+        val room = decode(sharing)
+        assertEquals(listOf(false, true), room.participants?.map { it.bot })
+        assertEquals("warming", room.browser?.status)
+        assertFalse(room.browser!!.running)
+        assertEquals("bot-session", room.browser.botSessionId)
+        assertTrue(room.browser.canControl)
+        assertEquals(
+            VoiceWatchState("watch-1", "dQw4w9WgXcQ", true, 12_000, 1_766_640_000_000, 1_766_640_001_234, 7, "starter", "kev", 1_766_639_990_000, false),
+            room.watch,
+        )
+        // The bot is on the roster but is no person and holds no seat of the call.
+        assertEquals(listOf(person.getValue("username").jsonPrimitive.content), room.humans().map { it.username })
+        assertEquals(1, room.humanCount())
+        assertEquals(2, room.seatCapacity())
+        assertEquals(3, room.copy(kind = VoiceRoomKind.ROOM).seatCapacity())
+        assertTrue(decode(JsonObject(sharing + ("browser" to JsonObject(browser + ("status" to JsonPrimitive("live")))))).browser!!.running)
+
+        // Rooms from a gateway without the keys, and rooms sharing nothing, still decode.
+        val plain = decode(lobbyJson)
+        assertNull(plain.browser)
+        assertNull(plain.watch)
+        assertEquals(plain.participantCount, plain.humanCount())
+        assertNull(decode(JsonObject(lobbyJson + mapOf("browser" to kotlinx.serialization.json.JsonNull, "watch" to kotlinx.serialization.json.JsonNull))).watch)
+
+        for (bad in listOf(
+            "videoId" to JsonPrimitive("dQw4w9WgXc"), "videoId" to JsonPrimitive("dQw4w9 gXcQ"),
+            "seq" to JsonPrimitive(0), "seq" to JsonPrimitive("7"), "playing" to JsonPrimitive("yes"),
+        )) {
+            assertTrue("$bad", runCatching { decode(JsonObject(sharing + ("watch" to JsonObject(watch + bad)))) }.isFailure)
+        }
+        assertTrue(runCatching { decode(JsonObject(sharing + ("participants" to JsonArray(listOf(person, JsonObject(bot + ("bot" to JsonPrimitive("yes")))))))) }.isFailure)
+    }
+
+    @Test
     fun callRoomsAreNeverListed() {
         val snapshots = rows(fixture(), "snapshots").map { VoiceContract.decodeSnapshot(it.getValue("value")) }
         val lobby = snapshots[0].rooms.first { it.slug == "lobby" }

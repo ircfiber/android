@@ -45,6 +45,39 @@ object MediaLinks {
         return out
     }
 
+    /** The video id and start second of a pasted YouTube link (with or without a scheme), or null for any other text. */
+    fun youtubeLink(text: String): Pair<String, Int>? {
+        val trimmed = text.trim()
+        val c = components(if (Pattern.scheme.containsMatchIn(trimmed)) trimmed else "https://$trimmed") ?: return null
+        val https = c.copy(scheme = "https", host = c.host.lowercase())
+        val id = youtubeId(https) ?: return null
+        return id to (youtubeStart(https) ?: 0)
+    }
+
+    /**
+     * A typed address as an absolute http(s) link, or null when it is not one (the web's `normalizeSharedBrowserUrl`):
+     * `http://` and `https://` stay, any other `scheme:` not followed by a digit is refused (`host:8080` is a port),
+     * and everything else gets `https://`. After the host, a space and the other characters a browser accepts but
+     * RFC 3986 does not are percent-encoded, as a browser would.
+     */
+    fun websiteUrl(text: String): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return null
+        val candidate = when {
+            Pattern.httpScheme.containsMatchIn(trimmed) -> trimmed
+            Pattern.otherScheme.containsMatchIn(trimmed) -> return null
+            else -> "https://$trimmed"
+        }
+        val afterHost = candidate.indexOfAny(charArrayOf('/', '?', '#'), candidate.indexOf("://") + 3)
+        val strict = if (afterHost < 0) candidate else {
+            candidate.substring(0, afterHost) + Pattern.looseAscii.replace(candidate.substring(afterHost)) { "%%%02X".format(it.value[0].code) }
+        }
+        val c = Parts.parse(percentEncodingNonAscii(strict)) ?: return null
+        val scheme = c.scheme.lowercase()
+        if ((scheme != "http" && scheme != "https") || c.host.isEmpty()) return null
+        return c.copy(scheme = scheme, host = c.host.lowercase(), rawPath = c.rawPath.ifEmpty { "/" }).url()
+    }
+
     // region Scanning
 
     /** Peels punctuation that ends a sentence rather than the link, and closing brackets with no opener in the link. */
@@ -265,6 +298,10 @@ object MediaLinks {
             RegexOption.IGNORE_CASE,
         )
         val bareLink = Regex("""^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/""")
+        val scheme = Regex("""^(?:[a-z][a-z0-9+.-]*:)?//""", RegexOption.IGNORE_CASE)
+        val httpScheme = Regex("""^https?://""", RegexOption.IGNORE_CASE)
+        val otherScheme = Regex("""^[a-z][a-z0-9+.-]*:(?!\d)""", RegexOption.IGNORE_CASE)
+        val looseAscii = Regex("""[ |{}^"<>`]""")
         val pasteQuery = Regex("""^/pastebin=([^&]+)""")
         val imageExtension = Regex("""\.(?:jpe?g|gif|png|webp)$""", RegexOption.IGNORE_CASE)
         val dropboxHost = Regex("""^(?:www\.)?dropbox\.com$""")

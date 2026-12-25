@@ -169,4 +169,23 @@
     <string name="voice_visibility_row">Visibility</string>
     <string name="voice_join_policy_row">Who may join</string>
     <string name="voice_speak_policy_row">Who may speak</string>
+    <string name="voice_share_link">Share link…</string>
+    <string name="voice_link_panel">Share with the room</string>
+    <string name="voice_link_placeholder">Paste a YouTube or website link</string>
+    <string name="voice_link_share">Share</string>
+    <string name="voice_link_invalid">Enter a link like youtube.com/watch?v=… or example.com</string>
+    <string name="voice_link_closing">Closing the previous browser…</string>
+    <string name="voice_link_taken">%1$s is already sharing a website here</string>
+    <string name="voice_watch_tile">YouTube · started by %1$s</string>
+    <string name="voice_watch_following">%1$s controls playback</string>
+    <string name="voice_watch_blocked">Tap the video to start it</string>
+    <string name="voice_watch_unavailable">This video can\'t be played here.</string>
+    <string name="voice_watch_on_youtube">Watch on YouTube</string>
+    <string name="voice_watch_stop">Stop video</string>
+    <string name="voice_browser_tile">Shared browser · started by %1$s</string>
+    <string name="voice_browser_stop">Stop server browser</string>
+    <string name="voice_browser_back">Back</string>
+    <string name="voice_browser_forward">Forward</string>
+    <string name="voice_browser_reload">Reload</string>
+    <string name="voice_browser_type">Type into the page…</string>
 </resources>

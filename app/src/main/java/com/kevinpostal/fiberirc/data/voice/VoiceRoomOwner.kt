@@ -4,7 +4,9 @@ import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.api.SiteApi
 import com.twilio.audioswitch.AudioDevice
 import com.twilio.audioswitch.AudioDeviceChangeListener
@@ -19,6 +21,11 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import java.util.UUID
 
@@ -40,7 +47,14 @@ internal data class VoiceState(
     val videoVisible: Boolean = false,
     /** Live remote/local video publications for tiles and the mini player. */
     val videoTracks: List<VoiceVideoTrackInfo> = emptyList(),
+    /** `SystemClock.elapsedRealtime()` when the snapshot carrying the joined room's `watch` arrived; 0 without one. */
+    val watchArrivedAt: Long = 0,
 )
+
+/** How often "Share link" asks again while the previous server browser is still closing, one second apart. */
+private const val BROWSER_BUSY_RETRIES = 20
+/** How often queued server-browser commands go out. */
+private const val BROWSER_SEND_INTERVAL_MS = 50L
 
 /** All SDK/native objects stay here, outside Compose and persistence. Main-thread confined. */
 class VoiceRoomOwner(
@@ -60,6 +74,9 @@ class VoiceRoomOwner(
     private data class OwnedTrack(val room: Room, val track: LocalAudioTrack)
     private val capture = VoiceCaptureLifecycle<OwnedTrack> { disposeTrack(it.room, it.track) }
     private val membershipCues = VoiceMembershipSounds(scope)
+    private val membershipRule = VoiceMembershipRule()
+    private val browserQueue = ArrayList<JsonObject>()
+    private var browserSender: Job? = null
     private val micTest = VoiceMicTest(scope, { level ->
         _state.update { if (it.micLevel == level) it else it.copy(micLevel = level) }
     }, ::report)
@@ -77,6 +94,12 @@ class VoiceRoomOwner(
     var requestMicrophone: (suspend () -> Boolean)? = null
     /** Installed only by the visible Activity; never used from a service. */
     var requestCamera: (suspend () -> Boolean)? = null
+    /**
+     * True while the room's synced video has its web view on screen (set by the player, main thread only). The web
+     * view takes audio focus for the video's sound, so a focus loss in that time is this app's own and must not
+     * mute the microphone.
+     */
+    var watchPlayerMounted = false
     val actionGeneration: Long get() = generation
     val instanceId: String? get() = api?.instanceId
     val controlApi: VoiceApi get() = checkNotNull(api) { "Sign in to use Audio" }
@@ -179,6 +202,7 @@ class VoiceRoomOwner(
         val a = api ?: return; val epoch = generation
         try {
             val snapshot = a.snapshot()
+            val arrived = SystemClock.elapsedRealtime()
             if (a !== api || epoch != generation) return
             val current = _state.value.session
             val authoritative = newestVoiceSession(current, snapshot.session)
@@ -188,7 +212,7 @@ class VoiceRoomOwner(
                     "same=${authoritative?.id == current.id} owned=${authoritative?.ownedByThisClient} status=${authoritative?.status}")
                 ++generation; ++captureGeneration; closeRoom(); service?.finish(); service = null; micQualified = false
                 _state.update { it.copy(snapshot = snapshot, session = authoritative, phase = "disconnected", muted = true,
-                    error = authoritative?.reason ?: "Voice session ended or was replaced", speakers = emptySet()) }
+                    error = authoritative?.reason ?: "Voice session ended or was replaced", speakers = emptySet(), watchArrivedAt = 0) }
                 restartEvents()
                 return
             }
@@ -196,10 +220,14 @@ class VoiceRoomOwner(
                 (authoritative?.muted == true && capture.active)) {
                 ++captureGeneration; stopCapture()
             }
-            _state.update { it.copy(snapshot = snapshot,
-                session = if (current?.ownedByThisClient == true && authoritative?.id == current.id) authoritative else if (room == null) authoritative else current,
+            val session = if (current?.ownedByThisClient == true && authoritative?.id == current.id) authoritative else if (room == null) authoritative else current
+            val joined = session?.takeIf { it.ownedByThisClient }?.let { owned -> snapshot.rooms.firstOrNull { it.id == owned.roomId } }
+            _state.update { it.copy(snapshot = snapshot, session = session,
                 muted = it.muted || authoritative?.muted == true || authoritative?.serverMuted == true,
-                deafened = it.deafened || authoritative?.deafened == true) }
+                deafened = it.deafened || authoritative?.deafened == true,
+                // Every snapshot restarts the clock: `watch.nowMs` is the server's time when this one was built.
+                watchArrivedAt = if (joined?.watch != null) arrived else 0) }
+            if (joined != null && membershipRule.settle(joined)) playMembershipCue(true)
             micTest.updateEligibility(canTestMicrophone)
             if (state.value.deafened) membershipCues.stop()
             room?.setSpeakerMute(state.value.deafened)
@@ -333,6 +361,77 @@ class VoiceRoomOwner(
             room?.setSpeakerMute(value); subscribe(); service?.update()
         }
     }
+    /** The room this client is connected in, for what it shares there. */
+    private fun sharedRoom(): VoiceRoom {
+        val owned = state.value.session?.takeIf { it.ownedByThisClient } ?: error("No owned voice session")
+        return state.value.snapshot?.rooms?.firstOrNull { it.id == owned.roomId } ?: error("This voice room is unavailable")
+    }
+    /**
+     * "Share link": a YouTube link starts the room's synced video; any other address goes to the running server
+     * browser when this person steers it, or starts one. While the previous browser is still closing the start is
+     * asked again once a second.
+     */
+    suspend fun shareLink(text: String) {
+        val a = controlApi; val epoch = generation
+        val room = sharedRoom()
+        when (val step = shareLinkStep(text, room.browser)) {
+            ShareLinkStep.Invalid -> throw VoiceApiError(400, "voice_watch_invalid", app.getString(R.string.voice_link_invalid), JsonNull)
+            is ShareLinkStep.Watch -> a.putWatch(room.id, step.videoId, true,
+                (step.startSeconds * 1000L).coerceIn(0, VOICE_WATCH_MAX_POSITION_MS))
+            is ShareLinkStep.Navigate -> a.browserCommands(room.id, JsonArray(listOf(buildJsonObject {
+                put("type", "navigate"); put("url", step.url)
+            })))
+            is ShareLinkStep.Taken -> throw VoiceApiError(409, "voice_browser_exists", app.getString(R.string.voice_link_taken, step.name), JsonNull)
+            is ShareLinkStep.Start -> {
+                val closing = app.getString(R.string.voice_link_closing)
+                var retries = 0
+                try {
+                    while (true) {
+                        try { a.startBrowser(room.id, step.url); break }
+                        catch (e: VoiceApiError) {
+                            // 409 means the previous browser is still closing; the same code with 429 is a full queue.
+                            if (e.status != 409 || e.code != "voice_browser_busy" || retries++ == BROWSER_BUSY_RETRIES) throw e
+                            checkCurrent(epoch, a)
+                            _state.update { it.copy(error = closing, errorCode = e.code) }
+                            delay(1_000)
+                            checkCurrent(epoch, a)
+                        }
+                    }
+                } finally { _state.update { if (it.error == closing) it.copy(error = null, errorCode = null) else it } }
+            }
+        }
+        refresh()
+    }
+    /** The local player moved the synced video. A refusal is ignored: the next snapshot puts the player back in step. */
+    suspend fun reportWatch(videoId: String, playing: Boolean, positionMs: Long) {
+        val a = api ?: return
+        val roomId = state.value.session?.takeIf { it.ownedByThisClient }?.roomId ?: return
+        try { a.putWatch(roomId, videoId, playing, positionMs.coerceIn(0, VOICE_WATCH_MAX_POSITION_MS)) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { return }
+        refresh()
+    }
+    suspend fun stopWatch() { controlApi.deleteWatch(sharedRoom().id); refresh() }
+    suspend fun stopBrowser() { controlApi.stopBrowser(sharedRoom().id); refresh() }
+    /**
+     * Input for the room's server browser. Commands collect here and leave every 50 ms, in order and at most 16
+     * a request ([takeBrowserBatch]); a refused request drops what is still waiting.
+     */
+    fun queueBrowser(command: JsonObject) {
+        val a = api ?: return
+        val roomId = state.value.session?.takeIf { it.ownedByThisClient }?.roomId ?: return
+        browserQueue += command
+        if (browserSender?.isActive == true) return
+        browserSender = scope.launch {
+            while (browserQueue.isNotEmpty()) {
+                delay(BROWSER_SEND_INTERVAL_MS)
+                try { a.browserCommands(roomId, JsonArray(takeBrowserBatch(browserQueue))) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { browserQueue.clear(); report(e) }
+            }
+        }
+    }
+
     /**
      * True while the room screen or mini player is visible. Remote camera/screen-share subscribes only
      * then (autosubscribe stays off); screen share is view-only.
@@ -573,7 +672,8 @@ class VoiceRoomOwner(
     }
     private fun stopCapture() { runCatching { room?.setMicrophoneMute(true) }; capture.stop() }
     private fun closeRoom() {
-        micTest.stop(); membershipCues.stop()
+        micTest.stop(); membershipCues.stop(); membershipRule.clear(); watchPlayerMounted = false
+        browserSender?.cancel(); browserSender = null; browserQueue.clear()
         stopCapture(); roomEvents?.cancel(); roomEvents = null
         val r = room; room = null
         if (r != null) {
@@ -626,8 +726,8 @@ class VoiceRoomOwner(
             is RoomEvent.TrackMuted -> if (event.participant === r.localParticipant) interrupt(state.value.phase) else refreshVideoTracks()
             is RoomEvent.ParticipantPermissionsChanged -> if (event.participant === r.localParticipant) refresh()
             is RoomEvent.ActiveSpeakersChanged -> { _state.update { it.copy(speakers = event.speakers.mapNotNull { p -> p.identity?.value }.toSet()) }; refreshVideoTracks() }
-            is RoomEvent.ParticipantConnected -> { membershipCue(true); subscribe(); refresh() }
-            is RoomEvent.ParticipantDisconnected -> { membershipCue(false); subscribe(); refresh() }
+            is RoomEvent.ParticipantConnected -> { membershipCue(true, event.participant.identity?.value); subscribe(); refresh() }
+            is RoomEvent.ParticipantDisconnected -> { membershipCue(false, event.participant.identity?.value); subscribe(); refresh() }
             is RoomEvent.TrackPublished, is RoomEvent.TrackSubscribed -> { subscribe(); refresh() }
             else -> Unit
         }
@@ -641,7 +741,10 @@ class VoiceRoomOwner(
     private fun listenRouting(r: Room, epoch: Long) {
         val handler = r.audioSwitchHandler ?: return
         val focus = AudioManager.OnAudioFocusChangeListener { change -> scope.launch {
-            if (generation == epoch && room === r && change != AudioManager.AUDIOFOCUS_GAIN) interrupt(state.value.phase)
+            // Audio focus belongs to one requester, not to the app: when the shared video starts or resumes with
+            // sound, its web view takes focus from the call. While that player is mounted a focus loss is ours, so it
+            // no longer mutes. A removed audio device still does (below).
+            if (generation == epoch && room === r && change != AudioManager.AUDIOFOCUS_GAIN && !watchPlayerMounted) interrupt(state.value.phase)
         } }
         val devices = object : AudioDeviceChangeListener {
             override fun invoke(audioDevices: List<AudioDevice>, selectedAudioDevice: AudioDevice?) { scope.launch {
@@ -687,7 +790,18 @@ class VoiceRoomOwner(
         if (!enabled) membershipCues.stop()
         account?.let { app.getSharedPreferences("voice_device_preferences", 0).edit().putBoolean("$it.membershipSounds", enabled).apply() }
     }
-    private fun membershipCue(join: Boolean) {
+    /** A membership event of the media server, whose participant identity is the [session] id. The server browser's bot is silent. */
+    private fun membershipCue(join: Boolean, session: String?) {
+        val s = state.value
+        val room = s.session?.let { owned -> s.snapshot?.rooms?.firstOrNull { it.id == owned.roomId } }
+        val play = when {
+            session == null -> true
+            join -> membershipRule.joined(session, room)
+            else -> membershipRule.left(session, room)
+        }
+        if (play) playMembershipCue(join)
+    }
+    private fun playMembershipCue(join: Boolean) {
         val s = state.value
         // LiveKit membership events contain remote participants only, never the local participant.
         if (shouldPlayMembershipCue(s.membershipSounds, s.deafened, s.volume, membershipCues.playing, s.phase)) {

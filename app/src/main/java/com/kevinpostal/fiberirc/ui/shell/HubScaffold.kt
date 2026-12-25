@@ -53,10 +53,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.api.SiteApi
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
@@ -419,11 +421,17 @@ fun HubScaffold(
             }
             if (top !is HubRoute.Room && voiceState.videoTracks.any { it.live && !it.local }) {
                 val miniFocus = miniPlayerTrack(voiceState.videoTracks, voiceState.speakers.toList())
-                val miniTitle = miniFocus?.let { key ->
+                val miniShown = miniFocus?.let { key ->
                     voiceState.snapshot?.rooms?.firstNotNullOfOrNull { room ->
-                        room.participants?.firstOrNull { it.sessionId == key.sessionId }?.username
+                        room.participants?.firstOrNull { it.sessionId == key.sessionId }?.let { room to it }
                     }
-                }.orEmpty()
+                }
+                // The server browser's bot is not a person to name: its picture is the shared browser.
+                val miniTitle = when {
+                    miniShown == null -> ""
+                    !miniShown.second.bot -> miniShown.second.username
+                    else -> miniShown.first.browser?.let { stringResource(R.string.voice_browser_tile, it.starterUsername) }.orEmpty()
+                }
                 VoiceMiniPlayer(
                     visible = true,
                     tracks = voiceState.videoTracks,

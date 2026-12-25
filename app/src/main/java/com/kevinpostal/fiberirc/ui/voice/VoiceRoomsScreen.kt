@@ -40,7 +40,10 @@ import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.voice.VoiceRoom
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
+import com.kevinpostal.fiberirc.data.voice.humanCount
+import com.kevinpostal.fiberirc.data.voice.humans
 import com.kevinpostal.fiberirc.data.voice.listedVoiceRooms
+import com.kevinpostal.fiberirc.data.voice.seatCapacity
 import com.kevinpostal.fiberirc.data.voice.voiceRoomJoinBlockedReason
 import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
 import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
@@ -164,12 +167,13 @@ internal fun voiceBlockedText(code: String?): Int? = when (code) {
 private fun VoiceRoomRow(owner: VoiceRoomOwner, room: VoiceRoom, onOpen: () -> Unit) {
     val c = LocalFiberIrcColors.current
     val state by owner.state.collectAsState()
-    val count = room.participantCount
+    val count = room.humanCount()
+    val seats = room.seatCapacity()
     val detail = listOfNotNull(
         if (room.closed) stringResource(R.string.voice_closed) else null,
-        if (count != null && count >= room.capacity) stringResource(R.string.voice_full) else null,
+        if (count != null && count >= seats) stringResource(R.string.voice_full) else null,
         room.description.ifEmpty { null },
-        if (count == null) stringResource(R.string.voice_restricted) else "$count/${room.capacity}",
+        if (count == null) stringResource(R.string.voice_restricted) else "$count/$seats",
     ).joinToString(" · ")
     Row(
         Modifier
@@ -184,7 +188,7 @@ private fun VoiceRoomRow(owner: VoiceRoomOwner, room: VoiceRoom, onOpen: () -> U
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Grid.unit)) {
             Text((if (room.canJoin) "" else "🔒 ") + room.name, color = c.textPrimary, style = MaterialTheme.typography.bodyLarge)
             Text(detail, color = c.textSecondary, style = MaterialTheme.typography.bodyMedium)
-            val faces = room.participants.orEmpty()
+            val faces = room.humans()
             if (faces.isNotEmpty()) {
                 Box(Modifier.height(28.dp), contentAlignment = Alignment.CenterStart) {
                     faces.take(5).forEachIndexed { i, p -> LetterAvatar(p.username, 28.dp, Modifier.offset(x = (i * 20).dp), shape = CircleShape) }

@@ -53,6 +53,27 @@ class VoiceApiTest {
         assertEquals(503, error.status)
         assertEquals("3", error.retryAfter)
     }
+    @Test fun sharingCallsNameTheRoomAndThisClientInstance() = runTest {
+        repeat(5) { server.enqueue(MockResponse().setBody("{}")) }
+        api.putWatch("room-1", "dQw4w9WgXcQ", true, 65_000)
+        api.deleteWatch("room-1")
+        api.startBrowser("room-1", "https://example.com/a")
+        api.stopBrowser("room-1")
+        api.browserCommands("room-1", buildJsonArray {
+            addJsonObject { put("type", "back") }
+            addJsonObject { put("type", "text"); put("text", "hi") }
+        })
+        fun sent(method: String, path: String, body: String) {
+            val request = server.takeRequest()
+            assertEquals("$method /api/voice/rooms/room-1$path", "${request.method} ${request.path}")
+            assertEquals(Json.parseToJsonElement(body), Json.parseToJsonElement(request.body.readUtf8()))
+        }
+        sent("PUT", "/watch", """{"clientInstanceId":"in-memory-instance","videoId":"dQw4w9WgXcQ","playing":true,"positionMs":65000}""")
+        sent("DELETE", "/watch", """{"clientInstanceId":"in-memory-instance"}""")
+        sent("POST", "/browser", """{"clientInstanceId":"in-memory-instance","url":"https://example.com/a"}""")
+        sent("DELETE", "/browser", """{"clientInstanceId":"in-memory-instance"}""")
+        sent("POST", "/browser/commands", """{"clientInstanceId":"in-memory-instance","commands":[{"type":"back"},{"type":"text","text":"hi"}]}""")
+    }
     @Test fun eventsCannotSmuggleOwnerProjectionOrMixMlsIntoVoice() {
         assertTrue(voiceEventsOf("""{"type":"mls_welcome","token":"not-voice"}""").isEmpty())
         assertTrue(voiceEventsOf("""{"type":"voice_session","sessionId":"s","controlRevision":1,"ownedByThisClient":true}""").isEmpty())
