@@ -141,6 +141,7 @@ class UpdateReplacedReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val updates = (context.applicationContext as FiberIrcApp).deps.appUpdates
         if (!updates.takeConnectionRestore()) return
+        AppLog.i(TAG, "updates: installed; bringing the connections back")
         try {
             IrcConnectionService.restore(context)
         } catch (e: RuntimeException) {

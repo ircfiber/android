@@ -529,7 +529,11 @@ class AppUpdates internal constructor(
         if (!installsUnattended(release)) return false
         // In front, the next departure schedules the job again.
         if (self.inFront) return false
-        if (self.blocker() != null) return true
+        val blocker = self.blocker()
+        if (blocker != null) {
+            AppLog.i(TAG, "updates: ${release.id} waits, the app is in use ($blocker)")
+            return true
+        }
         install(release, byUser = false)
         installing?.join()
         return false
@@ -624,6 +628,7 @@ class AppUpdates internal constructor(
         val file = destination.file ?: return
         if (transfer?.isActive == true) return
         transferRequested = requested
+        AppLog.i(TAG, "updates: downloading ${release.id}" + if (requested) " on request" else "")
         _state.value = UpdateState.Downloading(release, self.partial(release.versionCode), file.size, quiet = !requested)
         transfer = scope.launch {
             val failure = try {
@@ -674,6 +679,7 @@ class AppUpdates internal constructor(
     }
 
     private fun onDownloaded(release: AvailableRelease) {
+        AppLog.i(TAG, "updates: ${release.id} downloaded and verified")
         val downloaded = UpdateState.Downloaded(release)
         _state.value = downloaded
         when {
@@ -713,6 +719,7 @@ class AppUpdates internal constructor(
                 if (!byUser) hold(release.id)
                 // Written through before the commit: a successful install ends this process.
                 prefs.edit().putInt(KEY_RESTORE_CONNECTION, if (self.connected) release.versionCode else 0).commit()
+                AppLog.i(TAG, "updates: installing ${release.id}" + if (byUser) " on request" else " while not in use")
                 self.commit(session)
             } catch (e: CancellationException) {
                 throw e
