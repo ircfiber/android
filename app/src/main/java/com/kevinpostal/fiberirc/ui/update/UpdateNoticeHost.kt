@@ -90,6 +90,7 @@ object UpdateTexts {
             "not using the app."
     const val AUTOMATIC_TITLE = "Update automatically"
     const val AUTOMATIC_FOOTER = "Installs new versions on Wi-Fi while you're not using the app."
+    const val AUTOMATIC_FOOTER_TAP = "Downloads new versions on Wi-Fi. Tap Restart to update and confirm the install."
     const val WAITING_TITLE = "Update waiting to restart"
     const val PLAY_FLEXIBLE_GUIDANCE =
         "It downloads in the background while you keep chatting. You choose when to restart."
@@ -100,6 +101,10 @@ object UpdateTexts {
 
     fun releaseLabel(release: AvailableRelease): String =
         release.versionName?.let { "IRC Fiber $it" } ?: "IRC Fiber build ${release.versionCode}"
+
+    /** What the switch does on this Android: only 12 and newer install without a tap. */
+    fun automaticFooter(sdkInt: Int = Build.VERSION.SDK_INT): String =
+        if (sdkInt >= Build.VERSION_CODES.S) AUTOMATIC_FOOTER else AUTOMATIC_FOOTER_TAP
 
     /** What to finish before "Restart to update" installs; the desktop apps use the same sentences. */
     fun blocker(blocker: UpdateBlocker): String = when (blocker) {

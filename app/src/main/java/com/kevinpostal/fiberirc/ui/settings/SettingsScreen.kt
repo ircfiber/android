@@ -362,7 +362,7 @@ fun SettingsScreen(
                         if (item == FooterItem.UPDATE_AUTOMATICALLY) {
                             SettingsRow(
                                 title = item.title,
-                                subtitle = UpdateTexts.AUTOMATIC_FOOTER,
+                                subtitle = UpdateTexts.automaticFooter(),
                                 modifier = Modifier.testTag(UPDATE_AUTOMATICALLY_TAG),
                                 onClick = if (busy) null else ({ select(item) }),
                             ) {

@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.kevinpostal.fiberirc.data.diagnostics.AppLog
+import com.kevinpostal.fiberirc.ui.update.UpdateTexts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -227,5 +228,15 @@ class SettingsLogicTest {
         assertEquals("1970-01-01T00:00:00Z [warn] FiberIRC.api: line 5", lines.first())
         assertTrue(lines.last().endsWith("line ${AppLog.CAPACITY + 4}"))
         AppLog.clear()
+    }
+
+    @Test
+    fun updateSwitchPromisesInstallingByItselfOnlyFromAndroid12() {
+        val bySelf = "Installs new versions on Wi-Fi while you're not using the app."
+        val byTap = "Downloads new versions on Wi-Fi. Tap Restart to update and confirm the install."
+        assertEquals(byTap, UpdateTexts.automaticFooter(26))
+        assertEquals(byTap, UpdateTexts.automaticFooter(30))
+        assertEquals(bySelf, UpdateTexts.automaticFooter(31))
+        assertEquals(bySelf, UpdateTexts.automaticFooter(36))
     }
 }
