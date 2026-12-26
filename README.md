@@ -57,3 +57,9 @@ Push notifications stay off unless configured; pass the
 - `tools/testlab/` — UI test runner over Gradle-managed devices.
 - `store/` — Play Store artwork and listing copy.
 - `demo/` — product demo video.
+
+## License
+
+You can read, run and change this app under the [PolyForm Shield License 1.0.0](LICENSE.md). The license doesn't allow using it in a product that competes with IRC Fiber. To ask about anything else, [contact support](https://ircfiber.com/support).
+
+Third-party code and fonts bundled with the app keep their own licenses.
