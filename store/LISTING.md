@@ -40,7 +40,8 @@ The connection service uses an ongoing Android notification while you are signed
 - App icon: `ic_launcher_play_store_512.png` — 512×512, 8-bit sRGB, no alpha
 - Feature graphic: `feature_graphic_1024x500.png` — 1024×500, 8-bit sRGB, no alpha
 - Phone screenshots: `screenshots/01_login.png`, `02_channel.png`, `03_chat_live.png` — 1080×2400; reviewed for store use. The chat screenshot contains a test account's “Hello” in `#ircfiber`.
-- Do not upload `04_members.png` or `05_buffer_list.png` unchanged: they expose other members' nicknames and connection diagnostics.
+- `04_members.png` shows the member list with made-up nicknames. It is not in the saved listing.
+- Do not upload `05_buffer_list.png` unchanged: it exposes connection diagnostics.
 - The default listing (name, short and full description, icon, feature graphic, three phone screenshots) is **In review** with the closed-testing submission. It is not a public production listing.
 
 ## Required URLs
