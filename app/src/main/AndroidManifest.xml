@@ -22,6 +22,11 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- An APK installation updates itself (data/update). The Play build removes all three: src/play. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- Only for the daily update job to survive a reboot (JobInfo.setPersisted). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".FiberIrcApp"
@@ -153,5 +158,21 @@
         <receiver
             android:name=".data.calls.CallActionReceiver"
             android:exported="false" />
+        <!-- Self-updating: the daily, download and install jobs, Android's answer to an install, and the
+             connections coming back after the app replaced itself. -->
+        <service
+            android:name=".data.update.UpdateJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".data.update.UpdateInstallReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".data.update.UpdateReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

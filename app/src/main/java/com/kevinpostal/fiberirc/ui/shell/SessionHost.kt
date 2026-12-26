@@ -170,7 +170,7 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
     // The site the session's API talks to: inline previews' image proxy, snippet text and "is this a site upload".
     val siteBase = deps.apiBaseUrl
     val scope = rememberCoroutineScope()
-    val uploads = remember(manager) { Uploads(deps.media, scope) }
+    val uploads = remember(manager) { Uploads(deps.media, scope).also { deps.uploadRunning = it::anyRunning } }
 
     val slots = ChatSlots(
         composer = { shown, thread ->

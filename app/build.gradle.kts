@@ -26,6 +26,11 @@ android {
         // Crash reports. Blank = SDK never starts; the release build type sets it.
         buildConfigField("String", "SENTRY_DSN", "\"\"")
 
+        // An APK installation downloads and installs its own updates; the play build type turns this off.
+        buildConfigField("boolean", "SELF_UPDATE", "true")
+        // Stands in for GitHub's release list and assets. Always blank outside debug builds.
+        buildConfigField("String", "UPDATE_TEST_ORIGIN", "\"\"")
+
         // Firebase Cloud Messaging (Android push), without the google-services plugin, mirroring
         // vanlife/android/app/build.gradle.kts's Firebase.init pattern. Blank = Firebase never starts (M12 §1).
         val fcmSenderId = ((project.findProperty("fiberirc.fcmSenderId") as String?) ?: "").trim()
@@ -55,6 +60,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // `-Pfiberirc.updateTestOrigin=http://10.0.2.2:8000` serves releases to an emulator from this machine.
+            val updateTestOrigin = ((project.findProperty("fiberirc.updateTestOrigin") as String?) ?: "").trim()
+            buildConfigField("String", "UPDATE_TEST_ORIGIN", "\"$updateTestOrigin\"")
+        }
         release {
             // Bugsink, via the gateway's reverse proxy. `-Pfiberirc.sentryDsn=` turns it off.
             val sentryDsn = (project.findProperty("fiberirc.sentryDsn") as String?) ?: "https://17d819d8b4c14d159f613d2ec5b02ce6@ircfiber.com/8"

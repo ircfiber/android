@@ -57,6 +57,7 @@ import com.kevinpostal.fiberirc.ui.media.UploadsScreen
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -83,6 +84,9 @@ class Uploads(private val media: MediaApi, private val scope: CoroutineScope) {
     private val running = mutableStateMapOf<IrcBuffer, Upload>()
 
     operator fun get(buffer: IrcBuffer): Upload? = running[buffer]
+
+    /** An upload is on its way. A failed one waiting for Try Again doesn't count, nor one whose screen is gone. */
+    val anyRunning: Boolean get() = scope.isActive && running.values.any { it.error == null }
 
     fun start(client: IrcClient, buffer: IrcBuffer, payload: UploadPayload, message: String) {
         val upload = Upload(client, buffer, payload, message)

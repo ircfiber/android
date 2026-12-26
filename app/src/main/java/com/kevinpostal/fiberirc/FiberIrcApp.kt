@@ -7,11 +7,13 @@ import com.kevinpostal.fiberirc.data.irc.ArtFontAssets
 import com.kevinpostal.fiberirc.data.media.FiberImageLoader
 import com.kevinpostal.fiberirc.data.push.FirebaseInit
 import com.kevinpostal.fiberirc.data.push.PushRegistrarHolder
+import com.kevinpostal.fiberirc.data.update.startSelfUpdates
 
 /**
  * Owns the process's [Deps] graph (mirroring vanlife/android's `VanlifeApp`, plan M0 §8) and the app-launch work:
  * Firebase (only with an FCM key), the push registrar every system-built entry point reaches through
- * [PushRegistrarHolder], Coil's cookie-carrying image loader and the bundled FIGlet/TheDraw fonts.
+ * [PushRegistrarHolder], Coil's cookie-carrying image loader, the bundled FIGlet/TheDraw fonts and the background
+ * work of updating itself.
  * [MainActivity], [com.kevinpostal.fiberirc.ui.share.ShareTargetActivity] and the push receivers reach [deps]
  * through `application as FiberIrcApp`.
  */
@@ -26,5 +28,6 @@ class FiberIrcApp : Application() {
         deps.push.start()
         FiberImageLoader.install(deps.httpClient)
         ArtFontAssets.install(assets)
+        startSelfUpdates(deps.appUpdates)
     }
 }
