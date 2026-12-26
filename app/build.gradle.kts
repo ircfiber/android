@@ -72,6 +72,12 @@ android {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
         }
+        // The release build for Google Play, which forbids apps that install packages: src/play removes the
+        // permissions and components, and Play alone updates it.
+        create("play") {
+            initWith(getByName("release"))
+            buildConfigField("boolean", "SELF_UPDATE", "false")
+        }
     }
 
     compileOptions {
