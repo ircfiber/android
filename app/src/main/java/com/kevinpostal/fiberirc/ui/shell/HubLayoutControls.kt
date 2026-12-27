@@ -79,7 +79,8 @@ internal fun LayoutControls(controller: ShellController) {
                 }
             }
         }
-        TextButton(enabled = !prefs.saving, onClick = { controller.saveHub(HubLayout(folders = folders), true) }) { Text("Reset hub layout") }
+        val defaults = HubLayout(folders = folders)
+        TextButton(enabled = !prefs.saving && layout != defaults, onClick = { controller.saveHub(defaults, true) }) { Text("Reset hub layout") }
     }
     val c = controller.manageServer ?: return
     val id = c.settings.networkId

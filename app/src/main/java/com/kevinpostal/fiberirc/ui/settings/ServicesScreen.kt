@@ -19,7 +19,8 @@ import com.kevinpostal.fiberirc.ui.actions.serviceInput
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
-private val names = listOf("NickServ", "ChanServ", "BotServ", "MemoServ", "HostServ", "OperServ", "Global").associateBy { it.lowercase() }
+private val coreNames = listOf("NickServ", "ChanServ", "BotServ", "MemoServ", "HostServ", "OperServ", "Global").associateBy { it.lowercase() }
+private val allNames = coreNames + ("groupserv" to "GroupServ")
 
 @Composable internal fun ServicesScreen(api: SiteApi, manager: IrcSessionManager?, account: Boolean, back: () -> Unit) {
     var rows by remember { mutableStateOf<List<NetworkInfo>?>(null) }
@@ -68,7 +69,9 @@ private val names = listOf("NickServ", "ChanServ", "BotServ", "MemoServ", "HostS
     }
     var provider by remember { mutableStateOf(base.provider) }
     var server by remember { mutableStateOf(base.server) }
-    var nicks by remember { mutableStateOf(names.mapValues { (key, value) -> base.pins[key]?.nick ?: value }) }
+    val names = if (provider == "atheme" || provider == "auto") allNames else coreNames
+    val original = remember(base) { allNames.mapValues { (key, value) -> base.pins[key]?.nick ?: if (key == "groupserv") "" else value } }
+    var nicks by remember { mutableStateOf(original) }
     var result by remember { mutableStateOf<ServiceView?>(null) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var choice by remember { mutableStateOf("") }
@@ -77,7 +80,7 @@ private val names = listOf("NickServ", "ChanServ", "BotServ", "MemoServ", "HostS
     var status by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf(false) }
     val managed = info.systemManaged == true || info.host.equals("irc.ircfiber.com", true)
-    val dirty = provider != base.provider || server != base.server || nicks.any { (key, nick) -> nick != (base.pins[key]?.nick ?: names[key]) }
+    val dirty = provider != base.provider || server != base.server || names.keys.any { nicks[it] != original[it] }
     fun draft(approval: Boolean): NetworkServices {
         val host = if (approval) choice else server.trim()
         val entries = buildMap {
@@ -88,7 +91,7 @@ private val names = listOf("NickServ", "ChanServ", "BotServ", "MemoServ", "HostS
                 when {
                     approval && key in selected && candidate != null -> put(key, ServicePin(candidate.str("nick"), candidate.str("ident"), candidate.str("host")))
                     old != null && old.nick == nick && host == base.server && provider == base.provider -> put(key, old)
-                    nick.isNotEmpty() && nick != default -> put(key, ServicePin(nick))
+                    nick.isNotEmpty() && (key == "groupserv" || nick != default) -> put(key, ServicePin(nick))
                 }
             }
         }
@@ -148,12 +151,13 @@ private val names = listOf("NickServ", "ChanServ", "BotServ", "MemoServ", "HostS
                 }
                 for ((key, label) in names) {
                     if (!managed) OutlinedTextField(nicks.getValue(key), { nicks = nicks + (key to it); result = null }, label = { Text(label) }, singleLine = true)
+                    if (key == "groupserv" && provider == "auto") Text("Set a nickname to check for GroupServ on Atheme.")
                     base.trusted(key)?.let { Text("${it.nick}!${it.ident}@${it.host}") }
                 }
                 if (!managed && dirty) {
                     ServiceButton("Review changes") { review = draft(false) }
                     ServiceButton("Discard changes") {
-                        provider = base.provider; server = base.server; nicks = names.mapValues { (key, label) -> base.pins[key]?.nick ?: label }; result = null
+                        provider = base.provider; server = base.server; nicks = original; result = null
                     }
                 } else if (!managed && session != null && provider != "disabled") {
                     ServiceButton("Check services") {
@@ -172,9 +176,11 @@ private val names = listOf("NickServ", "ChanServ", "BotServ", "MemoServ", "HostS
                             if (host.isNotBlank()) ServiceButton(if (choice == host) "Selected: $host" else host) { choice = host; selected = emptySet() }
                         }
                         for ((key, _) in names) {
+                            if (key == "groupserv" && provider == "auto" && nicks[key].isNullOrBlank()) continue
                             val row = candidates.obj(key)
+                            val expected = nicks.getValue(key).ifBlank { names.getValue(key) }
                             val eligible = row.flag("present") && choice.isNotBlank() && row.str("server") == choice &&
-                                row.str("nick").equals(nicks[key], true) && row.str("ident").isNotBlank() && row.str("host").isNotBlank()
+                                row.str("nick").equals(expected, true) && row.str("ident").isNotBlank() && row.str("host").isNotBlank()
                             if (row.isNotEmpty()) ServiceButton("${if (key in selected) "Selected: " else ""}${row.str("nick")}!${row.str("ident")}@${row.str("host")} · ${row.str("pin")}", eligible) {
                                 selected = if (key in selected) selected - key else selected + key
                             }

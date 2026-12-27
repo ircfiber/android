@@ -38,7 +38,7 @@ internal fun VoicePip(owner: VoiceRoomOwner, source: VideoTileKey?) {
 
 @Composable
 internal fun VoiceMiniPlayer(owner: VoiceRoomOwner, baseUrl: String, onOpen: () -> Unit,
-                             onMessage: (VoiceParticipant) -> Unit, modifier: Modifier = Modifier) {
+                             fiberClient: com.kevinpostal.fiberirc.data.irc.IrcClient?, modifier: Modifier = Modifier) {
     val s by owner.state.collectAsState()
     val session = s.session?.takeIf { it.ownedByThisClient } ?: return
     val room = s.snapshot?.rooms?.firstOrNull { it.id == session.roomId } ?: return
@@ -60,7 +60,16 @@ internal fun VoiceMiniPlayer(owner: VoiceRoomOwner, baseUrl: String, onOpen: () 
     var right by remember(id) { mutableStateOf(pref.getBoolean("$id.mini.right", true)) }
     var bottom by remember(id) { mutableStateOf(pref.getBoolean("$id.mini.bottom", true)) }
     var drag by remember { mutableStateOf(IntOffset.Zero) }
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(session.id, focus?.sessionId) { mutableStateOf(false) }
+    val messages = if (menu && person != null) voiceMessaging(owner, room.id, fiberClient) else null
+    val calls = LocalVoiceDeps.current?.callCenter
+    var opening by remember(menu, session.id, focus?.sessionId) { mutableStateOf(false) }
+    LaunchedEffect(opening, messages?.pending, messages?.error) {
+        if (opening && messages?.pending == null) {
+            opening = false
+            if (messages?.error == null) menu = false
+        }
+    }
     var pipFailed by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -104,9 +113,17 @@ internal fun VoiceMiniPlayer(owner: VoiceRoomOwner, baseUrl: String, onOpen: () 
                         DropdownMenuItem(text = { Text(name+" · "+track.source.name.lowercase()) },
                             onClick = { selection = VideoTileKey(track.sessionId, track.source); menu = false })
                     }
-                    if (person != null && !person.bot && person.accountId != id && link?.manager?.let(::fiberVoiceClient) != null)
-                        DropdownMenuItem(text = { Text("Message "+person.username) }, onClick = { menu = false; onMessage(person) })
+                    if (person != null && messages != null) {
+                        messages.error?.let { Text(it, color = LocalFiberIrcColors.current.error) }
+                        messages.nicks[person.sessionId]?.let { nick ->
+                            DropdownMenuItem(text = { Text("Message $nick") }, enabled = messages.pending == null,
+                                onClick = { messages.open?.invoke(person); opening = true })
+                        }
+                    }
                     if (focus != null) {
+                        if (focus.source == VoiceVideoSource.SCREEN && focus.sessionId in s.shareAudio) {
+                            SharedAudio(owner, Modifier.fillMaxWidth())
+                        }
                         DropdownMenuItem(text = { Text(if (large) "Smaller" else "Larger") }, onClick = {
                             menu = false; large = !large; pref.edit().putBoolean("$id.mini.large", large).apply()
                         })
@@ -119,9 +136,25 @@ internal fun VoiceMiniPlayer(owner: VoiceRoomOwner, baseUrl: String, onOpen: () 
                             })
                         }
                     }
+                    if (s.micBusy || !s.muted || (s.maySpeakNow() && !s.deafened && !session.deafened)) {
+                        DropdownMenuItem(text = { Text(when {
+                            s.micBusy -> "Cancel microphone request"
+                            !s.muted -> "Mute"
+                            s.media.pushToTalk -> "Arm microphone"
+                            else -> "Unmute"
+                        }) }, onClick = { menu = false; owner.perform { owner.setMuted(s.micBusy || !s.muted) } })
+                    }
+                    if (s.mayPublish(false) || s.cameraBusy || session.camera) DropdownMenuItem(
+                        text = { Text(if (s.cameraBusy) "Cancel camera request" else if (session.camera) "Stop video" else "Turn camera on") },
+                        onClick = { menu = false; owner.perform { owner.setCameraEnabled(!s.cameraBusy && !session.camera) } })
                     if (s.mayPublish(true) || s.screenBusy || session.screenShare) DropdownMenuItem(
-                        text = { Text(if (s.screenBusy || session.screenShare) "Stop screen share" else "Share screen (no audio)") },
+                        text = { Text(if (s.screenBusy) "Cancel screen request" else if (session.screenShare) "Stop screen share" else "Share screen (no audio)") },
                         onClick = { menu = false; owner.toggleScreen() })
+                    DropdownMenuItem(text = { Text(if (room.kind == VoiceRoomKind.CALL) "End call" else "Leave voice") }, onClick = {
+                        menu = false
+                        if (calls != null && calls.active.value?.roomId == room.id) calls.hangUp()
+                        else owner.perform { owner.leave() }
+                    })
                 }
             }
         }

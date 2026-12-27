@@ -96,9 +96,6 @@ import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import java.time.Instant
 import kotlinx.coroutines.launch
 
-private const val SORT_PREFS = "people"
-private const val SORT_KEY = "people_sort"
-
 /** Shared directory assembly for the list and the person screen. */
 @Composable
 fun rememberDirectoryRows(
@@ -154,6 +151,7 @@ fun PeopleScreen(
     queryBadges: Map<String, Int>,
     toasts: HubToasts,
     blockList: BlockListStore,
+    deviceSettings: com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore,
     onOpenPerson: (rowKey: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -172,11 +170,8 @@ fun PeopleScreen(
     var showAddFriend by remember { mutableStateOf(false) }
     var botsExpanded by rememberSaveable { mutableStateOf(false) }
     var ignoreTarget by remember { mutableStateOf<DirectoryRow?>(null) }
-    var sort by remember {
-        val raw = context.getSharedPreferences(SORT_PREFS, android.content.Context.MODE_PRIVATE)
-            .getString(SORT_KEY, PeopleSort.RECENT.name)
-        mutableStateOf(runCatching { PeopleSort.valueOf(raw ?: "") }.getOrDefault(PeopleSort.RECENT))
-    }
+    val settings by deviceSettings.settings.collectAsState()
+    val sort = PeopleSort.entries.firstOrNull { it.name.equals(settings.peopleSort, true) } ?: PeopleSort.RECENT
 
     val persons = remember(rows, query) { filterRows(rows, PeopleFilter.ALL, query) }
     val counts = remember(rows, query) {
@@ -222,9 +217,7 @@ fun PeopleScreen(
                                     if (s == sort) Icon(Icons.Rounded.Check, contentDescription = null, tint = c.link)
                                 },
                                 onClick = {
-                                    sort = s
-                                    context.getSharedPreferences(SORT_PREFS, android.content.Context.MODE_PRIVATE)
-                                        .edit().putString(SORT_KEY, s.name).apply()
+                                    deviceSettings.update { it.copy(peopleSort = s.name.lowercase()) }
                                     sortMenuOpen = false
                                 },
                             )

@@ -52,6 +52,8 @@ object AppRouter {
                 "/people" -> "people"
                 "/activity" -> "activity"
                 "/feedback" -> "support"
+                "/shortcuts" -> "shortcuts"
+                "/add-network", "/add-network=welcome" -> "add-network"
                 else -> return false
             }
             "/fund" -> if (uri.rawQuery == null) "fund" else return false

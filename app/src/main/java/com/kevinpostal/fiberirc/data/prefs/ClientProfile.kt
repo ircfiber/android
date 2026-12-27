@@ -14,6 +14,11 @@ import kotlinx.serialization.json.*
 internal fun DeviceSettings.clientKeys() = buildJsonObject {
     put("textSize", textSize.name.lowercase())
     put("compactMode", compactSpacing)
+    put("showHolidayThemes", showHolidayThemes)
+    put("sidebarLeft", sidebarLeft)
+    put("liquidGlass", liquidGlass)
+    put("liquidGlassControls", liquidGlassControls)
+    put("peopleSort", peopleSort)
     put("messageLayout", if (nicknamesOnSeparateLine) messageLayout.takeUnless { it == "inline" } ?: "separate" else "inline")
     put("markAwayWhenInactive", markAwayWhenInactive)
     put("awayAfterMinutes", awayAfterMinutes)
@@ -39,6 +44,11 @@ internal fun DeviceSettings.applyingProfile(profile: JsonObject): DeviceSettings
     return copy(
         textSize = TextSizePreset.decode(text("textSize")),
         compactSpacing = b("compactMode", false),
+        showHolidayThemes = b("showHolidayThemes", true),
+        sidebarLeft = b("sidebarLeft", true),
+        liquidGlass = b("liquidGlass", true),
+        liquidGlassControls = b("liquidGlassControls", true),
+        peopleSort = text("peopleSort")?.takeIf { it in listOf("recent", "name", "online") } ?: "recent",
         messageLayout = layout?.takeIf { it in listOf("separate", "inline", "comfortable", "compact") } ?: "separate",
         nicknamesOnSeparateLine = layout != "inline",
         markAwayWhenInactive = b("markAwayWhenInactive", false),
@@ -71,6 +81,7 @@ class ClientProfile(private val api: SiteApi, private val device: DeviceSettings
     private var owner = ""
     private var version = -1L
     private var generation = 0L
+    private var lastRemoval = 0L
     private var job: Job? = null
     private val pending = mutableMapOf<String, JsonElement>()
     private val lock = Mutex()
@@ -80,12 +91,28 @@ class ClientProfile(private val api: SiteApi, private val device: DeviceSettings
     fun reset() {
         generation++
         owner = ""
+        lastRemoval = 0L
         job?.cancel()
         sleeping = false
         pending.clear()
         failure.value = false
         version = -1L
         device.onProfileChange = null
+    }
+
+    /** Consume a matching socket removal only with the authoritative profile, not a partial or older /me. */
+    internal fun deviceRemoved(me: Me, removal: Long) {
+        if (removal > lastRemoval) replaceFromServer(me, removal)
+    }
+
+    internal fun replaceFromServer(me: Me, removal: Long = lastRemoval) {
+        if (me.id != owner || me.prefVersion < version || me.clientPrefs == null) return
+        reset()
+        owner = me.id
+        version = me.prefVersion
+        lastRemoval = removal
+        device.update { it.applyingProfile(me.clientPrefs) }
+        themes?.applyProfileTheme((me.clientPrefs["theme"] as? JsonPrimitive)?.contentOrNull, true)
     }
 
     fun load(me: Me) {

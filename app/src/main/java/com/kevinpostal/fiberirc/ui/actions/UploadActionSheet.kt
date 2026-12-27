@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -95,6 +96,7 @@ internal fun UploadActionSheet(
     draft: String,
     messenger: Boolean,
     attachment: AttachmentInput?,
+    onEmoji: () -> Unit,
     onInsert: (String) -> Boolean,
     onClear: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -229,6 +231,7 @@ internal fun UploadActionSheet(
     when (val s = step) {
         UploadStep.Menu -> DropdownMenu(expanded = attachment == null, onDismissRequest = ::finish) {
             val hasCamera = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+            Item("Pick an emoji", Icons.Outlined.EmojiEmotions) { finish(); onEmoji() }
             Item("File Uploads", Icons.Outlined.CloudUpload) { step = UploadStep.Uploads }
             Item("Text Snippets", Icons.Outlined.Description) { step = UploadStep.Snippets }
             Item("Start a Text Snippet", Icons.Outlined.EditNote) { step = UploadStep.SnippetEditor() }

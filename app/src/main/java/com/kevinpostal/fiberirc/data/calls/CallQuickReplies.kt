@@ -14,7 +14,8 @@ object CallQuickReplies {
         nick: String,
         text: String,
     ) {
+        val account = center.boundAccount()
         runCatching { center.decline(callId) }
-        runCatching { send(networkId, nick, text) }
+        if (account == center.boundAccount()) runCatching { send(networkId, nick, text) }
     }
 }

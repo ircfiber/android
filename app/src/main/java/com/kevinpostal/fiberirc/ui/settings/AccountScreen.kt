@@ -112,21 +112,24 @@ fun AccountScreen(api: SiteApi, actions: SessionActions, onChangePassword: () ->
     }
 
     val allowance = historyAllowance(me?.historyPlan)
+    val profileTitle = appLabel("Profile")
+    val methodsTitle = appLabel("Sign-in methods")
+    val dangerTitle = appLabel("Danger zone")
     SettingsScaffold(title = appLabel("Account"), onBack = onBack) {
         settingsSection(
             key = "profile",
-            header = "Profile",
+            header = profileTitle,
             rows = listOf(
-                { SettingsRow("Username", value = me?.username ?: "…", onClick = if (me != null) ({ renaming = true }) else null, trailing = { Chevron() }) },
+                { SettingsRow(appLabel("Username"), value = me?.username ?: "…", onClick = if (me != null) ({ renaming = true }) else null, trailing = { Chevron() }) },
                 { SettingsRow("Edit profile", onClick = if (me != null) ({ editingProfile = true }) else null, trailing = { Chevron() }) },
-                { SettingsRow("Profile picture", subtitle = "Change avatar or reuse a saved picture", onClick = { avatar = true }, trailing = { Chevron() }) },
-                { SettingsRow("Email", value = me?.let { m -> m.email.ifEmpty { "None" } } ?: "…") },
+                { SettingsRow(appLabel("Profile picture"), subtitle = "Change avatar or reuse a saved picture", onClick = { avatar = true }, trailing = { Chevron() }) },
+                { SettingsRow(appLabel("Email"), value = me?.let { m -> m.email.ifEmpty { "None" } } ?: "…") },
             ),
         )
         if (allowance != null && me != null) settingsSection(key = "allowance", rows = listOf({
             SettingsRow("Chat history allowance", subtitle = allowance)
         }))
-        settingsSection(key = "password", header = "Sign-in methods", rows = listOf<@Composable () -> Unit>(
+        settingsSection(key = "password", header = methodsTitle, rows = listOf<@Composable () -> Unit>(
             { SettingsRow(if (methods?.hasPassword == false) "Set a password" else "Change Password", onClick = onChangePassword, trailing = { Chevron() }) },
             { SettingsRow("Review sessions", onClick = onSessions, trailing = { Chevron() }) },
         ) + methods?.methods.orEmpty().map { method ->
@@ -147,7 +150,7 @@ fun AccountScreen(api: SiteApi, actions: SessionActions, onChangePassword: () ->
             }
         })
         item { SettingsRow("Refresh sign-in methods", onClick = if (updating) null else ({ refresh++ })) }
-        settingsSection(key = "delete", rows = listOf({
+        settingsSection(key = "delete", header = dangerTitle, rows = listOf({
             SettingsRow("Delete Account…", titleColor = c.error, onClick = if (deleting) null else ({
                 confirmation = deleteConfirmation {
                     deleting = true
@@ -207,6 +210,7 @@ fun AccountScreen(api: SiteApi, actions: SessionActions, onChangePassword: () ->
             me = it; editingProfile = false; alerts.show("Profile saved", "Your profile has been updated.")
         }
         if (renaming) RenameAccount(api, account, { renaming = false }) { updated, notice ->
+            actions.usernameChosen(updated.id)
             me = updated; renaming = false; alerts.show("Username", notice)
         }
     }

@@ -42,20 +42,23 @@ fun HubHomeTab(
             androidx.compose.material3.TextButton(onClick = { controller.hubPage = "layout" }) { androidx.compose.material3.Text("Layout") }
         })
         HubRail(controller, router)
-        ServerStrip(controller, stores, servers, selected, { key ->
-            if (key == selected) router.selectNetwork("") else {
-                router.selectNetwork(key)
-                servers.firstOrNull { stripKey(it) == key }?.let(controller::focusNetwork)
-            }
-        }, pending)
-        ChannelList(
-            controller = controller,
-            stores = stores,
-            selectedNetwork = selected,
-            selectedKey = shown,
-            onRowTap = onRowTap,
-            modifier = Modifier.weight(1f),
-        )
+        val device by controller.appearanceSettings.collectAsState()
+        val config = androidx.compose.ui.platform.LocalConfiguration.current
+        val vertical = device.sidebarsInLandscape && config.screenWidthDp > config.screenHeightDp
+        val strip: @Composable () -> Unit = {
+            ServerStrip(controller, stores, servers, selected, { key ->
+                if (key == selected) router.selectNetwork("") else {
+                    router.selectNetwork(key)
+                    servers.firstOrNull { stripKey(it) == key }?.let(controller::focusNetwork)
+                }
+            }, pending, vertical = vertical)
+        }
+        if (!vertical) strip()
+        androidx.compose.foundation.layout.Row(Modifier.weight(1f)) {
+            if (vertical && device.sidebarLeft) strip()
+            ChannelList(controller, stores, selected, shown, onRowTap, Modifier.weight(1f))
+            if (vertical && !device.sidebarLeft) strip()
+        }
         androidx.compose.foundation.layout.Box(Modifier.padding(bottom = com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset.current)) {
             HubRail(controller, router, footer = true)
         }

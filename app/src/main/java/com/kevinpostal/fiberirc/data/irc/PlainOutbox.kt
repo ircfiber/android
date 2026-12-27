@@ -28,7 +28,7 @@ internal class PlainOutbox(
 
     fun enqueue(b: IrcBuffer, text: String): Boolean {
         if (!client.settings.viaBouncer || b !in joinedBeforeDrop || full || !safe(b) ||
-            !DraftActions.recallable(text) || text.encodeToByteArray().size > 400) return false
+            client.privateService(b.name, text) != null || !DraftActions.recallable(text) || text.encodeToByteArray().size > 400) return false
         val pending = Pending(b, IrcLine(java.time.Instant.now(), client.nick, text, IrcLineKind.MESSAGE,
             send = IrcSendState.Sending), client.nick)
         val id = pending.row.id

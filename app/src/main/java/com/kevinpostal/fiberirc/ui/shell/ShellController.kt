@@ -145,6 +145,9 @@ class ShellController(
 
     var current by mutableStateOf<ShownBuffer?>(null)
         private set
+    // Selection also exists under the hub or a modal. Only a focused transcript consumes push badges.
+    internal var visibleChat by mutableStateOf<BufferKey?>(null)
+    internal val appearanceSettings get() = deviceSettings.settings
 
     /** The thread (parent msgid) shown over the chat, or null; Back returns to the buffer. */
     var thread by mutableStateOf<String?>(null)
@@ -370,7 +373,7 @@ class ShellController(
         current = ShownBuffer(client, buffer, since)
         updateMenuState()
         val k = BufferKey.of(client, buffer)
-        if (userInitiated || !restorePending) sessionPrefs.edit().putString(KEY_LAST_BUFFER, k.string).apply()
+        if (messenger == null && (userInitiated || !restorePending)) sessionPrefs.edit().putString(KEY_LAST_BUFFER, k.string).apply()
         if (buffer.kind != IrcBufferKind.SERVER) shareTargets.noteRecent(k.network, k.buffer)
         scheduleShareTargets()
         refreshMembers()
@@ -847,7 +850,7 @@ class ShellController(
     }
 
     /**
-     * Pins, per-channel settings and highlight words changed on the web (every store but the block list); with
+     * Pins, ignores, per-channel settings and highlight words changed on the web; with
      * [syncing], also networks added or removed there. On failure the last values stay.
      */
     private fun refreshAccount(syncing: Boolean) {

@@ -33,6 +33,21 @@ class AccountParityTest {
         assertNull(guide.step.value)
     }
 
+    @Test fun unsavedTourContinuationIsLocalAndCannotReenrollTheUser() {
+        val guide = WelcomeProgress()
+        val me = Me("one", "user", welcomeTour = buildJsonObject {
+            put("version", 1); put("step", 1); put("status", "pending")
+        })
+        guide.load(me)
+        guide.continueLocally(2, "pending")
+        guide.load(me.copy(prefVersion = 2))
+        assertEquals(2, guide.step.value)
+        guide.continueLocally(7, "completed")
+        assertNull(guide.step.value)
+        guide.open()
+        assertEquals(1, guide.step.value)
+    }
+
     @Test fun invitationAndSettingsLinksCannotCrossOriginsOrConsumeAmbiguousTokens() {
         val site = "https://ircfiber.com"
         assertEquals("locked", AccountLink.parse("$site/invite?token=locked", site)?.token)
@@ -40,6 +55,12 @@ class AccountParityTest {
         assertNull(AccountLink.parse("$site@evil.com/unsubscribe?token=abc", site))
         assertNull(AccountLink.parse("http://ircfiber.com/invite?token=abc", site))
         assertEquals(SettingsRoute.NOTIFICATIONS, settingsRoute("$site/?/settings=notifications", site))
+        assertEquals(SettingsRoute.DISPLAY, settingsRoute("$site/?/settings", site))
+        assertEquals(SettingsRoute.DISPLAY, settingsRoute("$site/?/settings=design", site))
+        assertEquals(SettingsRoute.CHAT, settingsRoute("$site/?/settings=chat", site))
+        assertEquals(SettingsRoute.IRC_ACCOUNT, settingsRoute("$site/?/settings=ircAccount", site))
+        assertEquals(SettingsRoute.SERVICES, settingsRoute("$site/?/settings=services", site))
+        assertNull(settingsRoute("$site/?/settings=services&/settings=account", site))
         assertNull(settingsRoute("https://ircfiber.com.evil.org/?/settings=account", site))
     }
 

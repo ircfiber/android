@@ -6,11 +6,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.api.Me
 import com.kevinpostal.fiberirc.data.api.SiteApi
 import com.kevinpostal.fiberirc.data.api.SiteApiError
-import com.kevinpostal.fiberirc.data.api.confirmPassword
+import com.kevinpostal.fiberirc.data.api.SignInMethods
+import com.kevinpostal.fiberirc.data.api.signInMethods
 import java.util.Date
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,14 +87,32 @@ internal fun EditProfile(api: SiteApi, account: Me, close: () -> Unit, saved: (M
 }
 
 @Composable
-internal fun RenameAccount(api: SiteApi, account: Me, close: () -> Unit, saved: (Me, String) -> Unit) {
+internal fun UsernameChoice(api: SiteApi, settings: com.kevinpostal.fiberirc.data.prefs.AccountSettingsStore) {
+    val pending by settings.usernameChoice.collectAsState()
+    val account = pending ?: return
+    val context = LocalContext.current
+    var keep by remember(account) { mutableStateOf<Boolean?>(null) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text("Your username: ${account.username}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { keep = true }) { Text("Keep") }
+        TextButton(onClick = { keep = false }) { Text("Pick a name") }
+    }
+    keep?.let { keepName ->
+        RenameAccount(api, account, { keep = null }, keepName) { updated, notice ->
+            settings.usernameChosen(updated.id)
+            android.widget.Toast.makeText(context, notice, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+}
+
+@Composable
+internal fun RenameAccount(api: SiteApi, account: Me, close: () -> Unit, keepOnly: Boolean = false, saved: (Me, String) -> Unit) {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     var available by remember { mutableStateOf<String?>(null) }
     var suggestions by remember { mutableStateOf(emptyList<String>()) }
     var error by remember { mutableStateOf<String?>(null) }
-    var proof by remember { mutableStateOf(false) }
-    var password by remember { mutableStateOf("") }
+    var proof by remember { mutableStateOf<Pair<SignInMethods, Boolean>?>(null) }
     var busy by remember { mutableStateOf(false) }
     val free = account.usernameFreeRename
     val allowed = free || account.usernameNextChangeAt <= System.currentTimeMillis()
@@ -129,10 +149,34 @@ internal fun RenameAccount(api: SiteApi, account: Me, close: () -> Unit, saved: 
                 }
             }
             result.fold(onSuccess = { saved(it.first, it.second) }, onFailure = {
-                proof = it == SiteApiError.ReauthRequired; error = it.message
+                error = it.message
+                if (it == SiteApiError.ReauthRequired) api.signInMethods().fold(
+                    onSuccess = { methods -> proof = methods to keep },
+                    onFailure = { failure -> error = failure.message ?: "Couldn’t load sign-in methods. Try again." },
+                )
             })
             busy = false
         }
+    }
+    proof?.let { (methods, keep) ->
+        AccountProof(api, methods, onCancel = { proof = null }, onConfirmed = {
+            proof = null
+            error = null
+            submit(keep)
+        })
+        return
+    }
+    if (keepOnly) {
+        AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("Keep ${account.username}?") },
+            text = {
+                Column {
+                    Text("Keeping this name ends your free username change.")
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = { TextButton(enabled = free && !busy, onClick = { submit(true) }) { Text("Keep") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = close) { Text("Cancel") } })
+        return
     }
     AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("Change username") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -144,19 +188,8 @@ internal fun RenameAccount(api: SiteApi, account: Me, close: () -> Unit, saved: 
             for (candidate in suggestions) TextButton(onClick = { name = candidate }, enabled = !busy) { Text(candidate) }
             if (free) TextButton(onClick = { submit(true) }, enabled = !busy) { Text("Keep ${account.username}") }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (proof) {
-                OutlinedTextField(password, { password = it }, visualTransformation = PasswordVisualTransformation(),
-                    label = { Text("Confirm account password") }, singleLine = true, enabled = !busy)
-                TextButton(enabled = !busy && password.isNotEmpty(), onClick = {
-                    busy = true
-                    scope.launch {
-                        api.confirmPassword(password).fold(onSuccess = { proof = false; error = null }, onFailure = { error = it.message })
-                        password = ""; busy = false
-                    }
-                }) { Text("Confirm it’s you") }
-            }
         }
-    }, confirmButton = { TextButton(onClick = { submit(false) }, enabled = !busy && !proof && available == name.trim()) {
+    }, confirmButton = { TextButton(onClick = { submit(false) }, enabled = !busy && available == name.trim()) {
         Text(if (available == null) "Change" else "Change to $available")
     } }, dismissButton = { TextButton(onClick = close, enabled = !busy) { Text("Cancel") } })
 }

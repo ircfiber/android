@@ -172,7 +172,12 @@ class IrcClient(
         (!settings.viaBouncer || upstreamConnected && attachSynced)
 
     fun serviceIdentity(name: String, host: String): Boolean = name.lowercase() in SERVICE_NAMES ||
-        services?.pins?.values?.any { it.nick.equals(name, true) || host.isNotEmpty() && it.host.equals(host, true) } == true
+        services?.let { config ->
+            config.pins.any { (key, pin) ->
+                if (key == "groupserv") config.trusted(key) != null && pin.nick.equals(name, true)
+                else pin.nick.equals(name, true) || host.isNotEmpty() && pin.host.equals(host, true)
+            }
+        } == true
 
     fun canModerate(b: IrcBuffer, target: IrcMember): Boolean {
         if (!activeChannel(b) || target.nick.equals(nick, true) || serviceIdentity(target.nick, target.host)) return false
@@ -518,7 +523,7 @@ class IrcClient(
     fun markRead(b: IrcBuffer) {
         // Newest chat row (events like JOIN carry the local clock and would post-date replayed history).
         val marker = b.lines.lastOrNull { isChat(it) }?.time ?: run {
-            if (b.kind != IrcBufferKind.SERVER && !b.historyExhausted) return
+            if (b.kind != IrcBufferKind.SERVER && (!b.historyExhausted || b.historyDenied)) return
             if (b.unreadCount != 0 || b.highlightCount != 0) {
                 b.unreadCount = 0
                 b.highlightCount = 0
@@ -662,7 +667,7 @@ class IrcClient(
      * replay, with `batch`, while connected, no page in flight, and older rows left.
      */
     fun canRequestOlderHistory(b: IrcBuffer): Boolean =
-        b.kind != IrcBufferKind.SERVER && !b.historyLoading && !b.historyExhausted && state == IrcState.CONNECTED &&
+        b.kind != IrcBufferKind.SERVER && !b.historyLoading && !b.historyExhausted && !b.historyDenied && state == IrcState.CONNECTED &&
             attachSynced && settings.viaBouncer && _capsAcked.contains("batch")
 
     /**
@@ -681,6 +686,8 @@ class IrcClient(
         } else {
             send("CHATHISTORY", listOf("LATEST", b.name, "*", "$HISTORY_PAGE_SIZE"))
         }
+        b.historyLatest = oldest == null
+        b.historyDenied = false
         b.historyFailed = false
         b.historyLoading = true
         notify { it.onBufferUpdated(this, b) }
@@ -718,7 +725,7 @@ class IrcClient(
      * `highlightCount` = those [isHighlight] accepts (none in a muted buffer).
      */
     fun recomputeUnread(b: IrcBuffer) {
-        if (!b.historyExhausted && b.lines.none { isChat(it) }) return
+        if ((!b.historyExhausted || b.historyDenied) && b.lines.none { isChat(it) }) return
         var unread = 0
         var highlights = 0
         val muted = isMuted(b)
@@ -872,15 +879,26 @@ class IrcClient(
     fun channelOperator(b: IrcBuffer) = activeChannel(b) && b.namesComplete &&
         b.member(nick)?.prefixes?.any { it in "~&@" } == true
 
+    // The menu needs advertised support. Explicit /rename can ask an unadvertised server,
+    // but still needs current channel operator rights and safe parameters.
     fun renameChannel(oldName: String, newName: String, reason: String): Boolean {
-        val b = buffer(oldName) ?: return false
-        if (!channelOperator(b) || !supportsCommand("draft/channel-rename") || newName.length < 2 ||
-            newName.first() != oldName.first() || newName.equals(oldName, true) ||
-            newName.any { it.isWhitespace() || it.isISOControl() || it in ",:" } ||
-            newName.toByteArray().size > (isupport["CHANNELLEN"]?.toIntOrNull() ?: 50) ||
-            reason.any { it.isISOControl() } || reason.toByteArray().size + oldName.length + newName.length > 480) return false
-        send("RENAME", if (reason.isBlank()) listOf(oldName, newName) else listOf(oldName, newName, reason))
+        if (!supportsCommand("draft/channel-rename") || !canRequestRename(oldName, newName, reason)) return false
+        sendRename(oldName, newName, reason)
         return true
+    }
+
+    internal fun canRequestRename(oldName: String, newName: String, reason: String): Boolean {
+        val b = buffer(oldName) ?: return false
+        if (!channelOperator(b) || newName.length < 2 || newName.first() != oldName.first() ||
+            newName.equals(oldName, true) || newName.any { it.isWhitespace() || it.isISOControl() || it in ",:" } ||
+            reason.any { it.isISOControl() }) return false
+        val nameBytes = newName.toByteArray().size
+        return nameBytes <= (isupport["CHANNELLEN"]?.toIntOrNull() ?: 50) &&
+            reason.toByteArray().size + oldName.toByteArray().size + nameBytes <= 480
+    }
+
+    private fun sendRename(oldName: String, newName: String, reason: String) {
+        send("RENAME", if (reason.isBlank()) listOf(oldName, newName) else listOf(oldName, newName, reason))
     }
 
     fun setChannelMetadata(b: IrcBuffer, key: String, value: String): Boolean {
@@ -963,6 +981,26 @@ class IrcClient(
         }
     }
 
+    /** A private command is one immediate write, never an echo, split, retry or reconnect-queue entry. */
+    internal fun sendPrivateService(target: String, body: String, notice: Boolean = false): String? {
+        val kind = privateService(target, body) ?: return "Check the service and command."
+        if (kind == "memoserv" && requiresMemoReview(body))
+            return "Use /ms SENDGROUP !group or /ms SENDOPS #channel to review this audience before sending."
+        val config = services
+        val pin = config?.trusted(kind)
+        if (config == null || pin == null || !target.substringBefore('@').equals(pin.nick, true) ||
+            '@' in target && !target.substringAfter('@').equals(config.server, true) || !isValidNick(pin.nick) ||
+            config.server.any { it <= ' ' || it in ",@:" || it.isISOControl() }) {
+            return "Approve the service identity in Settings → Services first."
+        }
+        if (state != IrcState.CONNECTED || settings.viaBouncer && !upstreamConnected || lockDecision(pin.nick) != IrcLockDecision.OFF)
+            return "Service command not sent. Check the connection and encryption lock."
+        if (body.any { it == '\r' || it == '\n' || it == '\u0000' }) return "Send one service command at a time."
+        val line = IrcMessage.line(command = if (notice) "NOTICE" else "PRIVMSG", params = listOf("${pin.nick}@${config.server}", body))
+        if (line.toByteArray().size > 510) return "Service command is too long."
+        return if (transport.trySend(line)) null else "Service command not sent. Check the connection."
+    }
+
     private fun sendInputLine(text: String, buffer: IrcBuffer, replyTo: String?, editOf: String?) {
         if (!text.startsWith("/") || text.startsWith("//")) {
             val msg = if (text.startsWith("//")) text.substring(1) else text
@@ -1026,7 +1064,7 @@ class IrcClient(
                     "say" -> sendMessage(arg, buffer, action = false, replyTo = replyTo, editOf = editOf)
                     "slap" -> sendMessage("slaps $arg around a bit with a large trout", buffer, action = true)
                     "setname" -> send("SETNAME", listOf(arg))
-                    "rename" -> renameChannel(words[0], words[1], words.drop(2).joinToString(" "))
+                    "rename" -> sendRename(words[0], words[1], command.renameReason)
                     "umode" -> send("MODE", listOf(nick) + words)
                     "monitor" -> monitorCommand(command, buffer)
                     "back" -> send("AWAY", emptyList())
@@ -1050,9 +1088,12 @@ class IrcClient(
             }
             "quit" -> disconnect(arg.ifEmpty { "FiberIRC" })
             "raw" -> {
-                if (arg.isEmpty()) return appendError("Usage: /raw line", buffer)
+                command.problem(this, buffer)?.let { return appendError(it, buffer) }
                 // A raw PRIVMSG/NOTICE is a message like any other: its target's lock decides, never the raw path.
                 val raw = IrcMessage.parse(arg, clock())
+                if (raw != null && privateWireTarget(raw)) {
+                    return appendError("Use the verified service chat or service controls for private commands.", buffer)
+                }
                 if (raw != null && (raw.command == "PRIVMSG" || raw.command == "NOTICE") && raw.params.size >= 2) {
                     val target = raw.params[0]
                     when (routeDecision(target)) {
@@ -1116,6 +1157,10 @@ class IrcClient(
                 if (state != IrcState.CONNECTED) return appendError("Not connected", buffer)
                 val target = words[0]
                 val noticeText = words.drop(1).joinToString(" ")
+                if (privateService(target, noticeText) != null) {
+                    sendPrivateService(target, noticeText, notice = true)?.let { appendError(it, buffer) }
+                    return
+                }
                 val shown = buffer(target) ?: buffer
                 when (routeDecision(target)) {
                     null -> appendError(MULTI_TARGET_ERROR, buffer)
@@ -1154,6 +1199,11 @@ class IrcClient(
     ) {
         if (state != IrcState.CONNECTED) {
             appendError("Not connected", buffer)
+            return
+        }
+        if (buffer.kind == IrcBufferKind.QUERY && privateService(buffer.name, text) != null) {
+            if (action || editOf != null || replyTo != null) return appendError("Use a plain service command.", buffer)
+            sendPrivateService(buffer.name, text)?.let { appendError(it, buffer) }
             return
         }
         val outgoing = outgoingText(text, buffer)
@@ -2259,7 +2309,10 @@ class IrcClient(
             h.buffer.historyLoading = false
             // Only an empty page proves there is nothing older. A full page that dedupes away (`LATEST` overlapping
             // the attach replay) still leaves `BEFORE <oldest>` to walk.
-            if (h.lines.isEmpty() && h.encrypted.isEmpty()) h.buffer.historyExhausted = true
+            if (h.lines.isEmpty() && h.encrypted.isEmpty()) {
+                h.buffer.historyExhausted = true
+                if (h.buffer.historyLatest && h.buffer.lines.none { isChat(it) }) recomputeUnread(h.buffer)
+            }
             submitHistory(h, inserted)
             notifyHistory(h.buffer, inserted.size)
         }
@@ -2281,11 +2334,17 @@ class IrcClient(
         rows.forEach { collectRetained(it, page) }
         val inserted = b.insertHistoryRows(page.lines)
         submitHistory(page, inserted)
-        if (inserted.isNotEmpty()) notify { it.onBufferUpdated(this, b) }
+        if (rows.isEmpty() && b.lines.none { isChat(it) }) {
+            b.historyDenied = false
+            b.historyExhausted = true
+            recomputeUnread(b)
+        }
+        if (inserted.isNotEmpty() || rows.isEmpty()) notify { it.onBufferUpdated(this, b) }
     }
 
     private fun collectRetained(m: IrcMessage, page: PendingHistory) {
         val sender = m.nick ?: "server"
+        if (isOwn(sender) && privateService(m.params[0], m.params[1]) != null) return
         if (hooks != null && E2eeWire.isEncrypted(m.params[1])) {
             val (line, cipher) = encryptedRow(m, sender, live = false)
             page.encrypted.add(cipher)
@@ -2316,7 +2375,7 @@ class IrcClient(
         b.historyLoading = false
         Log.i(TAG, "CHATHISTORY failed: ${p[1]}")
         b.historyFailed = p[1] == "MESSAGE_ERROR"
-        if (!b.historyFailed) b.historyExhausted = true
+        b.historyDenied = !b.historyFailed
         notifyHistory(b, 0)
     }
 
@@ -2415,6 +2474,7 @@ class IrcClient(
         if (p.size < 2) return
         val target = p[0]
         val text = p[1]
+        if (isOwn(m.nick) && privateService(target, text) != null) return
         val sender = m.nick ?: "server"
         val notice = m.command == "NOTICE"
         val fromServer = m.prefix == null || (m.user == null && m.prefix.contains('.'))
@@ -3206,7 +3266,7 @@ class IrcClient(
                 b.arrivals++
                 if (highlight) b.mentionArrivals++
             }
-            if (b.onScreen && b.foregroundTail && isAppActive() && autoMarksRead(b)) {
+            if (b.onScreen && b.foregroundTail && !b.deferReadUntilRendered && isAppActive() && autoMarksRead(b)) {
                 markRead(b)
             } else if (marker == null || line.time > marker) {
                 b.unreadCount += 1
@@ -3298,6 +3358,7 @@ class IrcClient(
             }
         }
         for (b in _buffers.toTypedArray()) {
+            b.historyDenied = false
             if (b.historyLoading) {
                 b.historyLoading = false
                 notifyHistory(b, 0)

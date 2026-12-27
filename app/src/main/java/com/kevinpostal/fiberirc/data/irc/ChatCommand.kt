@@ -7,6 +7,7 @@ internal class ChatCommand private constructor(val name: String, val arg: String
     val remove get() = first == "-r"
     val targets get() = (if (remove) words.drop(1) else words).distinctBy { it.lowercase() }
     val role get() = roles[name]
+    val renameReason get() = if (words.size <= 2) "" else words.subList(2, words.size).joinToString(" ")
     val explicitChannel get() = first.startsWith('#') || first.startsWith('&')
     val mask get() = first.contains('!') && first.contains('@')
 
@@ -25,7 +26,7 @@ internal class ChatCommand private constructor(val name: String, val arg: String
             "op", "deop", "voice", "devoice" -> n in 1..12 && words.all(IrcClient::isValidNick)
             "kick", "kickban" -> IrcClient.isValidNick(first)
             "ban", "unban" -> n == 1 && (IrcClient.isValidNick(first) || mask && first.none { it in ",:" })
-            "rename" -> n >= 2 && explicitChannel && words[1].startsWith('#') && words.take(2).none { ',' in it }
+            "rename" -> n >= 2 && explicitChannel && words[1].startsWith(first.first()) && words.take(2).none { ',' in it }
             "access", "aop", "avoice", "halfop", "sop" -> (name == "access" && !remove || targets.isNotEmpty()) &&
                 targets.all { IrcClient.isValidNick(it) && !it.startsWith('-') }
             "monitor" -> when (first.uppercase()) {
@@ -54,7 +55,8 @@ internal class ChatCommand private constructor(val name: String, val arg: String
         return when {
             role != null && client.services?.trusted("chanserv") == null -> "Verified ChanServ unavailable."
             name == "setname" && !client.supportsCommand("setname") -> "SETNAME isn't available."
-            name == "rename" && (!client.supportsCommand("draft/channel-rename") || client.buffer(first)?.let(client::activeChannel) != true) -> "Channel rename isn't available."
+            name == "rename" && !client.canRequestRename(first, words[1], renameReason) ->
+                "Check the channel names, reason and your operator access."
             name == "monitor" && client.monitorLimit == null -> "MONITOR isn't available."
             name == "cycle" && !explicitChannel && b.kind != IrcBufferKind.CHANNEL -> "Usage: /cycle #channel [key]"
             name in setOf("say", "me", "slap", "gif") && b.kind == IrcBufferKind.SERVER -> "Choose a chat first."
@@ -94,8 +96,14 @@ internal class ChatCommand private constructor(val name: String, val arg: String
         }
         fun parse(text: String): ChatCommand? {
             if (!text.startsWith('/') || text.startsWith("//")) return null
-            val name = text.substring(1).substringBefore(' ').lowercase()
-            return ChatCommand(aliases[name] ?: name, text.substringAfter(' ', "").trim())
+            val body = text.substring(1).trimEnd(' ')
+            val verb = body.substringBefore(' ')
+            val name = verb.lowercase()
+            val canonical = aliases[name] ?: name
+            if (canonical !in syntax && verb.isNotEmpty() && verb.all { it in 'A'..'Z' || it in 'a'..'z' }) {
+                return ChatCommand("raw", body)
+            }
+            return ChatCommand(canonical, body.substringAfter(' ', "").trim())
         }
     }
 }

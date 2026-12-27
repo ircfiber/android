@@ -225,6 +225,7 @@ fun ComposerBar(
     selectedSuggestion: Int? = null,
     onPickSuggestion: (CompletionSuggestion) -> Unit = { onValueChange(applyCompletion(value, it.replaceRange, it.insertText)) },
     showSuggestions: Boolean = true,
+    privateInput: Boolean = false,
     onInputFocusChange: (Boolean) -> Unit = {},
     onStyleChange: ((ComposeStyle) -> Unit)? = null,
     onStyleClick: (() -> Unit)? = null,
@@ -277,7 +278,9 @@ fun ComposerBar(
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val fieldScroll = rememberScrollState()
     val caretInView = remember { BringIntoViewRequester() }
-    val spelling = rememberComposerSpellChecker(value.text, enabled = fieldOverlay == null)
+    // System spelling providers receive the full text, not just words that end up underlined.
+    val privateText = privateInput || ComposerSend.hasCommandLine(value.text)
+    val spelling = rememberComposerSpellChecker(if (privateText) "" else value.text, enabled = fieldOverlay == null && !privateText)
     val misspelled = ComposerSpelling.current(spelling.checked, value.text, spelling.misses)
     val underlined = ComposerSpelling.visible(misspelled, value, focused)
     val maxFieldHeight = with(LocalDensity.current) { lineHeight.toDp() } * 5
@@ -324,7 +327,8 @@ fun ComposerBar(
                     minLines = 1,
                     keyboardOptions = KeyboardOptions(
                         capitalization = if (autoCapitalization) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
-                        keyboardType = KeyboardType.Text,
+                        keyboardType = if (privateInput) KeyboardType.Password else KeyboardType.Text,
+                        autoCorrectEnabled = !privateText,
                         imeAction = ImeAction.Send,
                     ),
                     keyboardActions = KeyboardActions(onSend = { send() }),

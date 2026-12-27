@@ -62,7 +62,8 @@ class ChatDisplayTest {
 
     @Test
     fun modeGlyph() {
-        assertEquals("@", ModeGlyph.glyph("@+", ModeIndicator.SYMBOLS))
+        assertEquals("@+", ModeGlyph.glyph("@+", ModeIndicator.SYMBOLS))
+        assertEquals("*~@+", ModeGlyph.glyph("*~@+", ModeIndicator.SYMBOLS))
         assertEquals("•", ModeGlyph.glyph("+", ModeIndicator.DOTS))
         assertNull(ModeGlyph.glyph("@", ModeIndicator.HIDDEN))
         assertNull(ModeGlyph.glyph("", ModeIndicator.SYMBOLS))

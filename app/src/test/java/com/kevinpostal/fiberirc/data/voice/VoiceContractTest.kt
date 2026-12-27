@@ -15,6 +15,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceContractTest {
+    @Test
+    fun participantLookupRequiresTheExactSessionAndRejectsAmbiguity() {
+        fun decode(rows: String, target: String? = null) =
+            VoiceContract.participantNicks(SiteJson.parseToJsonElement("""{"participants":[$rows]}"""), target)
+        val first = """{"sessionId":"one","nick":"Renamed"}"""
+        val second = """{"sessionId":"two","nick":"Other"}"""
+        assertEquals(mapOf("one" to "Renamed"), decode(first, "one"))
+        assertTrue(decode(first, "two").isEmpty())
+        assertTrue(decode("$first,$second", "one").isEmpty())
+        assertTrue(decode("$first,$first").isEmpty())
+        assertTrue(decode("""$first,{"sessionId":"two","nick":true}""").isEmpty())
+    }
     private fun fixture(): JsonObject {
         val stream = checkNotNull(javaClass.classLoader!!.getResourceAsStream("voice-v1.json"))
         return SiteJson.parseToJsonElement(stream.bufferedReader().use { it.readText() }).jsonObject

@@ -5,6 +5,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.api.SiteApi
@@ -40,23 +43,42 @@ internal fun GettingStarted(api: SiteApi, progress: WelcomeProgress, onNetwork: 
             catch (_: Exception) { failed = next to status } finally { saving = false }
         }
     }
-    AlertDialog(onDismissRequest = { if (!saving) progress.dismiss() },
-        title = { Text("${index + 1} of ${guide.size} · $title") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    var collapsed by remember(progress) { mutableStateOf(false) }
+    Popup(alignment = Alignment.TopEnd, properties = PopupProperties(focusable = false, dismissOnClickOutside = false)) {
+        Surface(Modifier.safeDrawingPadding().padding(8.dp).widthIn(max = 360.dp).heightIn(max = 330.dp),
+            shape = MaterialTheme.shapes.large, tonalElevation = 6.dp, shadowElevation = 8.dp) {
+            if (collapsed) {
+                TextButton(onClick = { collapsed = false }) { Text("Resume tour · ${index + 1}/${guide.size}") }
+                return@Surface
+            }
+            Column(Modifier.verticalScroll(key(index) { rememberScrollState() }).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${index + 1} of ${guide.size} · $title", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { collapsed = true }) { Text("Minimize") }
+            }
             Text(text)
+            if (index in 1..2) Text("Open the sidebar to see your networks and chats. Minimize this guide to explore.")
             if (index == 1 || index == 7) TextButton(enabled = !saving, onClick = { progress.dismiss(); onNetwork() }) { Text("Add network") }
             if (index == 5) TextButton(enabled = !saving, onClick = { progress.dismiss(); onVoice() }) { Text("Open Voice") }
             if (index == 6 && onEncryption != null) TextButton(enabled = !saving, onClick = { progress.dismiss(); onEncryption() }) { Text("Encryption settings") }
             failed?.let { (step, status) ->
                 Text("Couldn’t save your progress.", color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = { advance(step, status) }) { Text("Retry") }
-                TextButton(onClick = progress::dismiss) { Text("Close without saving") }
+                TextButton(onClick = { failed = null; progress.continueLocally(step, status) }) { Text("Continue without saving") }
             }
-            if (index < guide.lastIndex) TextButton(enabled = !saving, onClick = { advance(index, "skipped") }) { Text("Skip tour") }
-        } },
-        dismissButton = { if (index > 0) TextButton(enabled = !saving, onClick = { advance(index - 1) }) { Text("Back") } },
-        confirmButton = { Button(enabled = !saving, onClick = {
-            if (index == guide.lastIndex) advance(index, "completed") else advance(index + 1)
-        }) { Text(if (saving) "Saving…" else if (index == guide.lastIndex) "Done" else "Next") } },
-    )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (index > 0) TextButton(enabled = !saving, onClick = { advance(index - 1) }) { Text("Back") }
+                Button(enabled = !saving, onClick = {
+                    if (index == guide.lastIndex) advance(index, "completed") else advance(index + 1)
+                }) { Text(if (saving) "Saving…" else if (index == guide.lastIndex) "Done" else "Next") }
+            }
+            if (index > 0) TextButton(enabled = !saving, onClick = { advance(0) }) { Text("Restart tour") }
+            if (index < guide.lastIndex) {
+                TextButton(enabled = !saving, onClick = { advance(index + 1) }) { Text("Skip step") }
+                TextButton(enabled = !saving, onClick = { advance(index, "skipped") }) { Text("Skip tour") }
+            }
+            }
+        }
+    }
 }

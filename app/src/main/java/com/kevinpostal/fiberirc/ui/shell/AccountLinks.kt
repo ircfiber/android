@@ -28,8 +28,12 @@ internal fun settingsRoute(text: String, site: String): SettingsRoute? {
     val base = site.toHttpUrlOrNull() ?: return null
     if (uri.host != base.host || uri.scheme != base.scheme || uri.port != base.port || uri.encodedPath != "/" ||
         uri.username.isNotEmpty() || uri.password.isNotEmpty() || uri.fragment != null) return null
-    val key = uri.queryParameter("/settings") ?: return null
-    return when (key) {
+    if (uri.querySize == 0 || uri.queryParameterName(0) != "/settings" || uri.queryParameterValues("/settings").size != 1) return null
+    return when (uri.queryParameterValue(0)) {
+        null, "design" -> SettingsRoute.DISPLAY
+        "services" -> SettingsRoute.SERVICES
+        "ircAccount" -> SettingsRoute.IRC_ACCOUNT
+        "chat" -> SettingsRoute.CHAT
         "account" -> SettingsRoute.ACCOUNT
         "sessions" -> SettingsRoute.SESSIONS
         "devices" -> SettingsRoute.DEVICES
@@ -38,7 +42,7 @@ internal fun settingsRoute(text: String, site: String): SettingsRoute? {
         "messenger" -> SettingsRoute.MESSENGER
         "encryption" -> SettingsRoute.ENCRYPTION
         "bouncer" -> SettingsRoute.BOUNCER
-        "appearance", "display", "chat", "privacy", "sidebar" -> SettingsRoute.DISPLAY
+        "appearance", "display", "privacy", "sidebar" -> SettingsRoute.DISPLAY
         "ignore", "blocked" -> SettingsRoute.BLOCKED
         else -> null
     }

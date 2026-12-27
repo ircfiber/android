@@ -1,6 +1,9 @@
 package com.kevinpostal.fiberirc.data.e2ee
 
 import com.kevinpostal.fiberirc.data.api.SiteApi
+import com.kevinpostal.fiberirc.data.irc.IrcBuffer
+import com.kevinpostal.fiberirc.data.irc.IrcClient
+import com.kevinpostal.fiberirc.data.irc.IrcLockDecision
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -23,8 +26,41 @@ suspend fun E2eeService.setDefaults(defaults: E2eeDefaults): E2eeStatus =
 suspend fun E2eeService.audience(networkId: String, channel: String): E2eeAudience =
     E2eeAudience.of(request(E2eeOp.GetAudience, args { put("networkId", networkId); put("channel", channel) }))
 
-suspend fun E2eeService.setAudience(networkId: String, channel: String, audience: E2eeAudience) {
-    request(E2eeOp.SetAudience, args { put("networkId", networkId); put("channel", channel); put("audience", audience.toJson()) })
+/** A single picker/card session. A reconnect, lock change or different account invalidates it. */
+internal class ReaderSelection(
+    private val service: E2eeService,
+    private val client: IrcClient,
+    private val buffer: IrcBuffer,
+) {
+    private val network = client.settings.networkId
+    private val channel = buffer.name
+    private val epoch = client.connectionEpoch
+    private val generation = (service.state.value as? E2eeServiceState.Running)?.generation
+
+    private fun checkScope() {
+        val running = service.state.value as? E2eeServiceState.Running
+        check(running != null && running.generation == generation && !running.status.ktAlarm &&
+            client.settings.networkId == network && client.connectionEpoch == epoch && buffer.name == channel &&
+            client.activeChannel(buffer) && client.lockDecision(channel) == IrcLockDecision.ENCRYPT)
+    }
+
+    suspend fun read(): AudienceSnapshot {
+        checkScope()
+        val result = service.request(E2eeOp.GetAudience, args {
+            put("networkId", network); put("channel", channel); put("includeReaders", true)
+        })
+        checkScope()
+        return checkNotNull(AudienceSnapshot.parse(result, buffer.members, client.nick, checkNotNull(service.username)))
+    }
+
+    suspend fun save(previous: AudienceSnapshot, chosen: E2eeAudience) {
+        check(read() == previous)
+        if (chosen == previous.audience) return
+        service.request(E2eeOp.SetAudience, args {
+            put("networkId", network); put("channel", channel); put("audience", chosen.toJson())
+        })
+        check(read().audience == chosen)
+    }
 }
 
 suspend fun E2eeService.listDevices(): List<E2eeDevice> = E2eeDevice.list(request(E2eeOp.ListDevices))

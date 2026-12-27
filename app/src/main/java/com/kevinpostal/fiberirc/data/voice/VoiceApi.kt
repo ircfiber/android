@@ -40,6 +40,9 @@ class VoiceApi(private val site: SiteApi, val instanceId: String, private val is
         return value
     }
     suspend fun snapshot() = VoiceContract.decodeSnapshot(request("GET"))
+    suspend fun participantNicks(roomId: String, sessionId: String?) = VoiceContract.participantNicks(
+        request("GET", "rooms", roomId, "participant-nicks",
+            query = if (sessionId == null) emptyMap() else mapOf("sessionId" to sessionId)), sessionId)
     suspend fun join(roomId: String, replacing: String?, requestId: String = UUID.randomUUID().toString(), current: () -> Unit = {}): VoiceJoin {
         val v = request("POST", "sessions", body = buildJsonObject {
             put("roomId", roomId); put("clientInstanceId", instanceId); put("requestId", requestId)

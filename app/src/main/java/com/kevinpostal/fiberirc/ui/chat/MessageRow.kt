@@ -422,7 +422,10 @@ private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, em
     val plain: String
     when (line.kind) {
         IrcLineKind.MESSAGE, IrcLineKind.NOTICE -> {
-            if (!style.separateNickLine && sender.isNotEmpty()) s.appendSender(sender, " ", member, style)
+            if (!style.separateNickLine && sender.isNotEmpty()) {
+                s.appendSender(sender, " ", member, style)
+                links += BodyLink(0, s.length - 1, nick = sender)
+            }
             val color = if (line.kind == IrcLineKind.NOTICE) serverLogColor(line.serverLogTag, c) ?: c.noticeText else c.chatText
             appendChat(color)
             plain = if (line.redacted) "(message deleted)" else EncryptedRowText.placeholder(line) ?: IrcFormatting.strip(line.text)
@@ -430,6 +433,7 @@ private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, em
         IrcLineKind.ACTION -> {
             s.append("* ", SpanStyle(color = c.textTertiary, fontSize = regularSize))
             s.appendSender(sender, " ", member, style)
+            if (sender.isNotEmpty()) links += BodyLink(2, s.length - 1, nick = sender)
             appendChat(c.chatText)
             plain = if (line.redacted) "(message deleted)" else EncryptedRowText.placeholder(line) ?: IrcFormatting.strip(line.text)
         }
@@ -480,6 +484,7 @@ private class BodyHit {
     var layout: TextLayoutResult? = null
     var origin = Offset.Zero
     var reply = Rect.Zero
+    var author = Rect.Zero
 }
 
 /**
@@ -598,6 +603,7 @@ fun MessageRow(
             }
             .pointerInput(Unit) {
                 fun linkAt(pos: Offset): BodyLink? {
+                    if (hit.author.contains(pos)) return BodyLink(0, 0, nick = currentLine.sender)
                     val layout = hit.layout ?: return null
                     val local = pos - hit.origin
                     if (local.x < -tapSlop || local.y < -tapSlop) return null
@@ -633,11 +639,12 @@ fun MessageRow(
                         val nick = l.sender
                         val chatKind = l.kind == IrcLineKind.MESSAGE || l.kind == IrcLineKind.ACTION ||
                             l.kind == IrcLineKind.NOTICE
-                        if (!nick.isNullOrEmpty() && chatKind) currentCallbacks.onReplyToSender(nick)
+                        if (!nick.isNullOrEmpty() && ' ' !in nick && chatKind) currentCallbacks.onReplyToSender(nick)
                     },
                     onLongPress = { pos ->
-                        val url = (linkAt(pos)?.link as? ChatLink.Url)?.url
-                        currentCallbacks.onLongPress(currentLine, url, false)
+                        val span = linkAt(pos)
+                        if (span?.nick != null) activate(span)
+                        else currentCallbacks.onLongPress(currentLine, (span?.link as? ChatLink.Url)?.url, false)
                     },
                 )
             }
@@ -648,6 +655,7 @@ fun MessageRow(
                     val name = bl.label ?: if (expanded) "Show less" else "Show more"
                     CustomAccessibilityAction(name) { activate(bl); true }
                 }.toMutableList()
+                if (showsAuthor) actions += CustomAccessibilityAction("Open $sender") { callbacks.onNickname(line, sender); true }
                 line.replyTo?.let { parent ->
                     actions += CustomAccessibilityAction("Open Thread") { callbacks.onOpenThread(parent); true }
                 }
@@ -738,6 +746,8 @@ fun MessageRow(
         val height = ceil((bottom + Grid.unit.toPx())).toInt()
 
         hit.origin = Offset(textX.toFloat(), bodyY.toFloat())
+        hit.author = if (authorP == null) Rect.Zero else Rect(textX.toFloat(), authorY.toFloat(),
+            (textX + authorP.width).toFloat(), (authorY + authorP.height).toFloat())
         hit.reply = if (replyP != null) Rect(0f, replyY.toFloat(), replyP.width.toFloat(), replyY + replyP.height.toFloat()) else Rect.Zero
 
         layout(width, height) {

@@ -89,7 +89,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /** Every Settings screen, for [SettingsFlow]'s back stack. */
-enum class SettingsRoute { ROOT, ACCOUNT, CHANGE_PASSWORD, SESSIONS, DEVICES, BOUNCER, THIS_DEVICE, DISPLAY, NOTIFICATIONS, HIGHLIGHTS, BLOCKED, ENCRYPTION, SERVICES, IRC_ACCOUNT, MESSENGER }
+enum class SettingsRoute { ROOT, ACCOUNT, CHANGE_PASSWORD, SESSIONS, DEVICES, BOUNCER, THIS_DEVICE, DISPLAY, CHAT, NOTIFICATIONS, HIGHLIGHTS, BLOCKED, ENCRYPTION, SERVICES, IRC_ACCOUNT, MESSENGER }
 
 /**
  * Gear → Settings as one self-contained flow: the root list and every screen it pushes, with Back popping
@@ -132,14 +132,16 @@ fun SettingsFlow(
         SettingsRoute.CHANGE_PASSWORD -> ChangePasswordScreen(api, baseUrl, openLinksInApp(), onBack = pop)
         SettingsRoute.SESSIONS -> LoginSessionsScreen(api, onDevices = { push(SettingsRoute.DEVICES) }, onBack = pop)
         SettingsRoute.DEVICES -> DevicesScreen(api, { me ->
+            accountSettings.clientProfile?.replaceFromServer(me)
             accountSettings.load(me)
             notificationPrefs.load(me)
             notificationPolicy.load(me)
         }, onBack = pop)
-        SettingsRoute.BOUNCER -> BouncerScreen(api, onBack = pop, manager = manager)
+        SettingsRoute.BOUNCER -> BouncerScreen(api, onBack = pop, manager = manager, startSection = section)
         SettingsRoute.SERVICES, SettingsRoute.IRC_ACCOUNT -> ServicesScreen(api, manager, stack.last() == SettingsRoute.IRC_ACCOUNT, pop)
         SettingsRoute.THIS_DEVICE -> ThisDeviceScreen(api, onBack = pop)
         SettingsRoute.DISPLAY -> DisplaySettingsScreen(displaySettings, accountSettings, deviceSettings, onBack = pop, startSection = section)
+        SettingsRoute.CHAT -> DisplaySettingsScreen(displaySettings, accountSettings, deviceSettings, onBack = pop, startSection = "Chat & embeds")
         SettingsRoute.NOTIFICATIONS -> if (policyView != null) {
             val highlightWords by accountSettings.highlightWords.collectAsStateWithLifecycle()
             NotificationPolicyScreen(
@@ -195,6 +197,7 @@ private enum class Destination(val title: String, val icon: ImageVector, val rou
 
 private enum class FooterItem(val title: String, val icon: ImageVector?) {
     GETTING_STARTED("Getting started", Icons.AutoMirrored.Filled.HelpOutline),
+    SHORTCUTS("Keyboard shortcuts and commands", Icons.AutoMirrored.Filled.HelpOutline),
     SUPPORT("Help & Feedback", Icons.AutoMirrored.Filled.HelpOutline),
     FUND("Community fund", Icons.AutoMirrored.Filled.Article),
     TERMS("Terms of Use", Icons.AutoMirrored.Filled.Article),
@@ -227,8 +230,9 @@ private val displaySearch = listOf(
     "Appearance" to "Theme Original Light Gruvbox Monokai Dracula mIRC", "Language" to "Display language Automatic",
     "Text size" to "Font scale reset", "Message layout" to "Inline Separate Compact Comfortable",
     "Messages" to "Timestamps grouping avatars member prefixes format colours monospace mode indicators",
-    "Chat & embeds" to "Images videos uploads autoplay pastes typing trackers blur privacy",
-    "Typing & presence" to "Idle away preview size sidebar tooltips device defaults",
+    "Chat & embeds" to "Live messages update frequency speed images videos uploads autoplay pastes typing trackers blur privacy",
+    "Typing & presence" to "Idle away preview size sidebar tooltips device defaults unread section reset hub layout",
+    "Device" to "Liquid glass server icons hub controls landscape sidebar left",
     "Local history" to "Scrollback 24 hours preload", "Seasonal cards" to "Holiday themes", "Photo sharing" to "Image size",
 )
 
@@ -317,6 +321,7 @@ fun SettingsScreen(
             FooterItem.SUPPORT -> if (hub != null) hub.shell.hubPage = "support" else openSite("support")
             FooterItem.FUND -> if (hub != null) hub.shell.hubPage = "fund"
             FooterItem.GETTING_STARTED -> { accountSettings.welcome.open(); onClose() }
+            FooterItem.SHORTCUTS -> { com.kevinpostal.fiberirc.ui.shell.AppRouter.pendingHub.value = "shortcuts"; onClose() }
             FooterItem.TERMS -> openSite("terms")
             FooterItem.PRIVACY -> openSite("privacy")
             FooterItem.DIAGNOSTICS -> scope.launch {
@@ -344,6 +349,11 @@ fun SettingsScreen(
             Destination.NOTIFICATIONS -> "Sound Push Quiet hours Snooze Email Privacy Channel network overrides Grouping Delivery test Why was I notified"
             Destination.HIGHLIGHTS -> "Mention Keyword Urgent"
             Destination.BLOCKED -> "Ignore Masks"
+            Destination.SERVICES -> "Trust Approve service identity Anope Atheme GroupServ Advanced configuration"
+            Destination.IRC_ACCOUNT -> "NickServ Register Identify Group nicknames Certificates Protection Privacy Hostname Auto-join My channels"
+            Destination.ENCRYPTION -> "Unlock Passkey Safety number Identity Link device Backup Restore Recovery OpenPGP"
+            Destination.SESSIONS -> "Sign out Revoke Devices"
+            Destination.BOUNCER -> "Connections ZNC Password Network access Certificates Modules"
             else -> ""
         }
         if (matches(item.title) || matches(appLabel(item.title)) || matches(terms)) destinations.add(item)
@@ -354,13 +364,14 @@ fun SettingsScreen(
     val signOutTitle = "Sign Out"
     val deleteTitle = "Delete Account…"
     val destructive = listOf(signOutTitle, deleteTitle).filter { matches(it) }
-    val accountMatch = matches("Account Username Sign-in methods Password Profile Chat history allowance") || matches(appLabel("Account"))
+    val accountMatch = matches("Account Username Sign-in methods Password Profile Avatar Profile picture Chat history allowance") || matches(appLabel("Account"))
     val shortcuts = if (!searching) emptyList() else buildList<Pair<SettingsRoute, String>> {
         for ((name, terms) in displaySearch) if (matches("$name $terms") || matches(appLabel(name))) add(SettingsRoute.DISPLAY to name)
         if (notificationPolicy.view.value != null) for (panel in DeliveryPanel.entries) {
             if (matches(panel.label)) add(SettingsRoute.NOTIFICATIONS to panel.label)
         }
-        if (matches("Set a password Change Password")) add(SettingsRoute.CHANGE_PASSWORD to "Password")
+        for (label in bouncerDestinations) if (matches(label)) add(SettingsRoute.BOUNCER to label)
+        if (matches("Set a password Change Password") || matches(appLabel("Password"))) add(SettingsRoute.CHANGE_PASSWORD to "Password")
     }.take(8)
     var cursor by remember(trimmed) { mutableStateOf(0) }
     fun choose() {
@@ -380,18 +391,25 @@ fun SettingsScreen(
                 { query = it },
                 appLabel("Search Settings"),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter).onPreviewKeyEvent { event ->
-                    if (!searching || event.type != KeyEventType.KeyDown || shortcuts.isEmpty()) false else when (event.key) {
-                        Key.DirectionDown -> { cursor = (cursor + 1) % shortcuts.size; true }
-                        Key.DirectionUp -> { cursor = (cursor + shortcuts.lastIndex) % shortcuts.size; true }
-                        Key.Enter -> { choose(); true }
+                    if (!searching || event.type != KeyEventType.KeyDown) false else when (event.key) {
                         Key.Escape -> { query = ""; true }
+                        Key.Enter -> { choose(); true }
+                        Key.DirectionDown, Key.DirectionUp, Key.MoveHome, Key.MoveEnd -> {
+                            if (shortcuts.isNotEmpty()) cursor = when (event.key) {
+                                Key.DirectionDown -> (cursor + 1) % shortcuts.size
+                                Key.DirectionUp -> (cursor + shortcuts.lastIndex) % shortcuts.size
+                                Key.MoveHome -> 0
+                                else -> shortcuts.lastIndex
+                            }
+                            shortcuts.isNotEmpty()
+                        }
                         else -> false
                     }
                 },
                 onSearch = { if (searching) choose() },
             )
         },
-        message = if (noResults) "No results" else null,
+        message = if (noResults) appLabel("No results") else null,
     ) {
         if (shortcuts.isNotEmpty()) settingsSection("matchingSections", header = "Jump to", rows = shortcuts.mapIndexed { i, (route, label) ->
             { SettingsRow(appLabel(label), titleColor = if (cursor == i) c.accent else null, onClick = { onJump(route, label) }) }

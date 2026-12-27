@@ -60,11 +60,13 @@ internal class WelcomeProgress {
 
     fun dismiss() { replay = false; dismissed = true; shown.value = null }
 
+    fun continueLocally(index: Int, status: String) {
+        replay = true
+        if (status == "pending") shown.value = index else dismiss()
+    }
+
     suspend fun advance(api: SiteApi, index: Int, status: String) {
-        if (replay) {
-            if (status == "pending") shown.value = index else dismiss()
-            return
-        }
+        if (replay) return continueLocally(index, status)
         val target = saved(index)
         if (pending == null) return
         if (pending != target || status != "pending") {

@@ -23,8 +23,11 @@ internal fun contactAction(client: IrcClient, nick: String, blocked: Boolean, kn
                            host: String = ""): Pair<String, () -> Unit>? {
     val calls = LocalVoiceDeps.current?.callCenter ?: return null
     val net = client.settings.networkId
-    if (blocked || nick.isBlank() || net.isBlank() || client.state != IrcState.CONNECTED ||
-        nick.equals(client.nick, true) || nick.equals("MemoServ", true) || client.serviceIdentity(nick, host)) return null
+    fun eligible() = !blocked && nick.isNotBlank() && net.isNotBlank() && client.settings.networkId == net &&
+        client.state == IrcState.CONNECTED && (!client.settings.viaBouncer || client.upstreamConnected && client.attachSynced) &&
+        !nick.equals(client.nick, true) && !nick.equals("MemoServ", true) && !client.serviceIdentity(nick, host) &&
+        !client.ignored(nick, host.takeIf { it.isNotBlank() })
+    if (!eligible()) return null
     val outgoing by calls.outgoing.collectAsState()
     val ringing = outgoing
     if (ringing != null) return if (ringing.networkId == net && ringing.nick.equals(nick, true)) {
@@ -40,7 +43,7 @@ internal fun contactAction(client: IrcClient, nick: String, blocked: Boolean, kn
     }
     val blocks = LocalVoiceDeps.current?.accountStores?.blockList ?: return null
     return if (available) "Call" to {
-        if (!blocks.isBlocked(nick) && client.state == IrcState.CONNECTED && !nick.equals(client.nick, true)) calls.contactAction(net, nick, null)
+        if (!blocks.isBlocked(nick) && eligible()) calls.contactAction(net, nick, null)
     } else null
 }
 

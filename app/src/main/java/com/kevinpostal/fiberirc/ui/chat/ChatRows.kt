@@ -57,7 +57,7 @@ sealed class ChatRow {
 
     /**
      * What keeps a row recognisable across rebuilds (history pages inserted above): the line's msgid, else its
-     * time, kind and sender; a separator's date or group. Use as the LazyColumn item key.
+     * stable local id; a separator's date or group. Use as the LazyColumn item key.
      */
     val anchorKey: String
         get() = when (this) {
@@ -72,8 +72,8 @@ sealed class ChatRow {
         }
 
     companion object {
-        /** A line's identity: its msgid, else `"$time|$kind|$sender"`. */
-        fun lineKey(l: IrcLine): String = l.msgid ?: "${l.time}|${l.kind}|${l.sender ?: ""}"
+        /** Several notices or burst messages can have the same timestamp and sender. */
+        fun lineKey(l: IrcLine): String = l.msgid?.let { "m|$it" } ?: "i|${l.id}"
     }
 }
 

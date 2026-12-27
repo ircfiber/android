@@ -250,9 +250,14 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
     /** A `CHATHISTORY` page request is in flight. */
     var historyLoading: Boolean = false
     var historyFailed: Boolean = false
+    internal var historyDenied = false
+    internal var historyLatest = false
+    internal var visitRevision = 0L
+        private set
 
     // Keeping the reading anchor and acknowledging new messages are different responsibilities.
     var foregroundTail: Boolean = false
+    internal var deferReadUntilRendered = false
     var searching: Boolean = false
         set(value) {
             field = value
@@ -268,9 +273,11 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
      */
     var onScreen: Boolean = false
         set(value) {
+            if (field != value) visitRevision++
             field = value
             if (!value) {
                 foregroundTail = false
+                deferReadUntilRendered = false
                 if (!searching) trimToLimit()
             }
         }

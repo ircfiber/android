@@ -70,11 +70,16 @@ internal class VoiceInputGate : AudioBufferCallback {
 internal data class VoiceRecovery(val roomId: String, val previous: String?, val until: Long,
                                  val deafened: Boolean, val retryAfter: Long = 0L)
 
-internal fun VoiceState.mayPublish(screen: Boolean): Boolean {
+internal fun VoiceState.maySpeakNow(): Boolean {
     val s = session ?: return false
     val current = snapshot ?: return false
     val policy = current.rooms.firstOrNull { it.id == s.roomId } ?: return false
     return current.enabled && current.available && phase == "connected" && !pending && s.ownedByThisClient &&
-        s.status == VoiceSessionStatus.CONNECTED && s.canSpeak && !s.serverMuted && !policy.closed &&
-        if (screen) policy.screenShareAllowed else policy.cameraAllowed
+        s.status == VoiceSessionStatus.CONNECTED && s.canSpeak && !s.serverMuted && !policy.closed && policy.canSpeak
+}
+
+internal fun VoiceState.mayPublish(screen: Boolean): Boolean {
+    if (!maySpeakNow()) return false
+    val policy = snapshot?.rooms?.firstOrNull { it.id == session?.roomId } ?: return false
+    return if (screen) policy.screenShareAllowed && policy.browser?.running != true else policy.cameraAllowed
 }

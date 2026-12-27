@@ -21,14 +21,27 @@ class AccountStores(
         notificationPolicy.onHighlightChanged = accountSettings::adoptPolicyHighlight
     }
 
-    /** Sign-in: every store, the block list included (it loads only here). */
+    private var owner: String? = null
+    private var version = -1L
+
     fun loadAtLogin(me: Me) {
-        blockList.load(me.ignores)
+        if (owner != null && owner != me.id) resetAccount()
+        owner = me.id
         reloadFromMe(me)
     }
 
-    /** Foreground/session refresh after `GET /api/me`: every store except [blockList]. */
+    internal fun reloadFromHub(me: Me, removal: Long) {
+        if (owner != me.id || me.prefVersion < version) return
+        if (removal > 0) accountSettings.clientProfile?.deviceRemoved(me, removal)
+        reloadFromMe(me)
+    }
+
+    /** Foreground and socket snapshots can arrive in reverse order. */
     fun reloadFromMe(me: Me) {
+        if (owner != null && owner != me.id || me.prefVersion < version) return
+        owner = me.id
+        version = me.prefVersion
+        me.ignores?.let(blockList::refresh)
         pinList.load(me.pinnedChannels)
         archiveList.load(me.archivedChannels)
         networkLayout.load(me)
@@ -38,8 +51,11 @@ class AccountStores(
         bufferPrefs.load(me.bufferPrefs)
     }
 
-    /** Sign-out and account deletion: nothing of the account stays cached. [blockList] is left as is (iOS too). */
+    /** Sign-out and account deletion: nothing of the account stays cached. */
     fun resetAccount() {
+        owner = null
+        version = -1L
+        blockList.load(null)
         accountSettings.reset()
         notificationPrefs.reset()
         notificationPolicy.reset()

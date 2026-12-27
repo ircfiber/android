@@ -37,10 +37,10 @@ internal fun QuickReactions(row: IrcLine, nick: String, onToggle: (String) -> Un
 }
 
 @Composable
-internal fun ReactionPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
+internal fun EmojiPicker(title: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     val choices = remember(query) { EmojiCodes.map.filter { (key, value) -> key.contains(query.trim(), true) || value == query }.values.distinct() }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("More reactions") }, text = {
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
         Column {
             OutlinedTextField(query, { query = it }, label = { Text("Search emoji") }, singleLine = true)
             LazyVerticalGrid(columns = GridCells.Adaptive(48.dp), modifier = Modifier.heightIn(max = 300.dp)) {

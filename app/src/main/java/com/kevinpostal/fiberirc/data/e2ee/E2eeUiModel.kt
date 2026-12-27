@@ -1,6 +1,7 @@
 package com.kevinpostal.fiberirc.data.e2ee
 
 import com.kevinpostal.fiberirc.data.irc.IrcLockDecision
+import com.kevinpostal.fiberirc.data.irc.IrcMember
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -245,10 +246,10 @@ object E2eeComposerLock {
     }
 }
 
-/** A channel's encrypted audience (`Audience`): everyone in it, everyone except some accounts, or only some. */
+/** Legacy bare entries name IRC accounts. New entries name independently proven site accounts. */
 data class E2eeAudience(val mode: Mode, val accounts: List<String>) {
     enum class Mode(val wire: String, val title: String) {
-        EVERYONE("everyone", "Everyone in group"),
+        READY("ready", "Automatic"),
         EXCEPT("except", "Everyone except…"),
         ONLY("only", "Only…"),
     }
@@ -258,36 +259,92 @@ data class E2eeAudience(val mode: Mode, val accounts: List<String>) {
         put("accounts", buildJsonArray { accounts.forEach { add(JsonPrimitive(it.lowercase())) } })
     }
 
-    /** The composer chip (`audienceChip.ts`); null for everyone. */
+    /** The composer chip (`audienceChip.ts`); null for automatic delivery. */
     val chip: String?
         get() {
-            if (mode == Mode.EVERYONE) return null
-            val sorted = accounts.sorted()
-            val counted = sorted.isEmpty() || sorted.size >= 3
-            val names = if (counted) "${sorted.size}" else sorted.joinToString(", ")
+            if (mode == Mode.READY) return null
+            val names = if (accounts.size in 1..2) accounts.map { it.removePrefix("site:") }.sorted().joinToString(", ")
+                else accounts.size.toString()
             return if (mode == Mode.EXCEPT) "except $names" else "only $names"
         }
 
-    companion object {
-        val EVERYONE = E2eeAudience(Mode.EVERYONE, emptyList())
+    // Large channels ask this for every row and every coverage update.
+    private val tokens = if (accounts.size > 8) accounts.toHashSet() else accounts
+    internal fun listed(peer: ReadyPeer) = peer.token in tokens || peer.legacyToken?.let { it in tokens } == true
 
-        fun of(json: JsonElement?): E2eeAudience {
-            val o = json as? JsonObject ?: return EVERYONE
-            val mode = Mode.entries.firstOrNull { it.wire == o.str("mode") } ?: return EVERYONE
-            return E2eeAudience(mode, o.strings("accounts").map { it.lowercase() })
+    internal fun allows(peer: ReadyPeer) = when (mode) {
+        Mode.READY -> true
+        Mode.EXCEPT -> !listed(peer)
+        Mode.ONLY -> listed(peer)
+    }
+
+    internal fun withListed(peer: ReadyPeer, listed: Boolean): E2eeAudience {
+        require(mode != Mode.READY)
+        val next = accounts.filterNotTo(ArrayList(), peer::matches)
+        if (listed) next.add(peer.token)
+        return copy(accounts = next)
+    }
+
+    companion object {
+        val READY = E2eeAudience(Mode.READY, emptyList())
+
+        internal fun parse(json: JsonElement?): E2eeAudience? {
+            val o = json as? JsonObject ?: return null
+            val entries = o["accounts"] as? JsonArray ?: return null
+            val accounts = entries.map {
+                (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.lowercase() ?: return null
+            }
+            val mode = o.str("mode")
+            if (mode == "ready" || mode == "everyone" && accounts.isEmpty()) return READY
+            return when (mode) {
+                "only" -> E2eeAudience(Mode.ONLY, accounts)
+                "except" -> E2eeAudience(Mode.EXCEPT, accounts)
+                else -> null
+            }
         }
 
-        /** Who can read (`deriveReaders`): `except` removes, `only` intersects; the sender always reads. */
-        fun readers(memberAccounts: Collection<String>, audience: E2eeAudience, self: String): List<String> {
-            val members = memberAccounts.map { it.lowercase() }.filter { it.isNotEmpty() && it != "*" }
-            val listed = audience.accounts.toSet()
-            val readers = when (audience.mode) {
-                Mode.EVERYONE -> members
-                Mode.EXCEPT -> members.filter { it !in listed }
-                Mode.ONLY -> members.filter { it in listed }
-            }.toMutableSet()
-            readers.add(self.lowercase())
-            return readers.sorted()
+        fun of(json: JsonElement?): E2eeAudience = parse(json) ?: E2eeAudience(Mode.ONLY, emptyList())
+    }
+}
+
+internal data class ReadyPeer(val account: String, val ircAccount: String) {
+    val token = "site:$account"
+    val legacyToken = ircAccount.takeUnless { it.isEmpty() || it == "*" || it.startsWith("site:") }
+    fun matches(entry: String) = entry == token || entry == legacyToken
+}
+
+internal data class AudienceSnapshot(val audience: E2eeAudience, val peers: Map<String, ReadyPeer>) {
+    fun peer(member: IrcMember): ReadyPeer? = peers[member.nick.lowercase()]?.takeIf {
+        it.ircAccount.equals(member.account, ignoreCase = true)
+    }
+
+    /** Freeze only the runtime's currently proven readers, never directory lookups or IRC names. */
+    fun withAccess(peer: ReadyPeer, allow: Boolean): E2eeAudience {
+        require(peer in peers.values)
+        if (audience.allows(peer) == allow) return audience
+        val base = if (audience.mode == E2eeAudience.Mode.READY)
+            E2eeAudience(E2eeAudience.Mode.ONLY, peers.values.map { it.token }.distinct())
+        else audience
+        return base.withListed(peer, allow == (base.mode == E2eeAudience.Mode.ONLY))
+    }
+
+    companion object {
+        fun parse(json: JsonElement?, members: List<IrcMember>, ownNick: String, self: String): AudienceSnapshot? {
+            val o = json as? JsonObject ?: return null
+            val audience = E2eeAudience.parse(o) ?: return null
+            val ready = o["readyPeers"] as? JsonArray ?: return null
+            val roster = members.associateBy { it.nick.lowercase() }
+            val peers = LinkedHashMap<String, ReadyPeer>(ready.size)
+            for (row in ready) {
+                val entry = row as? JsonObject ?: return null
+                val nick = entry.str("nick")?.lowercase() ?: return null
+                val account = entry.str("account")?.lowercase() ?: return null
+                if (nick.isBlank() || nick.equals(ownNick, true) || account.isBlank() || account == "*" ||
+                    account.startsWith("site:") || account.equals(self, true) || nick in peers) return null
+                val member = roster[nick] ?: return null
+                peers[nick] = ReadyPeer(account, member.account.lowercase())
+            }
+            return AudienceSnapshot(audience, peers)
         }
     }
 }

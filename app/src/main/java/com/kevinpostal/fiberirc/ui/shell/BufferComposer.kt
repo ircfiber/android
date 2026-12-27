@@ -44,6 +44,8 @@ import com.kevinpostal.fiberirc.data.irc.IrcEncryptionConfig
 import com.kevinpostal.fiberirc.data.irc.IrcFormatting
 import com.kevinpostal.fiberirc.data.irc.IrcState
 import com.kevinpostal.fiberirc.data.irc.artLineBudget
+import com.kevinpostal.fiberirc.data.irc.privateService
+import com.kevinpostal.fiberirc.data.irc.privateWireTarget
 import com.kevinpostal.fiberirc.data.irc.LinkOpener
 import com.kevinpostal.fiberirc.data.irc.TypingState
 import com.kevinpostal.fiberirc.data.media.Snippet
@@ -136,6 +138,7 @@ fun BufferComposer(
     val display by deps.accountSettings.display.collectAsState()
     val infos by controller.manager.networkInfos.collectAsState()
     val revision by controller.manager.revision.collectAsState()
+    val serviceChat = buffer.kind == IrcBufferKind.QUERY && client.serviceIdentity(buffer.name, "")
 
     var value by remember(buffer, thread) {
         val draft = if (thread == null) buffer.draft else ""
@@ -151,6 +154,7 @@ fun BufferComposer(
     var historyIndex by remember(buffer) { mutableStateOf(-1) }
     var beforeRecall by remember(buffer) { mutableStateOf(TextFieldValue()) }
     var gifQuery by remember(buffer, thread) { mutableStateOf<String?>(null) }
+    var emojiOpen by remember(buffer, thread) { mutableStateOf(false) }
     /** The edit the send in progress carries (only its first line edits). */
     var sendingEdit by remember(buffer, thread) { mutableStateOf<String?>(null) }
     val completion = remember(buffer, thread) { ComposerCompletion() }
@@ -239,12 +243,15 @@ fun BufferComposer(
         val old = value
         value = new
         if (!automaticEligible(new)) automaticNickVisible = false
-        if (thread == null && editingMsgid == null) buffer.draft = new.text
+        if (thread == null && editingMsgid == null) {
+            // Never seed another surface (upload caption, style preview, restored chat) with service input.
+            buffer.draft = if (serviceChat || ComposerSend.hasCommandLine(new.text)) "" else new.text
+        }
         if (old.text == new.text) return
         if (new.text.isEmpty()) {
             editingMsgid = null
             client.sendTyping(TypingState.DONE, buffer)
-        } else if (inputFocused && !new.text.startsWith("/") && device.shareTyping &&
+        } else if (!serviceChat && inputFocused && !new.text.startsWith("/") && device.shareTyping &&
             controller.effective(BufferPrefsStore.Key.TYPING, client, buffer) && client.clientTagFeatures.typing
         ) {
             client.sendTyping(TypingState.ACTIVE, buffer)
@@ -289,7 +296,7 @@ fun BufferComposer(
         edit(TextFieldValue(line.text, TextRange(line.text.length)))
         fieldFocus.requestFocus()
     }
-    val mayType = inputFocused && device.shareTyping && controller.effective(BufferPrefsStore.Key.TYPING, client, buffer)
+    val mayType = !serviceChat && inputFocused && device.shareTyping && controller.effective(BufferPrefsStore.Key.TYPING, client, buffer)
     LaunchedEffect(buffer, mayType, value.text) {
         if (!mayType || value.text.isEmpty() || value.text.startsWith('/')) client.sendTyping(TypingState.DONE, buffer)
         else {
@@ -405,7 +412,9 @@ fun BufferComposer(
         ?: (controller.current?.buffer === buffer)
     fun attach(input: AttachmentInput?) {
         focus.clearFocus()
-        if (controller.messenger != null && client.lockDecision(buffer.name) != com.kevinpostal.fiberirc.data.irc.IrcLockDecision.OFF) {
+        if (serviceChat) {
+            controller.prompt = ShellPrompt.Error("Upload unavailable", "Service input can’t be attached or uploaded.")
+        } else if (controller.messenger != null && client.lockDecision(buffer.name) != com.kevinpostal.fiberirc.data.irc.IrcLockDecision.OFF) {
             controller.prompt = ShellPrompt.Error("Upload unavailable", "Messenger uploads require an unencrypted conversation.")
         } else {
             attachment = input
@@ -429,6 +438,13 @@ fun BufferComposer(
     }
 
     help?.let { CommandHelp(it) { help = null } }
+    if (emojiOpen) com.kevinpostal.fiberirc.ui.actions.EmojiPicker("Pick an emoji", { emojiOpen = false }) { emoji ->
+        emojiOpen = false
+        if (mediaTargetActive()) {
+            edit(applyCompletion(value, value.selection.min until value.selection.max, emoji))
+            fieldFocus.requestFocus()
+        }
+    }
     service?.let {
         if (it.browseAccess) SavedAccess(deps.api, client, requireNotNull(it.channel), emptyList(), "access", false) { service = null }
         else ServiceDialog(deps.api, client, it.section, it.channel, it.target, onDismiss = { service = null }, shortcut = it)
@@ -469,12 +485,15 @@ fun BufferComposer(
             }
             sendingEdit = null
         },
-        style = device.composeStyle,
-        suggestions = visibleSuggestions,
+        style = if (serviceChat) ComposeStyle.Default else device.composeStyle,
+        suggestions = if (serviceChat) emptyList() else visibleSuggestions,
         selectedSuggestion = completion.selection,
+        privateInput = serviceChat || client.lockDecision(buffer.name) != com.kevinpostal.fiberirc.data.irc.IrcLockDecision.OFF,
         onTabCycle = {
             automaticNickVisible = false
-            if (value.composition == null) completion.tab(value, suggest)?.let(::setText)
+            if (value.text.startsWith('/') && value.text.drop(1).all { it.isLetter() }) {
+                help = value.text.drop(1)
+            } else if (value.composition == null) completion.tab(value, suggest)?.let(::setText)
         },
         onReverseTab = {
             automaticNickVisible = false
@@ -492,6 +511,11 @@ fun BufferComposer(
         },
         onHistory = { backwards, lastEdit ->
             if (thread != null || editingMsgid != null || '\n' in value.text || !value.selection.collapsed) return@ComposerBar false
+            if (!lastEdit && visibleSuggestions.isNotEmpty() &&
+                (completion.selection != null || Completion.word(value.text, value.selection.start)?.word?.startsWith('@') == true)) {
+                completion.tab(value, suggest, reverse = backwards)?.let(::setText)
+                return@ComposerBar true
+            }
             if (lastEdit) {
                 if (!backwards || value.text.isNotEmpty()) return@ComposerBar false
                 val row = buffer.lines.lastOrNull { it.sender.equals(client.nick, true) && !it.redacted &&
@@ -553,6 +577,7 @@ fun BufferComposer(
                     draft = value.text.takeUnless { editingMsgid != null || it.startsWith("/") }.orEmpty(),
                     messenger = controller.messenger != null,
                     attachment = attachment,
+                    onEmoji = { emojiOpen = true },
                     onInsert = { text ->
                         if (!mediaTargetActive() || editingMsgid != null || value.text.startsWith("/")) false
                         else {
@@ -585,13 +610,39 @@ fun BufferComposer(
             )
         },
         typingText = if (device.showTyping && controller.effective(BufferPrefsStore.Key.TYPING, client, buffer)) typingText else "",
-        convertEmoji = device.convertEmoji,
+        convertEmoji = device.convertEmoji && !serviceChat,
         autoCapitalization = device.autoCapitalization,
         chatFontScale = display.chatFontScale * device.textSize.ratio,
         interceptSend = { plain, rendered ->
             if (saving || controller.current?.buffer !== buffer) return@ComposerBar true
             val command = ChatCommand.parse(plain)
             val multiline = ComposerSend.isMultiline(plain)
+            if (serviceChat && (multiline || Snippet.isPasteCommand(plain))) {
+                fail("Send one service command at a time. Service input can’t be uploaded.")
+                return@ComposerBar true
+            }
+            // Handle private service text BEFORE formatting, paste prompts, draft history or a local echo.
+            if (command?.name == "raw" &&
+                com.kevinpostal.fiberirc.data.irc.IrcMessage.parse(command.arg)?.let(client::privateWireTarget) == true) {
+                fail("Use the verified service chat or service controls for private commands.")
+                return@ComposerBar true
+            }
+            val directed = command != null && (command.name == "msg" || command.name == "query" || command.name == "notice")
+            val targetName = if (directed) checkNotNull(command).first else buffer.name
+            val serviceBody = when {
+                directed -> checkNotNull(command).arg.substringAfter(' ', "").trimStart()
+                command?.name == "say" -> command.arg
+                command == null -> plain
+                else -> ""
+            }
+            if (client.privateService(targetName, serviceBody) != null) {
+                val problem = when {
+                    editingMsgid != null || parentId != null || multiline -> "Send a private service command by itself."
+                    else -> client.sendPrivateService(targetName, serviceBody, command?.name == "notice")
+                }
+                if (problem != null) fail(problem) else edit(TextFieldValue())
+                return@ComposerBar true
+            }
             if (editingMsgid != null && (command != null || multiline || ComposerSend.isMultiline(rendered) || !client.clientTagFeatures.edit ||
                     editingMsgid?.let(buffer::lineByMsgid)?.redacted != false)) {
                 fail("Edit a single message, not a command. Cancel the edit to continue.")
@@ -715,7 +766,7 @@ fun BufferComposer(
                     snippet = Snippet.pasteBody(plain) to false
                     true
                 }
-                Snippet.offersSnippet(plain, device.askToPostSnippet) -> {
+                !serviceChat && Snippet.offersSnippet(plain, device.askToPostSnippet) -> {
                     focus.clearFocus()
                     snippet = plain to true
                     true
@@ -772,7 +823,7 @@ fun BufferComposer(
     )
 
     if (audienceOpen && encryption != null) {
-        AudienceSheet(encryption.service, deps.api, networkId, buffer, client.nick, revision, onDismiss = { audienceOpen = false })
+        AudienceSheet(encryption.service, client, buffer, revision, onDismiss = { audienceOpen = false })
     }
     if (unlockOpen) {
         controller.manager.e2ee?.let { UnlockDialog(it, onDismiss = { unlockOpen = false }) }

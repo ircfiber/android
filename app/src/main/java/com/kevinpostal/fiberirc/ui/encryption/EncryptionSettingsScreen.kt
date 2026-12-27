@@ -366,7 +366,7 @@ private fun EncryptionMain(service: E2eeService, api: SiteApi, deviceSettings: D
                         val subtitle = when {
                             forced && hasCredential -> "Required by your organization"
                             forced -> "Required by your organization — tap to set up a passkey"
-                            !service.passkeysAvailable -> "Needs a passkey with PRF support (iOS 18 or later)"
+                            !service.passkeysAvailable -> E2eeTexts.PRF_UNSUPPORTED
                             else -> null
                         }
                         SettingsRow(

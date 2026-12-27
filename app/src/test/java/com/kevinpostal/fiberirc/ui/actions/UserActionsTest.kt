@@ -1,5 +1,10 @@
 package com.kevinpostal.fiberirc.ui.actions
 
+import com.kevinpostal.fiberirc.data.api.NetworkServices
+import com.kevinpostal.fiberirc.data.api.ServicePin
+import com.kevinpostal.fiberirc.data.api.fields
+import com.kevinpostal.fiberirc.data.api.isServiceGroup
+import com.kevinpostal.fiberirc.data.api.validMemoReceipt
 import com.kevinpostal.fiberirc.data.irc.AppForegroundMonitoring
 import com.kevinpostal.fiberirc.data.irc.ConnectionEvent
 import com.kevinpostal.fiberirc.data.irc.ConnectionSettings
@@ -119,6 +124,58 @@ class UserActionsTest {
         t.sent.clear()
         op.onClick()
         assertEquals(emptyList<String>(), t.sent)
+    }
+
+    @Test
+    fun temporaryRolesRecheckIdentityAndRestrictHalfOpsEvenWithNetworkOperMarks() {
+        t.feed(":s 005 me PREFIX=(Yqaohv)*~&@%+ :supported")
+        val self = IrcMember("me", "*%")
+        channel.setMembers(listOf(self, bob))
+        assertEquals("v", client.liveRoleModes(channel, bob))
+        assertEquals(false, client.canReview(channel, bob, "rank", "o"))
+        assertEquals(false, client.canReview(channel, bob, "kick", null))
+        channel.setMembers(listOf(self, bob.copy(host = "other.host")))
+        assertEquals(false, client.canReview(channel, bob, "rank", "v"))
+        val peer = bob.copy(prefixes = "%+")
+        channel.setMembers(listOf(self, peer))
+        assertEquals("", client.liveRoleModes(channel, peer))
+        channel.setMembers(listOf(self.copy(prefixes = "*@+"), peer))
+        assertEquals("ohv", client.liveRoleModes(channel, peer))
+        t.feed(":s 005 me PREFIX=(ov)@+ :supported")
+        assertEquals("ov", client.liveRoleModes(channel, peer))
+        assertEquals(false, client.canReview(channel, peer, "rank", "h"))
+    }
+
+    @Test
+    fun roleReviewNeedsCurrentAndPermittedModes() {
+        assertEquals(emptyList<String>(), reviewedRoles(fields("supportedModes" to "ohv"), "ohv"))
+        assertEquals(listOf("none"), reviewedRoles(fields("supportedModes" to "v", "currentModes" to "v"), "v"))
+        assertEquals(listOf("h", "v", "none"), reviewedRoles(fields("supportedModes" to "ohv", "currentModes" to "ov"), "ohv"))
+        assertEquals(emptyList<String>(), reviewedRoles(fields("supportedModes" to "v", "currentModes" to "hv"), "v"))
+    }
+
+    @Test
+    fun groupIdentityAndBulkMemoRequireApprovedDestination() {
+        val pin = ServicePin("Groups", "service", "services.example")
+        val config = NetworkServices("anope", "services.example", mapOf("groupserv" to pin))
+        client.services = config
+        assertNull(config.trusted("groupserv"))
+        assertEquals(false, client.serviceIdentity("Groups", pin.host))
+        client.services = config.copy(provider = "atheme")
+        assertEquals(true, client.serviceIdentity("Groups", ""))
+        assertEquals(false, client.serviceIdentity("GroupServ", ""))
+        assertEquals(true, isServiceGroup("!staff"))
+        assertEquals(false, isServiceGroup("!#channel"))
+        assertEquals(false, isServiceGroup("!staff,!all"))
+        assertEquals(false, isServiceGroup("!" + "é".repeat(16)))
+        val receipt = fields("kind" to "memoSent", "recipient" to "!Staff", "recipients" to 3)
+        assertEquals(true, validMemoReceipt(receipt, "!staff"))
+        assertEquals(false, validMemoReceipt(receipt, "!other"))
+        assertEquals(false, validMemoReceipt(fields("kind" to "memoSent", "recipient" to "!staff", "recipients" to 0), "!staff"))
+        val quiet = fields("provider" to "atheme", "immediate" to true)
+        assertEquals(true, nativeQuiet("mute", quiet))
+        assertEquals(false, nativeQuiet("ban", quiet))
+        assertEquals(false, nativeQuiet("mute", fields("provider" to "anope", "immediate" to true)))
     }
 
     @Test

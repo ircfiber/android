@@ -110,6 +110,9 @@ private val deviceRows: List<DisplayRow> = listOf(
     device("Auto-Capitalization", { it.autoCapitalization }) { s, v -> s.copy(autoCapitalization = v) },
     DisplayRow.OpenLinks,
     device("Show Sidebars In Landscape", { it.sidebarsInLandscape }) { s, v -> s.copy(sidebarsInLandscape = v) },
+    device("Server sidebar on the left in landscape", { it.sidebarLeft }) { s, v -> s.copy(sidebarLeft = v) },
+    device("Liquid glass server icons", { it.liquidGlass }) { s, v -> s.copy(liquidGlass = v) },
+    device("Liquid glass hub controls", { it.liquidGlassControls }) { s, v -> s.copy(liquidGlassControls = v) },
     device("Ask To Post A Snippet", { it.askToPostSnippet }) { s, v -> s.copy(askToPostSnippet = v) },
     device("Open Images in Browser", { it.imagesInBrowser }) { s, v -> s.copy(imagesInBrowser = v) },
     device("Open Videos in Browser", { it.videosInBrowser }) { s, v -> s.copy(videosInBrowser = v) },
@@ -192,19 +195,19 @@ fun DisplaySettingsScreen(
     @Composable
     fun row(r: DisplayRow) {
         when (r) {
-            is DisplayRow.Device -> SettingsSwitchRow(r.toggle.title, r.toggle.get(device)) { on ->
+            is DisplayRow.Device -> SettingsSwitchRow(appLabel(r.toggle.title), r.toggle.get(device)) { on ->
                 deviceSettings.update { r.toggle.set(it, on) }
             }
-            is DisplayRow.Account -> SettingsSwitchRow(r.toggle.title, r.toggle.get(prefs)) { on ->
+            is DisplayRow.Account -> SettingsSwitchRow(appLabel(r.toggle.title), r.toggle.get(prefs)) { on ->
                 save { accountSettings.updateDisplay { r.toggle.set(it, on) } }
             }
-            DisplayRow.MemberPrefixes -> SettingsSwitchRow("Member Prefixes", memberPrefixes) { on ->
+            DisplayRow.MemberPrefixes -> SettingsSwitchRow(appLabel("Member Prefixes"), memberPrefixes) { on ->
                 save { accountSettings.setShowMemberPrefixes(on) }
             }
-            DisplayRow.TimestampFormatRow -> PopUpRow("Timestamp Format", TimestampFormat.entries, prefs.timestampFormat, { it.title() }) { f ->
+            DisplayRow.TimestampFormatRow -> PopUpRow(appLabel("Timestamp Format"), TimestampFormat.entries, prefs.timestampFormat, { it.title() }) { f ->
                 save { accountSettings.updateDisplay { it.copy(timestampFormat = f) } }
             }
-            DisplayRow.ModeIndicatorRow -> PopUpRow("Mode Indicators", ModeIndicator.entries, prefs.modeIndicator, { it.title() }) { m ->
+            DisplayRow.ModeIndicatorRow -> PopUpRow(appLabel("Mode Indicators"), ModeIndicator.entries, prefs.modeIndicator, { it.title() }) { m ->
                 save { accountSettings.updateDisplay { it.copy(modeIndicator = m) } }
             }
             DisplayRow.OpenLinks -> PopUpRow(
@@ -228,23 +231,30 @@ fun DisplaySettingsScreen(
     val appearanceLabel = appLabel("Appearance")
     val languageLabel = appLabel("Language")
     val textSizeLabel = appLabel("Text Size")
+    val layoutLabel = appLabel("Message layout")
+    val messagesLabel = appLabel("Messages")
+    val chatLabel = appLabel("Chat & embeds")
+    val typingLabel = appLabel("Typing & presence")
+    val holidayLabel = appLabel("Holiday themes")
     val sections = buildList {
-        add("Seasonal cards"); add(appearanceLabel); add(languageLabel); add("Message layout"); add("Messages"); add("Chat & embeds")
-        if (accountSettings.clientProfile != null) add("Typing & presence")
+        add(holidayLabel); add(appearanceLabel); add(languageLabel); add(layoutLabel); add(messagesLabel); add(chatLabel)
+        if (accountSettings.clientProfile != null) add(typingLabel)
         if (accountSettings.scrollback != null) add("Local history")
         add("Device"); add(textSizeLabel); add("Photo sharing")
     }
     val start = when (startSection) {
-        "Appearance" -> appearanceLabel; "Language" -> languageLabel; "Text size" -> textSizeLabel; else -> startSection
+        "Appearance" -> appearanceLabel; "Language" -> languageLabel; "Text size" -> textSizeLabel
+        "Message layout" -> layoutLabel; "Messages" -> messagesLabel; "Chat & embeds" -> chatLabel
+        "Typing & presence" -> typingLabel; "Seasonal cards" -> holidayLabel; else -> startSection
     }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState(sections.indexOf(start.orEmpty()).coerceAtLeast(0))
     SettingsScaffold(title = appLabel("Display"), onBack = onBack, listState = listState, below = {
-        PopUpRow("On this page", sections, sections[listState.firstVisibleItemIndex.coerceAtMost(sections.lastIndex)], { it }) { name ->
+        PopUpRow(appLabel("On this page"), sections, sections[listState.firstVisibleItemIndex.coerceAtMost(sections.lastIndex)], { it }) { name ->
             scope.launch { listState.scrollToItem(sections.indexOf(name)) }
         }
     }) {
-        settingsSection(key = "holidayThemes", header = "Seasonal cards", rows = listOf({
-            SettingsSwitchRow("Holiday themes", device.showHolidayThemes) { next -> deviceSettings.update { it.copy(showHolidayThemes = next) } }
+        settingsSection(key = "holidayThemes", header = holidayLabel, rows = listOf({
+            SettingsSwitchRow(holidayLabel, device.showHolidayThemes) { next -> deviceSettings.update { it.copy(showHolidayThemes = next) } }
         }))
         settingsSection(
             key = "appearance",
@@ -268,7 +278,7 @@ fun DisplaySettingsScreen(
         }), footer = "Account setting. Automatic follows your device. Untranslated text stays in English.")
         settingsSection(
             key = "layoutStyle", rows = listOf({
-                PopUpRow("Message layout", listOf("compact", "comfortable", "separate", "inline"), device.messageLayout,
+                PopUpRow(layoutLabel, listOf("compact", "comfortable", "separate", "inline"), device.messageLayout,
                     { it.replaceFirstChar(Char::uppercase) }) { next ->
                     deviceSettings.update { it.copy(messageLayout = next, nicknamesOnSeparateLine = next != "inline") }
                 }
@@ -276,27 +286,41 @@ fun DisplaySettingsScreen(
         )
         settingsSection(
             key = "messageLayout",
-            header = "Message Layout",
+            header = messagesLabel,
             footer = "Message layout settings apply to this device only; the web and your other devices keep their own.",
             rows = messageLayoutRows.map { r -> { row(r) } },
         )
         settingsSection(
             key = "chatEmbeds",
-            header = "Chat & Embeds",
+            header = chatLabel,
             footer = "Per-chat settings take precedence. Unfamiliar image previews stay unloaded until you reveal them. Android doesn’t collect web usage analytics. Release builds can report crashes separately.",
-            rows = chatEmbedRows.map { r -> { row(r) } },
+            rows = buildList<@Composable () -> Unit> {
+                add {
+                    PopUpRow(appLabel("Update frequency"), listOf(0, 250, 500, 1000), device.liveUpdateIntervalMs,
+                        { when (it) { 250 -> "4 times a second"; 500 -> "2 times a second"; 1000 -> "Once a second"; else -> "Fastest" } }) { ms ->
+                        deviceSettings.update { it.copy(liveUpdateIntervalMs = ms) }
+                    }
+                }
+                for (r in chatEmbedRows) add { row(r) }
+            },
         )
         accountSettings.clientProfile?.let { profile ->
             item(key = "deviceProfile") {
                 val failed by profile.failed.collectAsStateWithLifecycle()
                 androidx.compose.foundation.layout.Column {
-                    SettingsSwitchRow("Sidebar tooltips", tooltips) { on -> save { accountSettings.setSidebarTooltips(on) } }
-                    SettingsSwitchRow("Mark away when inactive", device.markAwayWhenInactive) { enabled ->
+                    SettingsSwitchRow(appLabel("Sidebar tooltips"), tooltips) { on -> save { accountSettings.setSidebarTooltips(on) } }
+                    com.kevinpostal.fiberirc.ui.shell.LocalHubPeople.current?.shell?.let { shell ->
+                        SettingsSwitchRow(appLabel("Unread section"), "unread" !in shell.hub.folded) { shell.hub.toggle("unread") }
+                        val defaults = com.kevinpostal.fiberirc.data.prefs.HubLayout(folders = shell.hub.layout.folders)
+                        SettingsRow("Reset hub layout", onClick = if (shell.hub.saving || shell.hub.layout == defaults) null
+                            else ({ shell.saveHub(defaults, true) }))
+                    }
+                    SettingsSwitchRow(appLabel("Mark away when inactive"), device.markAwayWhenInactive) { enabled ->
                         deviceSettings.update { it.copy(markAwayWhenInactive = enabled) }
                     }
                     if (device.markAwayWhenInactive) PopUpRow("Away after", listOf(5, 15, 30, 60), device.awayAfterMinutes,
                         { "$it minutes" }) { minutes -> deviceSettings.update { it.copy(awayAfterMinutes = minutes) } }
-                    PopUpRow("Link preview size", listOf("small", "medium", "large"), device.previewSize,
+                    PopUpRow(appLabel("Link preview size"), listOf("small", "medium", "large"), device.previewSize,
                         { it.replaceFirstChar(Char::uppercase) }) { next -> deviceSettings.update { it.copy(previewSize = next) } }
                     if (failed) SettingsRow("Device settings not saved · Retry", onClick = profile::retry)
                     SettingsRow("Use as defaults for new devices", onClick = {
@@ -317,7 +341,7 @@ fun DisplaySettingsScreen(
                         }
                         Text("Encrypted for up to 24 hours. Saved history is checked with the server before display.")
                         if (consent.mode != "off" || consent.warm) {
-                            SettingsSwitchRow("Preload channel history on this device", consent.warm) { value ->
+                            SettingsSwitchRow(appLabel("Preload channel history on this device"), consent.warm) { value ->
                                 save { store.change(consent.recent, value) }
                             }
                             Text(if (consent.mode == "shadow") "Preload is being evaluated. No messages are downloaded."

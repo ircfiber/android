@@ -161,9 +161,14 @@ class ChatRowsTest {
     }
 
     @Test
-    fun anchorKeyUsesMsgidElseTimeKindSender() {
-        assertEquals("l|m1", ChatRow.Line(msg("a", day1, msgid = "m1"), true).anchorKey)
-        assertEquals("l|$day1|MESSAGE|a", ChatRow.Line(msg("a", day1), true).anchorKey)
+    fun anchorsSurviveRebuildsAndSeparateSimultaneousMessages() {
+        val first = msg("a", day1)
+        val key = ChatRow.Line(first, true).anchorKey
+        assertEquals(key, ChatRow.Line(first.copy(text = "edited"), false).anchorKey)
+        assertFalse(key == ChatRow.Line(msg("a", day1, text = "another"), false).anchorKey)
+        assertFalse(key == ChatRow.Line(msg("a", day1, msgid = first.id), true).anchorKey)
+        assertEquals(ChatRow.Line(msg("a", day1, msgid = "m1"), true).anchorKey,
+            ChatRow.Line(msg("a", day1, msgid = "m1"), false).anchorKey)
     }
 
     @Test

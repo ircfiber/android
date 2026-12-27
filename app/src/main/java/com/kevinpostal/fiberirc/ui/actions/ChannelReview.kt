@@ -21,30 +21,69 @@ import kotlinx.serialization.json.*
 private fun JsonObject.text(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
 private val hostMask = Regex("(?:[^\\s*?!@]+:)?\\*!\\*@[^\\s*?!@\\p{Cntrl}]+")
 private val accountMask = Regex("[^\\s*?\\p{Cntrl}]+")
-private val ranks = linkedMapOf("o" to "Operator", "h" to "Half-op", "v" to "Voice", "none" to "None")
+internal val liveRoles = linkedMapOf("o" to "Operator", "h" to "Half-op", "v" to "Voice", "none" to "None")
+private val rolePrefixes = mapOf('~' to "Owner", '&' to "Admin", '@' to "Operator", '%' to "Half-op", '+' to "Voice")
+internal fun liveRoleLabel(prefixes: String) = "Live roles: " + rolePrefixes.entries
+    .filter { it.key in prefixes }.joinToString(" · ") { "${it.key} ${it.value}" }.ifEmpty { "None" }
+
+// Network oper prefixes do not grant channel authority. The review may narrow these choices further.
+internal fun IrcClient.liveRoleModes(channel: IrcBuffer, target: IrcMember): String {
+    if (!activeChannel(channel) || target.nick.equals(nick, true) || serviceIdentity(target.nick, target.host) ||
+        settings.viaBouncer && connectionEpoch <= 0) return ""
+    val live = channel.member(target.nick) ?: return ""
+    if (live.user != target.user || live.host != target.host || live.account != target.account ||
+        live.prefixes != target.prefixes) return ""
+    val self = channel.member(nick) ?: return ""
+    fun rank(m: IrcMember) = "~&@%+".indexOfFirst { it in m.prefixes }.let { if (it < 0) 5 else it }
+    val own = rank(self)
+    if (own > 3 || rank(live) < own) return ""
+    val prefix = isupport["PREFIX"]
+    val modes = if (prefix == null) "ohv" else if (prefix.startsWith('(')) prefix.substringBefore(')', "").drop(1) else ""
+    if (own == 3) return if (rank(live) > own && 'h' in modes && 'v' in modes) "v" else ""
+    return "ohv".filter { it in modes }
+}
+
+internal fun IrcClient.canReview(channel: IrcBuffer, target: IrcMember, operation: String, rank: String?): Boolean {
+    if (operation != "rank") return canModerate(channel, target) && (operation != "mute" || services?.trusted("chanserv") != null)
+    val modes = liveRoleModes(channel, target)
+    return modes.isNotEmpty() && rank != null && (rank == "none" || rank in modes && rank in liveRoles)
+}
+
+internal fun reviewedRoles(data: JsonObject, modes: String): List<String> {
+    if ((data["currentModes"] as? JsonPrimitive)?.isString != true) return emptyList()
+    val held = data.text("currentModes")
+    val current = liveRoles.keys.firstOrNull { it in held } ?: "none"
+    val available = modes.filter { it in data.text("supportedModes") }
+    if (available.isEmpty() || held.any { it in "ohv" && it !in available }) return emptyList()
+    return liveRoles.keys.filter { it != current && (it == "none" || it in available) }
+}
+
+internal fun nativeQuiet(operation: String, data: JsonObject) = operation == "mute" && data.text("provider") == "atheme" &&
+    data["immediate"] == JsonPrimitive(true)
 
 @Composable
 internal fun ChannelReview(
-    api: SiteApi, client: IrcClient, channel: IrcBuffer, member: IrcMember, operation: String, dismiss: () -> Unit,
+    api: SiteApi, client: IrcClient, channel: IrcBuffer, member: IrcMember, operation: String, initialRank: String?, dismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val epoch = remember { client.connectionEpoch }
     val network = remember { client.settings.networkId }
     val name = remember { channel.name }
-    val pin = remember { client.services?.trusted("chanserv") }
+    val services = remember { client.services }
+    val actor = remember { client.nick }
     val title = when (operation) {
         "rank" -> "Role until they leave"
         "unban" -> "Remove ban"
         else -> operation.replaceFirstChar { it.uppercase() }
     }
     fun current() = name == channel.name && network == client.settings.networkId && epoch == client.connectionEpoch &&
-        client.canModerate(channel, member) && (operation != "mute" || pin != null && pin == client.services?.trusted("chanserv"))
+        actor == client.nick && services == client.services && client.canReview(channel, member, operation, initialRank)
     var review by remember { mutableStateOf<JsonObject?>(null) }
     var receipt by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("Checking current channel…") }
     var expires by remember { mutableLongStateOf(0L) }
     var subject by remember { mutableStateOf("") }
-    var duration by remember { mutableIntStateOf(86400) }
+    var duration by remember { mutableIntStateOf(if (operation == "mute") 3600 else 86400) }
     var reason by remember { mutableStateOf("") }
     var rank by remember { mutableStateOf("") }
     var entry by remember { mutableStateOf<JsonObject?>(null) }
@@ -68,6 +107,10 @@ internal fun ChannelReview(
         if (ttl <= 0) { status = stale; return@LaunchedEffect }
         expires = SystemClock.elapsedRealtime() + ttl
         if (accountMask.matches(data.text("accountMask"))) subject = "account"
+        if (operation == "rank") {
+            val choices = reviewedRoles(data, client.liveRoleModes(channel, member))
+            if (initialRank != null && initialRank in choices) rank = initialRank
+        }
         review = data
         delay(ttl)
         if (review != null) { review = null; status = stale }
@@ -81,7 +124,10 @@ internal fun ChannelReview(
             status = when (result?.text("status")) {
                 "confirmed" -> {
                     receipt = result.text("receiptId").takeIf { it.isNotBlank() }
-                    "Change confirmed."
+                    val until = (result["expiresAt"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
+                    if (until != null && body.text("request") == "apply")
+                        "Change confirmed. Expires ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(until))}."
+                    else "Change confirmed."
                 }
                 "stale" -> stale
                 "rejected", "unavailable" -> "Change not accepted. Check permissions and review again."
@@ -90,12 +136,15 @@ internal fun ChannelReview(
         }
     }
     val r = review
-    val removes = duration == 0 && r?.get("alwaysKicks") == JsonPrimitive(true)
+    val removes = operation == "ban" && duration == 0 && r?.get("alwaysKicks") == JsonPrimitive(true)
+    val quiet = r != null && nativeQuiet(operation, r)
+    val nativeBan = operation == "ban" && r?.text("provider") == "atheme"
+    val choices = if (operation == "rank" && r != null) reviewedRoles(r, client.liveRoleModes(channel, member)) else emptyList()
     val ready = when (operation) {
         "kick" -> true
-        "rank" -> rank.isNotEmpty()
+        "rank" -> rank in choices
         "unban" -> entry != null
-        else -> subject.isNotEmpty() && (!removes || consent)
+        else -> subject.isNotEmpty() && (!removes || consent) && (!nativeBan || '|' !in reason)
     }
     AlertDialog(onDismissRequest = dismiss, title = { Text("$title · ${member.nick} in $name") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -105,12 +154,11 @@ internal fun ChannelReview(
                 }, label = { Text("Public reason (optional)") }, singleLine = true)
                 "rank" -> {
                     val modes = r.text("currentModes")
-                    val before = ranks.keys.firstOrNull { it in modes } ?: "none"
-                    Text("Live role: ${ranks[before]}. Saved access will not change.")
-                    for ((key, label) in ranks) {
-                        if (key == before || (key != "none" && key !in r.text("supportedModes"))) continue
-                        Choice(label, key == rank) { rank = key }
-                    }
+                    Text(liveRoleLabel(member.prefixes))
+                    Text("Held modes: ${modes.ifEmpty { "none" }}. Saved access will not change.")
+                    if (modes.any { it !in "ohv" }) Text("Higher roles are not changed.")
+                    if (choices.isEmpty()) Text("No role changes authorized.")
+                    for (key in choices) Choice(liveRoles.getValue(key), key == rank) { rank = key }
                 }
                 "unban" -> {
                     val candidates = (r["entries"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().filter {
@@ -127,8 +175,16 @@ internal fun ChannelReview(
                         Choice("Host: $host", subject == "host") { subject = "host" }
                     }
                     if (subject.isEmpty()) Text("Choose a verified account or host mask to continue.")
-                    for ((seconds, label) in listOf(3600 to "1 hour", 86400 to "1 day", 604800 to "1 week", 0 to "Always")) {
-                        if (seconds == 0 && (operation != "ban" || r["canAlways"] != JsonPrimitive(true))) continue
+                    if (nativeBan) {
+                        OutlinedTextField(reason, { input ->
+                            if (input.toByteArray().size <= 300 && input.none { it.isISOControl() }) reason = input
+                        }, label = { Text("Ban reason (optional)") }, singleLine = true, isError = '|' in reason)
+                        if ('|' in reason) Text("Remove | from the reason.")
+                        Text("Only a confirmed expiry is guaranteed.")
+                    }
+                    if (quiet) Text("Atheme quiet: no automatic expiry.")
+                    else for ((seconds, label) in listOf(3600 to "1 hour", 86400 to "1 day", 604800 to "1 week", 0 to "Always")) {
+                        if (seconds == 0 && (operation != "ban" || r["canAlways"] != JsonPrimitive(true) && r["alwaysKicks"] != JsonPrimitive(true))) continue
                         Choice(label, duration == seconds) { duration = seconds }
                     }
                     if (removes) Choice("Also remove everyone matching this mask immediately", consent) { consent = !consent }
@@ -138,6 +194,10 @@ internal fun ChannelReview(
     }, confirmButton = {
         if (r != null) TextButton(enabled = ready, onClick = {
             if (review !== r) return@TextButton
+            if (operation == "rank" && rank !in reviewedRoles(r, client.liveRoleModes(channel, member))) {
+                review = null; status = changed
+                return@TextButton
+            }
             if (!current() || SystemClock.elapsedRealtime() >= expires) {
                 status = if (!current()) changed else stale
                 review = null
@@ -150,7 +210,8 @@ internal fun ChannelReview(
                     "rank" -> put("rank", rank)
                     "unban" -> put("entry", checkNotNull(entry))
                     else -> {
-                        put("subject", subject); put("durationSec", duration)
+                        put("subject", subject); put("durationSec", if (quiet) 0 else duration)
+                        if (nativeBan && reason.isNotBlank()) put("reason", reason.trim())
                         if (removes && consent) put("kick", true)
                     }
                 }

@@ -7,6 +7,9 @@ import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.util.concurrent.TimeUnit
 
+internal fun JsonObject.deviceRef(field: String): String? =
+    ((get(field) as? JsonObject)?.get("ref") as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
+
 internal fun voiceEventsOf(text: String): List<VoiceEvent> {
     if (!text.contains("\"voice_")) return emptyList()
     val value = runCatching { Json.parseToJsonElement(text) }.getOrNull() ?: return emptyList()
@@ -59,7 +62,7 @@ internal class VoiceEvents(
                 if (text.length > 1_048_576) { webSocket.close(1009, null); return }
                 val calls = callEventsOf(text)
                 val voice = voiceEventsOf(text)
-                val hub = if (text.contains("holidayTheme") || text.contains("holiday_theme") || text.contains("support_update") ||
+                val hub = if (text.contains("stat_user") || text.contains("holiday_theme") || text.contains("support_update") ||
                     text.contains("pref_update") || text.contains("friends_update") || text.contains("contacts_update")) {
                     val value = runCatching { Json.parseToJsonElement(text) }.getOrNull()
                     (if (value is JsonArray) value else listOf(value)).filterIsInstance<JsonObject>().filter {

@@ -73,7 +73,6 @@ import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
 import com.kevinpostal.fiberirc.data.prefs.ShareTargetsStore
 import com.kevinpostal.fiberirc.data.push.PendingCounts
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
-import com.kevinpostal.fiberirc.ui.voice.voiceNick
 import com.kevinpostal.fiberirc.ui.actions.ModerationDialogs
 import com.kevinpostal.fiberirc.ui.actions.rememberModerationController
 import com.kevinpostal.fiberirc.ui.activity.ActivityScreen
@@ -180,9 +179,12 @@ fun HubScaffold(
         controller.messenger = null
         membersFor = null
         onPopToRoot(router.tab)
+        controller.hubPage = null
+        shortcutsOpen = page == "shortcuts"
         when (page) {
+            "shortcuts" -> Unit
+            "add-network" -> controller.navigation.addNetwork(null)
             "people", "activity" -> {
-                controller.hubPage = null
                 val target = if (page == "people") HubTab.PEOPLE else HubTab.ACTIVITY
                 router.popToRoot(target)
                 router.select(target)
@@ -491,6 +493,7 @@ fun HubScaffold(
                                     queryBadges = personBadges,
                                     toasts = toasts,
                                     blockList = stores.blockList,
+                                    deviceSettings = deviceSettings,
                                     onOpenPerson = { key -> router.push(HubRoute.Person(key)) },
                                 )
                             }
@@ -552,15 +555,13 @@ fun HubScaffold(
             }
             if (top !is HubRoute.Room && voiceState.session?.ownedByThisClient == true) {
                 VoiceMiniPlayer(voice, apiBaseUrl, openVoiceRoom,
-                    onMessage = { person ->
-                        fiberVoiceClient(manager)?.let { client -> openThread(client, client.queryBuffer(client.voiceNick(person.username))) }
-                    },
+                    fiberClient = fiberVoiceClient(manager),
                     modifier = Modifier.statusBarsPadding().padding(bottom = barsHeight))
             }
         }
 
         // The floating bars: toasts, the voice dock of the owned session on every tab, then the tab bar.
-        CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+        CompositionLocalProvider(LocalGlassBackdrop provides backdrop.takeIf { device.liquidGlassControls }) {
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 SnackbarHost(toasts.host, Modifier.padding(bottom = Grid.gutter)) { ToastPill(it) }
                 if (!barsHidden) {

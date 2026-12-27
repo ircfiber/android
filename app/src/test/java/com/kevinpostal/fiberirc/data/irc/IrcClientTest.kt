@@ -1,6 +1,7 @@
 package com.kevinpostal.fiberirc.data.irc
 
 import com.kevinpostal.fiberirc.data.api.*
+import com.kevinpostal.fiberirc.ui.shell.PersonCardPeerScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
@@ -268,6 +269,35 @@ class IrcClientTest {
     }
 
     @Test
+    fun personCardEvidenceDoesNotSurviveSameNickReplacement() {
+        rebuild { it.copy(networkId = "net", viaBouncer = true) }
+        connectAndOpen()
+        t.feed(":s 001 n :hi")
+        t.feed(":n!u@h JOIN #c")
+        t.feed(":s 353 n = #c :n!u@h")
+        t.feed(":s 366 n #c :End of /NAMES list.")
+        t.feed(":s PONG s :fiberirc-sync")
+        c.upstreamConnected = true
+        c.connectionEpoch = 123L
+        val b = c.buffer("#c")!!
+        b.whoComplete = true
+
+        t.feed(":Ada!u@peer.example JOIN #c")
+        val original = b.member("Ada")!!
+        val scope = PersonCardPeerScope(c, b, original)
+        assertTrue(scope.isCurrent())
+
+        t.feed(":Ada!u@peer.example PART #c :bye")
+        assertFalse(scope.isCurrent())
+
+        t.feed(":Ada!u@peer.example JOIN #c")
+        val replacement = b.member("Ada")!!
+        assertEquals(original, replacement)
+        assertFalse(scope.isCurrent())
+        assertTrue(PersonCardPeerScope(c, b, replacement).isCurrent())
+    }
+
+    @Test
     fun bouncerAttachSendsPassAndNeverJoins() {
         rebuild { it.copy(serverPassword = "n@android-abc/irc-fiber:deadbeef", viaBouncer = true) }
         connectAndOpen()
@@ -489,6 +519,82 @@ class IrcClientTest {
         assertEquals(emptyList<String>(), t.sentLines)
         advance(1)
         assertEquals(listOf("MARKREAD #c timestamp=2026-09-27T10:00:02.500Z"), t.sentLines)
+    }
+
+    @Test
+    fun explicitRenameStillRequiresOperatorButNotMenuAdvertisement() {
+        connectAndOpen()
+        t.feed(":s 001 n :hi")
+        t.feed(":n!u@h JOIN #c")
+        val b = c.buffer("#c")!!
+        t.clearSent()
+        c.sendInput("/rename #c #other", b)
+        assertTrue(t.sentLines.isEmpty())
+        t.feed(":s 353 n = #c :@n!u@h")
+        t.feed(":s 366 n #c :End of /NAMES list.")
+        t.clearSent()
+        assertFalse(c.renameChannel("#c", "#other", ""))
+        c.sendInput("/rename #c #c", b)
+        c.sendInput("/rename #c #other new name", b)
+        assertEquals(listOf("RENAME #c #other :new name"), t.sentLines)
+    }
+
+    @Test
+    fun batchedTailDoesNotAcknowledgeBeforeRendering() {
+        connectAndOpen()
+        t.feed(":s 001 n :hi")
+        t.feed(":n!u@h JOIN #c")
+        val b = c.buffer("#c")!!
+        b.onScreen = true
+        b.foregroundTail = true
+        b.deferReadUntilRendered = true
+        t.feed(":ada!u@h PRIVMSG #c :new")
+        assertEquals(1, b.unreadCount)
+        c.markRead(b)
+        assertEquals(0, b.unreadCount)
+        b.onScreen = false
+        assertFalse(b.deferReadUntilRendered)
+    }
+
+    @Test
+    fun unknownIrcVerbsUseTheGuardedRawPath() {
+        connectAndOpen()
+        t.feed(":s 001 n :hi")
+        c.upstreamConnected = true
+        val query = c.queryBuffer("Ada")
+        t.clearSent()
+        c.sendInput("/WHO Ada", query)
+        c.sendInput("/not-a-verb Ada", query)
+        c.sendInput("/SQUERY NickServ :IDENTIFY password", query)
+        assertEquals(listOf("WHO Ada"), t.sentLines)
+        assertTrue(query.lines.any { it.kind == IrcLineKind.ERROR && it.text.contains("Unknown command") })
+    }
+
+    @Test
+    fun privateServiceCommandsNeedAnApprovedDestinationAndNeverBecomeHistory() {
+        connectAndOpen()
+        t.feed(":s 001 n :hi")
+        c.upstreamConnected = true
+        val query = c.queryBuffer("MemoServ")
+        t.clearSent()
+        val content = "SEND Ada draft"
+        assertNotNull(c.sendPrivateService(query.name, content))
+        assertTrue(t.sentLines.isEmpty())
+        c.services = NetworkServices("atheme", "services.example", mapOf(
+            "memoserv" to ServicePin("MemoServ", "ms", "visible.example")))
+        assertNotNull(c.sendPrivateService(query.name, "SENDGROUP !group draft"))
+        assertNotNull(c.sendPrivateService(query.name, "SENDOPS #c draft"))
+        assertNotNull(c.sendPrivateService(query.name, "SEND !group draft"))
+        assertNotNull(c.sendPrivateService("MemoServ@other.example", content))
+        assertNotNull(c.sendPrivateService(query.name, "$content\nWHOIS Ada"))
+        assertNotNull(c.sendPrivateService(query.name, content + "x".repeat(510)))
+        assertTrue(t.sentLines.isEmpty())
+        c.sendInput(content, query)
+        assertEquals(listOf("PRIVMSG MemoServ@services.example :$content"), t.sentLines)
+        assertTrue(query.lines.none { it.text.contains(content) })
+        t.feed(":n!u@h PRIVMSG MemoServ :$content")
+        t.feed(":MemoServ!ms@visible.example NOTICE n :Memo delivered")
+        assertEquals(listOf("Memo delivered"), query.lines.map { it.text })
     }
 
     @Test
@@ -822,8 +928,12 @@ class IrcClientTest {
         t.clearSent()
         assertTrue(c.requestOlderHistory(b))
         assertEquals(listOf("CHATHISTORY LATEST #c * 100"), t.sentLines)
+        b.unreadCount = 2
+        b.highlightCount = 1
         t.feed(":s BATCH +h2 chathistory #c")
         t.feed(":s BATCH -h2")
+        assertEquals(0, b.unreadCount)
+        assertEquals(0, b.highlightCount)
         assertEquals(listOf("#c" to 0), spy.history)
         assertTrue(b.historyExhausted)
         t.clearSent()
@@ -907,9 +1017,15 @@ class IrcClientTest {
         t.clearSent()
         assertTrue(c.requestOlderHistory(b))
         assertEquals(1, t.sentLines.size)
+        b.unreadCount = 3
+        b.highlightCount = 1
         t.feed("FAIL CHATHISTORY INVALID_TARGET BEFORE #c :Unknown target")
         assertFalse(b.historyLoading)
-        assertTrue(b.historyExhausted)
+        assertFalse(b.historyExhausted)
+        assertFalse(c.canRequestOlderHistory(b))
+        c.markRead(b)
+        assertEquals(3, b.unreadCount)
+        assertEquals(1, b.highlightCount)
     }
 
     @Test

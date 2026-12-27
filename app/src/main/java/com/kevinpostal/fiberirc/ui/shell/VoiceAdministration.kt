@@ -65,7 +65,6 @@ private enum class Moderation(val command: String, @StringRes val label: Int, va
     STOP_SCREEN("stop_screen_share", R.string.voice_stop_screen),
     REMOVE("remove", R.string.voice_mod_remove, destructive = true),
     BAN("ban", R.string.voice_mod_ban, destructive = true),
-    UNBAN("unban", R.string.voice_mod_unban),
 }
 
 /**
@@ -77,7 +76,7 @@ fun VoiceModeration(owner: VoiceRoomOwner, room: String, account: String, name: 
     val state by owner.state.collectAsState()
     val target = state.snapshot?.rooms?.firstOrNull { it.id == room && it.canModerate }
     val person = target?.participants?.firstOrNull { it.accountId == account }
-    if (account == owner.accountId || target == null) {
+    if (account == owner.accountId || target == null || person == null) {
         AlertDialog(onDismissRequest = onDismiss, title = { Text("Moderation unavailable") },
             text = { Text("You cannot moderate yourself or a room you do not moderate.") },
             confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } })
@@ -91,11 +90,10 @@ fun VoiceModeration(owner: VoiceRoomOwner, room: String, account: String, name: 
             title = name,
             subtitle = account.takeIf { it != name },
             actions = Moderation.entries.filter { when (it) {
-                Moderation.STOP_CAMERA -> person?.camera == true
-                Moderation.STOP_SCREEN -> person?.screenShare == true
-                Moderation.MUTE -> person?.serverMuted != true
-                Moderation.CLEAR_MUTE -> person?.serverMuted != false
-                Moderation.UNBAN -> person == null
+                Moderation.STOP_CAMERA -> person.camera
+                Moderation.STOP_SCREEN -> person.screenShare
+                Moderation.MUTE -> !person.serverMuted
+                Moderation.CLEAR_MUTE -> person.serverMuted
                 else -> true
             } }.map { m -> SheetAction(stringResource(m.label), destructive = m.destructive) { chosen = m } },
             onDismiss = { if (chosen == null) onDismiss() else picked = chosen },

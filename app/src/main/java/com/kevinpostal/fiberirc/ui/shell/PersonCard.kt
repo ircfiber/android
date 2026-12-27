@@ -7,7 +7,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.kevinpostal.fiberirc.data.e2ee.E2eeServiceState
 import com.kevinpostal.fiberirc.data.irc.*
 import com.kevinpostal.fiberirc.data.api.SiteApi
 import com.kevinpostal.fiberirc.data.people.*
@@ -51,7 +53,11 @@ internal fun PersonCard(hub: HubPeople, cl: IrcClient, channel: IrcBuffer, nick:
         }
     }
     if (memo) { ServiceDialog(shell.api, cl, "memos", target = friend?.account.orEmpty(), onDismiss = ::close); return }
-    profile?.let { EditProfile(shell.api, it, ::close) { close() }; return }
+    val editing = profile
+    if (editing != null) {
+        EditProfile(shell.api, editing, ::close) { close() }
+        return
+    }
     fun send(full: Boolean) {
         if (!IrcClient.isValidNick(nick) || cl !in shell.clients || cl.state != IrcState.CONNECTED || block.isBlocked(nick)) {
             message = "Check the nickname, connection and ignore list."; return
@@ -66,6 +72,7 @@ internal fun PersonCard(hub: HubPeople, cl: IrcClient, channel: IrcBuffer, nick:
         if (full) { close(); shell.show(target, cl) }
     }
     HubDialog(nick, ::close) {
+        PersonCardClientLabel(shell.manager, cl, channel, nick)
         if (channel.kind == IrcBufferKind.CHANNEL) Text("${channel.name} · ${cl.settings.networkName}")
         if (!member?.realname.isNullOrBlank()) Text(member?.realname.orEmpty())
         if (message.isNotEmpty()) Text(message)
@@ -126,6 +133,59 @@ internal fun PersonCard(hub: HubPeople, cl: IrcClient, channel: IrcBuffer, nick:
     }
 }
 
+private fun hasPersonCardScope(client: IrcClient, channel: IrcBuffer, member: IrcMember): Boolean =
+    client.settings.viaBouncer && client.settings.networkId.isNotBlank() && client.connectionEpoch > 0 &&
+        client.activeChannel(channel) && channel.namesComplete && channel.whoComplete &&
+        !member.nick.equals(client.nick, ignoreCase = true) && channel.member(client.nick) != null &&
+        member.user.isNotBlank() && member.host.isNotBlank()
+
+internal class PersonCardPeerScope(
+    private val client: IrcClient,
+    private val channel: IrcBuffer,
+    private val member: IrcMember,
+) {
+    private val epoch = client.connectionEpoch
+
+    // A PART/rejoin with byte-identical member fields still replaces the member object.
+    fun isCurrent(): Boolean = client.connectionEpoch == epoch && hasPersonCardScope(client, channel, member) &&
+        channel.member(member.nick) === member
+}
+
+private class PersonCardPeerEvidence(val scope: PersonCardPeerScope, val expiry: Long)
+
+@Composable
+private fun PersonCardClientLabel(manager: IrcSessionManager, client: IrcClient, channel: IrcBuffer, nick: String) {
+    val service = manager.e2ee ?: return
+    val state by service.state.collectAsState()
+    val running = state as? E2eeServiceState.Running ?: return
+    manager.revision.collectAsState().value
+    val member = channel.member(nick) ?: return
+    if (client !in manager.clients.value || !hasPersonCardScope(client, channel, member)) return
+
+    val epoch = client.connectionEpoch
+    key(service, running.generation, client, epoch, channel, nick) {
+        var evidence by remember { mutableStateOf<PersonCardPeerEvidence?>(null) }
+        LaunchedEffect(running, member) {
+            val scope = PersonCardPeerScope(client, channel, member)
+            fun current() = client.connectionEpoch == epoch && client in manager.clients.value && scope.isCurrent() &&
+                (service.state.value as? E2eeServiceState.Running)?.generation == running.generation
+            val expiry = if (current()) service.peerClientExpiry(running.generation, client.settings.networkId, channel.name, member) else null
+            evidence = if (expiry != null && expiry > System.currentTimeMillis() && current()) {
+                PersonCardPeerEvidence(scope, expiry)
+            } else null
+        }
+
+        val proof = evidence
+        if (proof != null && proof.scope.isCurrent() && proof.expiry > System.currentTimeMillis()) {
+            LaunchedEffect(proof.expiry) {
+                delay(proof.expiry - System.currentTimeMillis())
+                if (evidence?.expiry == proof.expiry) evidence = null
+            }
+            Text("Using IRC Fiber", style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
 internal fun JsonObject.valueText(name: String) = (get(name) as? JsonPrimitive)?.contentOrNull.orEmpty()
 internal fun JsonObject.flagged(name: String) = get(name) == JsonPrimitive(true)
 internal fun JsonObject.children(name: String) = (get(name) as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
@@ -155,7 +215,11 @@ private fun FiberEye(shell: ShellController, client: IrcClient, nick: String) {
         if (data == null) error = "No current session, or lookup failed."
     }
     if (error.isNotEmpty()) { Text(error); TextButton(onClick = { request++ }) { Text("Retry") } }
-    val who = data ?: run { if (error.isEmpty()) Text("Loading…"); return }
+    val who = data
+    if (who == null) {
+        if (error.isEmpty()) Text("Loading…")
+        return
+    }
     val ip = (who["address"] as? JsonObject)?.valueText("ip").orEmpty()
     val intel = who["intel"] as? JsonObject
     val org = (intel?.get("network") as? JsonObject)?.valueText("org").orEmpty()

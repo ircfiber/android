@@ -62,6 +62,29 @@ class StoresTest {
     }
 
     @Test
+    fun ignoreSaveCannotRepopulateAnotherAccount() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val store = BlockListStore { gate.await() }
+        val job = launch { store.block("first") }
+        testScheduler.runCurrent()
+        store.load(listOf("second!*@*"))
+        gate.complete(Unit)
+        job.join()
+        assertEquals(listOf("second!*@*"), store.masks.value)
+    }
+
+    @Test
+    fun staleSnapshotCannotRestoreOldDisplayAndPrefixValues() {
+        val store = AccountSettingsStore(MemoryPrefs(), null, null, null)
+        fun snapshot(version: Long, on: Boolean) = Me(id = "1", username = "test", prefVersion = version,
+            showMemberPrefixes = on, displayPrefs = JsonObject(mapOf("showUserIcons" to JsonPrimitive(on))))
+        store.load(snapshot(3, false))
+        store.load(snapshot(2, true))
+        assertFalse(store.showMemberPrefixes.value)
+        assertFalse(store.display.value.showUserIcons)
+    }
+
+    @Test
     fun pinFailureUndoesOnlyThatChange() = runTest {
         val prefs = MemoryPrefs()
         val gate = CompletableDeferred<Unit>()
@@ -234,6 +257,39 @@ class StoresTest {
         assertFalse(store.showMemberPrefixes.value)
         store.reset()
         assertEquals(DisplayPrefs(), store.display.value)
+    }
+
+    @Test
+    fun liveCadencePersistsOnlySupportedIntervals() {
+        val prefs = MemoryPrefs()
+        val store = DeviceSettingsStore(prefs)
+        store.update { it.copy(liveUpdateIntervalMs = 500) }
+        assertEquals(500, DeviceSettingsStore(prefs).settings.value.liveUpdateIntervalMs)
+        store.update { it.copy(liveUpdateIntervalMs = Int.MAX_VALUE) }
+        assertEquals(0, store.settings.value.liveUpdateIntervalMs)
+    }
+
+    @Test
+    fun removalOnlyResetsTheAffectedDeviceOnceAndDoesNotResurrectOldPrefs() {
+        val device = DeviceSettingsStore(MemoryPrefs())
+        val offline = okhttp3.OkHttpClient.Builder().addInterceptor { error("Device snapshots must not trigger a network request") }.build()
+        val profile = ClientProfile(com.kevinpostal.fiberirc.data.api.SiteApi(offline, "https://example.invalid"), device)
+        val original = Me("one", "user", clientPrefs = JsonObject(mapOf("sidebarLeft" to JsonPrimitive(false))), prefVersion = 4)
+        profile.load(original)
+        assertFalse(device.settings.value.sidebarLeft)
+        val empty = original.copy(clientPrefs = JsonObject(emptyMap()), prefVersion = 5)
+        profile.deviceRemoved(empty.copy(id = "other"), 1)
+        profile.deviceRemoved(empty.copy(prefVersion = 2), 2)
+        assertFalse(device.settings.value.sidebarLeft)
+        profile.deviceRemoved(empty, 3)
+        profile.load(empty)
+        assertTrue(device.settings.value.sidebarLeft)
+        profile.load(original)
+        assertTrue(device.settings.value.sidebarLeft)
+        profile.load(original.copy(prefVersion = 6))
+        profile.deviceRemoved(empty.copy(prefVersion = 7), 3)
+        assertFalse(device.settings.value.sidebarLeft)
+        profile.reset()
     }
 
     @Test

@@ -171,10 +171,10 @@ class MentionColorizer private constructor(private val pattern: Pattern) {
 /** The mode indicator before a sender (Settings → Display → Mode indicators): a dot, the prefix symbol, or nothing. */
 object ModeGlyph {
     fun glyph(prefixes: String, mode: ModeIndicator): String? {
-        val first = prefixes.firstOrNull() ?: return null
+        if (prefixes.isEmpty()) return null
         return when (mode) {
             ModeIndicator.HIDDEN -> null
-            ModeIndicator.SYMBOLS -> first.toString()
+            ModeIndicator.SYMBOLS -> prefixes
             ModeIndicator.DOTS -> "•"
         }
     }

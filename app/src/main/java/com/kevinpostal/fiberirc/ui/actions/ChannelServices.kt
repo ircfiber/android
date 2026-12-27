@@ -24,7 +24,12 @@ import kotlinx.serialization.json.*
                 link("Settings", Inquiry.channelOptionList, room)
                 link("Entry messages", Inquiry.channelEntryMessageList, room)
                 link("Channel bot", Inquiry.botInfo, room)
-                if (buffer != null) ServiceButton("Write a memo…") { open(buffer, "channelMemo") }
+                if (data.str("provider") == "atheme") {
+                    action("Recover control of $channel", Change.channelRecover)
+                    if (client.services?.trusted("memoserv") != null)
+                        link("Write a memo to operators…", Inquiry.memoOpsInfo, room)
+                    else Text("Approve MemoServ to send a memo to operators.")
+                } else if (buffer != null) ServiceButton("Write a memo…") { open(buffer, "channelMemo") }
                 val topic = serviceInput("Saved topic", data.str("topic"))
                 action("Save topic", Change.channelTopicSet, fields("topic" to topic), topic != data.str("topic"))
                 for ((key, change) in mapOf("keepTopic" to Change.channelKeepTopic, "topicLocked" to Change.channelTopicLock)) {
@@ -50,10 +55,26 @@ import kotlinx.serialization.json.*
             action("Copy to $other", Change.channelClone, enabled = serviceInput("Type $other to confirm") == other)
         }
         Inquiry.channelOptionList -> for ((key, value) in data.obj("options")) {
-            if (key !in setOf("restricted", "secureOps", "peace", "persist", "privateChannel", "signKick")) continue
-            Text("$key: ${value.jsonPrimitive.content}")
-            for (option in if (key == "signKick") listOf("on", "off", "level") else listOf("on", "off")) {
-                if (value != JsonPrimitive(option)) action("Set $key $option", Change.channelOptionSet, fields("option" to key, "value" to option))
+            val native = data.str("provider") == "atheme"
+            val options = when {
+                key in listOf("restricted", "secureOps", "privateChannel") -> listOf("on", "off")
+                native && key in listOf("guard", "pubAcl") -> listOf("on", "off")
+                native && key == "verbose" -> listOf("on", "ops", "off")
+                native && key == "antiflood" -> listOf("quiet", "kickBan", "off")
+                !native && key == "signKick" -> listOf("on", "off", "level")
+                !native && key in listOf("peace", "persist") -> listOf("on", "off")
+                else -> continue
+            }
+            val label = when (key) {
+                "secureOps" -> if (native) "Secure" else "Secure ops"
+                "pubAcl" -> "Public access list"
+                "privateChannel" -> "Private channel"
+                "antiflood" -> "Flood protection"
+                else -> key
+            }
+            Text("$label: ${data.obj("options").str(key)}")
+            for (option in options) {
+                if (value != JsonPrimitive(option)) action("Set $label $option", Change.channelOptionSet, fields("option" to key, "value" to option))
             }
         }
         Inquiry.channelEntryMessageList -> {

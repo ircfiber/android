@@ -107,6 +107,7 @@ import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
 import com.kevinpostal.fiberirc.ui.components.AlertDialog
 import com.kevinpostal.fiberirc.ui.components.AlertMessage
 import com.kevinpostal.fiberirc.data.voice.mayPublish
+import com.kevinpostal.fiberirc.data.voice.maySpeakNow
 import com.kevinpostal.fiberirc.data.voice.VideoTileKey
 import com.kevinpostal.fiberirc.ui.shell.VoiceTalkButton
 import androidx.compose.runtime.rememberCoroutineScope
@@ -122,7 +123,6 @@ import com.kevinpostal.fiberirc.ui.components.Slider
 import com.kevinpostal.fiberirc.ui.components.TextButton
 import com.kevinpostal.fiberirc.ui.shell.VoiceAdminPage
 import com.kevinpostal.fiberirc.ui.shell.VoiceAdministration
-import com.kevinpostal.fiberirc.ui.shell.VoiceModeration
 import com.kevinpostal.fiberirc.ui.theme.Corners
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
@@ -140,9 +140,14 @@ internal fun validVoiceChannel(value: String): String =
  */
 internal fun fiberVoiceClient(manager: IrcSessionManager): IrcClient? {
     val known = manager.networkInfos.value
-    return manager.clients.value.firstOrNull { client ->
-        (known.firstOrNull { it.id == client.settings.networkId }?.host ?: client.settings.host).equals("irc.ircfiber.com", true)
+    var fallback: IrcClient? = null
+    for (client in manager.clients.value) {
+        val info = known.firstOrNull { it.id == client.settings.networkId }
+        if (!(info?.host ?: client.settings.host).equals("irc.ircfiber.com", true)) continue
+        if (info?.systemManaged == true) return client
+        if (fallback == null || fallback.state != IrcState.CONNECTED && client.state == IrcState.CONNECTED) fallback = client
     }
+    return fallback
 }
 
 private const val VOICE_LAYOUT_GRID = "grid"
@@ -237,18 +242,11 @@ fun VoiceRoomScreen(
         if (page == RoomPage.Chat || page == RoomPage.Participants) lastPanel = page
         pages = pages + page
     }
-    val linked = state.snapshot?.rooms?.firstOrNull { it.id == roomId }
-    val message: (VoiceParticipant) -> Unit = { person ->
-        if (fiberClient != null && !person.bot && person.accountId != owner.accountId) {
-            val nick = fiberClient.voiceNick(person.username)
-            onOpenThread(fiberClient, fiberClient.queryBuffer(nick))
-        }
-    }
     when (val page = pages.lastOrNull()) {
         null -> Unit
         RoomPage.Preferences -> return VoiceAudioPreferencesScreen(owner, back)
         RoomPage.Participants, RoomPage.Chat -> Unit
-        is RoomPage.Participant -> return VoiceParticipantScreen(owner, roomId, page.person, back, message.takeIf { fiberClient != null })
+        is RoomPage.Participant -> return VoiceParticipantScreen(owner, roomId, page.person, back, fiberClient)
         is RoomPage.Admin -> return VoiceAdministration(owner, page.start, back)
     }
 
@@ -453,11 +451,40 @@ private fun VoicePreJoin(owner: VoiceRoomOwner, room: VoiceRoom, channel: String
             LinkButton("New room") { push(RoomPage.Admin(VoiceAdminPage.Editor(null))) }
             if (room.canManage) LinkButton("Edit room") { push(RoomPage.Admin(VoiceAdminPage.Editor(room.id))) }
         }
-        if (room.canModerate) room.participants.orEmpty().filter { it.accountId != owner.accountId }.forEach { person ->
-            LinkButton("Moderate "+person.username) { push(RoomPage.Participant(person)) }
+        if (room.canModerate) {
+            var unban by remember(room.id) { mutableStateOf(false) }
+            LinkButton("Unban by account UUID") { unban = true }
+            if (unban) VoiceUnban(owner, room) { unban = false }
+            room.participants.orEmpty().filter { it.accountId != owner.accountId }.forEach { person ->
+                LinkButton("Moderate "+person.username) { push(RoomPage.Participant(person)) }
+            }
         }
         VoicePreflight(owner, room.cameraAllowed)
     }
+}
+
+@Composable
+private fun VoiceUnban(owner: VoiceRoomOwner, room: VoiceRoom, dismiss: () -> Unit) {
+    var draft by remember(room.id) { mutableStateOf("") }
+    val id = draft.trim().lowercase()
+    val valid = id.length == 36 && id != owner.accountId &&
+        runCatching { java.util.UUID.fromString(id).toString() == id }.getOrDefault(false) &&
+        room.participants.orEmpty().none { it.accountId == id }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Unban by account UUID") },
+        text = {
+            OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text(stringResource(R.string.voice_account_id)) },
+                isError = draft.isNotBlank() && !valid)
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.voice_cancel)) } },
+        confirmButton = {
+            TextButton(onClick = { owner.moderate(room.id, id, "unban"); dismiss() }, enabled = valid && room.canModerate) {
+                Text(stringResource(R.string.voice_mod_unban))
+            }
+        },
+    )
 }
 
 /** Joins a room from [content]'s button, asking first when that ends the account's session here or elsewhere. */
@@ -560,7 +587,9 @@ private fun StageTileView(owner: VoiceRoomOwner, room: VoiceRoom, tile: StageTil
         }
         Text(if (pinned) "Unpin" else "Pin", color = Color.White, modifier = Modifier.align(Alignment.TopEnd)
             .background(Color.Black.copy(alpha = .7f)).clickable { owner.pin(if (pinned) null else tileKey) }.padding(8.dp))
-        if (tile.source == VoiceVideoSource.SCREEN && tile.sessionId in state.shareAudio) SharedAudio(owner, Modifier.align(Alignment.BottomEnd))
+        if (tile.source == VoiceVideoSource.SCREEN && tile.sessionId in state.shareAudio) {
+            SharedAudio(owner, Modifier.align(if (tile.person?.bot == true) Alignment.TopStart else Alignment.BottomEnd))
+        }
     }
 }
 
@@ -675,10 +704,11 @@ private fun VoiceSoloCard(title: String, channel: String, baseUrl: String, fiber
             clipboard.setText(AnnotatedString(url))
             copied = true
         }
-        if (channel.isNotEmpty() && fiberClient?.buffer(channel)?.joined == true) {
+        val buffer = fiberClient?.buffer(channel)
+        if (channel.isNotEmpty() && fiberClient != null && buffer != null && fiberClient.writable(buffer)) {
             LinkButton(stringResource(R.string.voice_post_in, channel), Modifier.testTag("voicePostInChannel")) {
-                fiberClient.buffer(channel)?.let {
-                    fiberClient.sendMessage(context.getString(R.string.voice_solo_post_text, title, url), it, false)
+                if (fiberClient.writable(buffer)) {
+                    fiberClient.sendMessage(context.getString(R.string.voice_solo_post_text, title, url), buffer, false)
                 }
             }
         }
@@ -803,16 +833,15 @@ private fun VoiceControls(
     slot: Modifier,
 ) {
     val state by owner.state.collectAsState()
-    val connected = state.phase == "connected"
     val camera = state.session?.camera == true
     val call = room.kind == VoiceRoomKind.CALL
     // Held, the microphone opens its route and test.
     ControlCapsule(
-        if (state.muted && state.media.pushToTalk) "Arm" else stringResource(if (state.muted) R.string.voice_control_unmute else R.string.voice_control_mute),
-        stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute),
-        onClick = { owner.perform { owner.setMuted(!state.muted) } },
+        if (state.micBusy) "Cancel" else if (state.muted && state.media.pushToTalk) "Arm" else stringResource(if (state.muted) R.string.voice_control_unmute else R.string.voice_control_mute),
+        if (state.micBusy) "Cancel microphone request" else stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute),
+        onClick = { owner.perform { owner.setMuted(state.micBusy || !state.muted) } },
         onLongClick = onOpenDevices,
-        enabled = connected,
+        enabled = state.micBusy || !state.muted || state.maySpeakNow() && !state.deafened,
         modifier = slot.testTag("voiceMic"),
     )
     // Absent where the room forbids cameras. Held, it switches between front and back.
@@ -847,7 +876,10 @@ private fun VoiceControls(
     ControlCapsule(
         stringResource(if (call) R.string.voice_end_call else R.string.voice_control_leave),
         stringResource(if (call) R.string.voice_end_call else R.string.voice_leave),
-        onClick = { if (call) calls?.hangUp() else owner.perform { owner.leave() } },
+        onClick = {
+            if (call && calls != null && calls.active.value?.roomId == room.id) calls.hangUp()
+            else owner.perform { owner.leave() }
+        },
         destructive = true,
         modifier = slot.testTag("voiceLeave"),
     )
@@ -924,8 +956,6 @@ internal fun VoiceMore(
 ) {
     val context = LocalContext.current
     var step by remember { mutableStateOf(MoreStep.ACTIONS) }
-    var account by remember { mutableStateOf<String?>(null) }
-    account?.let { return VoiceModeration(owner, room.id, it, it, onDismiss) }
     val shareable = state.phase == "connected" && state.session?.ownedByThisClient == true &&
         state.session.roomId == room.id && state.snapshot?.available == true && state.snapshot.enabled && room.screenShareAllowed
     LaunchedEffect(shareable, step) {
@@ -968,7 +998,7 @@ internal fun VoiceMore(
                     add(SheetAction(stringResource(R.string.voice_edit_room)) { onOpen(RoomPage.Admin(VoiceAdminPage.Editor(room.id))) })
                     add(SheetAction(stringResource(R.string.voice_members)) { onOpen(RoomPage.Admin(VoiceAdminPage.Members(room.id))) })
                 }
-                if (room.canModerate) add(SheetAction(stringResource(R.string.voice_moderate_account)) { next = MoreStep.ACCOUNT })
+                if (room.canModerate) add(SheetAction("Unban by account UUID") { next = MoreStep.ACCOUNT })
                 add(SheetAction(stringResource(R.string.voice_report)) { LinkOpener.open(context, "${baseUrl.trimEnd('/')}/support", true) })
             }
             ActionSheet(
@@ -984,18 +1014,7 @@ internal fun VoiceMore(
                 Slider(state.volume, owner::setVolume, Modifier.fillMaxWidth().padding(24.dp))
             }
         }
-        MoreStep.ACCOUNT -> {
-            var draft by remember { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = onDismiss,
-                title = { Text(stringResource(R.string.voice_account_id)) },
-                text = { OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth(), singleLine = true) },
-                dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.voice_cancel)) } },
-                confirmButton = {
-                    TextButton(onClick = { account = draft.trim() }, enabled = draft.isNotBlank()) { Text(stringResource(R.string.voice_done)) }
-                },
-            )
-        }
+        MoreStep.ACCOUNT -> VoiceUnban(owner, room, onDismiss)
         MoreStep.LINK -> {
             var draft by remember { mutableStateOf("") }
             val scope = rememberCoroutineScope()

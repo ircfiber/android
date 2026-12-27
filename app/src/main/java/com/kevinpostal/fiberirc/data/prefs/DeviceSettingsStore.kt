@@ -25,6 +25,7 @@ data class DeviceSettings(
     val messageLayout: String = "separate",
     val markAwayWhenInactive: Boolean = false,
     val awayAfterMinutes: Int = 15,
+    val liveUpdateIntervalMs: Int = 0,
     val showSeconds: Boolean = false,
     val colouriseNicknames: Boolean = true,
     val convertEmoji: Boolean = true,
@@ -39,6 +40,10 @@ data class DeviceSettings(
     val shareTyping: Boolean = true,
     val showTyping: Boolean = true,
     val showHolidayThemes: Boolean = true,
+    val sidebarLeft: Boolean = true,
+    val liquidGlass: Boolean = true,
+    val liquidGlassControls: Boolean = true,
+    val peopleSort: String = "recent",
     val groupMessages: Boolean = true,
     val embedVideos: Boolean = true,
     val autoplayMedia: Boolean = false,
@@ -86,7 +91,14 @@ data class DeviceSettings(
 
 /** `device_settings` SharedPreferences, keys `device.<name>` (the iOS UserDefaults names). Main-thread confined. */
 class DeviceSettingsStore(private val prefs: SharedPreferences) {
-    constructor(context: Context) : this(context.getSharedPreferences(FILE, Context.MODE_PRIVATE))
+    constructor(context: Context) : this(context.getSharedPreferences(FILE, Context.MODE_PRIVATE)) {
+        if (!prefs.contains(key("peopleSort"))) {
+            val previous = context.getSharedPreferences("people", Context.MODE_PRIVATE)
+            val sort = previous.getString("people_sort", null)?.lowercase()
+            if (sort != null && sort in listOf("name", "online", "recent")) update { it.copy(peopleSort = sort) }
+            previous.edit().remove("people_sort").apply()
+        }
+    }
 
     internal var onProfileChange: ((DeviceSettings, DeviceSettings) -> Unit)? = null
     internal fun bindProfile(id: String): Boolean {
@@ -111,6 +123,7 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
     private fun normalized(s: DeviceSettings) = s.copy(
         photoMaxDimension = s.photoMaxDimension.coerceAtLeast(0),
         awayAfterMinutes = s.awayAfterMinutes.takeIf { it == 5 || it == 15 || it == 30 || it == 60 } ?: 15,
+        liveUpdateIntervalMs = s.liveUpdateIntervalMs.takeIf { it == 250 || it == 500 || it == 1000 } ?: 0,
         composeStyleRecents = s.composeStyleRecents.take(DeviceSettings.MAX_RECENTS),
     )
 
@@ -140,6 +153,7 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
                 messageLayout = prefs.getString(key("messageLayout"), null) ?: if (b("nicknamesOnSeparateLine", d.nicknamesOnSeparateLine)) "separate" else "inline",
                 markAwayWhenInactive = b("markAwayWhenInactive", false),
                 awayAfterMinutes = prefs.getInt(key("awayAfterMinutes"), 15),
+                liveUpdateIntervalMs = prefs.getInt(key("liveUpdateIntervalMs"), 0),
                 showSeconds = b("showSeconds", d.showSeconds),
                 colouriseNicknames = b("colouriseNicknames", d.colouriseNicknames),
                 convertEmoji = b("convertEmoji", d.convertEmoji),
@@ -151,6 +165,10 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
                 shareTyping = b("shareTyping", d.shareTyping),
                 showTyping = b("showTyping", d.showTyping),
                 showHolidayThemes = b("showHolidayThemes", d.showHolidayThemes),
+                sidebarLeft = b("sidebarLeft", d.sidebarLeft),
+                liquidGlass = b("liquidGlass", d.liquidGlass),
+                liquidGlassControls = b("liquidGlassControls", d.liquidGlassControls),
+                peopleSort = prefs.getString(key("peopleSort"), null) ?: d.peopleSort,
                 groupMessages = b("groupMessages", d.groupMessages),
                 embedVideos = b("embedVideos", d.embedVideos),
                 autoplayMedia = b("autoplayMedia", d.autoplayMedia),
@@ -191,6 +209,7 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
         e.putString(key("messageLayout"), s.messageLayout)
         b("markAwayWhenInactive", s.markAwayWhenInactive)
         e.putInt(key("awayAfterMinutes"), s.awayAfterMinutes)
+        e.putInt(key("liveUpdateIntervalMs"), s.liveUpdateIntervalMs)
         b("showSeconds", s.showSeconds)
         b("colouriseNicknames", s.colouriseNicknames)
         b("convertEmoji", s.convertEmoji)
@@ -202,6 +221,10 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
         b("shareTyping", s.shareTyping)
         b("showTyping", s.showTyping)
         b("showHolidayThemes", s.showHolidayThemes)
+        b("sidebarLeft", s.sidebarLeft)
+        b("liquidGlass", s.liquidGlass)
+        b("liquidGlassControls", s.liquidGlassControls)
+        e.putString(key("peopleSort"), s.peopleSort)
         b("groupMessages", s.groupMessages)
         b("embedVideos", s.embedVideos)
         b("autoplayMedia", s.autoplayMedia)
