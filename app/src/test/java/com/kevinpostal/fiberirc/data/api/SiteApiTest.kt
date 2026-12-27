@@ -97,7 +97,8 @@ class SiteApiTest {
         server.enqueue(MockResponse().setResponseCode(400))
         assertEquals(SiteApiError.BadCredentials, (api.login("a", "b") as LoginResult.Failure).error)
         server.enqueue(MockResponse().setResponseCode(429))
-        assertEquals(SiteApiError.Server(429), (api.login("a", "b") as LoginResult.Failure).error)
+        val rateLimit = (api.login("a", "b") as LoginResult.Failure).error
+        assertTrue(rateLimit is SiteApiError.Message && rateLimit.text.contains("15 minutes"))
     }
 
     @Test
