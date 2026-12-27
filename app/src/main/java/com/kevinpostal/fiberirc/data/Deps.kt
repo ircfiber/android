@@ -1,6 +1,7 @@
 package com.kevinpostal.fiberirc.data
 
 import android.app.Application
+import android.content.Context
 import androidx.annotation.MainThread
 import com.kevinpostal.fiberirc.BuildConfig
 import com.kevinpostal.fiberirc.data.api.CookieJarStore
@@ -31,7 +32,9 @@ import com.kevinpostal.fiberirc.data.push.ConversationShortcuts
 import com.kevinpostal.fiberirc.data.push.PushRegistrar
 import com.kevinpostal.fiberirc.data.update.AppUpdates
 import com.kevinpostal.fiberirc.data.update.PlayUpdateFlow
+import com.kevinpostal.fiberirc.data.update.UpdateBlocker
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
+import com.kevinpostal.fiberirc.ui.login.LoginViewModel
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,7 +51,8 @@ import okhttp3.OkHttpClient
  *
  * The signed-in IRC [session] belongs to the process, not an activity: recreating or reopening
  * [com.kevinpostal.fiberirc.MainActivity] shows the same connections, and [IrcConnectionService] keeps them out of
- * the cached-app freezer meanwhile. A cold start begins at sign-in; nothing here signs in by itself.
+ * the cached-app freezer meanwhile. A cold start begins at sign-in; only [restoreSession], after the app installed
+ * its own update, signs in by itself.
  */
 class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.API_BASE_URL) {
     private val sessionScope = MainScope()
@@ -141,7 +145,12 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
     /** Native PRF passkeys for encryption backup/unlock; the root activity attaches to present the system sheets. */
     val passkeys = E2eePasskeys(app, apiBaseUrl)
 
-    val appUpdates = AppUpdates(app)
+    /** Whether an upload is running; the signed-in shell, which owns the uploads, sets it. */
+    var uploadRunning: () -> Boolean = { false }
+
+    val appUpdates = AppUpdates(app, ::updateBlocker) {
+        (session.value as? IrcSessionState.Session)?.manager?.let { !it.isTornDown && !it.connectionsPaused } == true
+    }
     val playUpdateFlow = PlayUpdateFlow(appUpdates)
 
     private val _session = MutableStateFlow<IrcSessionState>(IrcSessionState.Login(null, 0))
@@ -157,7 +166,10 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
      * never start and sign-in shows why.
      */
     @MainThread
-    fun startSession(start: SessionStart) {
+    fun startSession(start: SessionStart) = startSession(start) { IrcConnectionService.start(app) }
+
+    /** [keepAlive] makes sure the foreground service runs; it throws when Android refuses. */
+    private fun startSession(start: SessionStart, keepAlive: () -> Unit) {
         if ((_session.value as? IrcSessionState.Session)?.manager?.isTornDown == false) return
         lateinit var manager: IrcSessionManager
         // Only the current session may leave for sign-in; a replaced one's late callback is ignored.
@@ -177,7 +189,7 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
         accountSettings.scrollback?.bind(start.account, manager, pinList)
         _session.value = IrcSessionState.Session(manager, start.account)
         try {
-            IrcConnectionService.start(app)
+            keepAlive()
         } catch (e: RuntimeException) {
             // ForegroundServiceStartNotAllowedException / SecurityException: unkept sockets would be frozen.
             AppLog.e(TAG, "connection service refused to start", e)
@@ -185,6 +197,51 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
             return
         }
         manager.start()
+    }
+
+    /**
+     * Signs back in without the screen, for the already running [IrcConnectionService] after the app installed its
+     * own update: the stored session's account, its settings and its connections, as sign-in does once the
+     * Community Guidelines were accepted. Any failure (signed out, offline, guidelines never accepted) starts
+     * nothing; the app then begins at sign-in when opened. True when a session is running afterwards.
+     */
+    @MainThread
+    suspend fun restoreSession(): Boolean {
+        fun running() = (_session.value as? IrcSessionState.Session)?.manager?.isTornDown == false
+        if (running()) return true
+        val accepted = app.getSharedPreferences(LoginViewModel.APP_PREFS_FILE, Context.MODE_PRIVATE)
+            .getBoolean(LoginViewModel.KEY_ACCEPTED_TERMS, false)
+        if (!accepted) return false
+        val me = api.me().getOrNull() ?: return false
+        accountStores.loadAtLogin(me)
+        deviceSettings.takeLegacyChatScalePct()?.let { pct ->
+            runCatching { accountSettings.updateDisplay { it.copy(chatScalePct = pct) } }
+        }
+        val clientId = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { deviceIdentity.id }
+        val bouncer = com.kevinpostal.fiberirc.data.api.SessionBootstrap.bouncerSettings(me, api, clientId)
+        if (bouncer.exceptionOrNull() is com.kevinpostal.fiberirc.data.api.SiteApiError.Unauthorized) return false
+        val settings = bouncer.getOrNull()?.takeIf { it.isNotEmpty() } ?: run {
+            val irc = com.kevinpostal.fiberirc.data.api.SessionBootstrap.ircAccountWaitingForReady(api)
+            if (irc.exceptionOrNull() is com.kevinpostal.fiberirc.data.api.SiteApiError.Unauthorized) return false
+            listOf(ConnectionSettings.forAccount(me.username, irc.getOrNull()))
+        }
+        // The service that asks is already in the foreground; a second start from the background could be refused.
+        startSession(SessionStart(me, settings)) {}
+        return running()
+    }
+
+    /** What installing an update right now would cut off, the gravest first; null when nothing. */
+    @MainThread
+    fun updateBlocker(): UpdateBlocker? {
+        val manager = (_session.value as? IrcSessionState.Session)?.manager
+        return when {
+            voice.state.value.session?.ownedByThisClient == true || callCenter.incoming.value != null ||
+                callCenter.outgoing.value != null || callCenter.active.value != null -> UpdateBlocker.CALL
+            manager?.clients?.value?.any { client -> client.buffers.any { it.draft.isNotBlank() } } == true ->
+                UpdateBlocker.DRAFT
+            uploadRunning() -> UpdateBlocker.UPLOAD
+            else -> null
+        }
     }
 
     /**

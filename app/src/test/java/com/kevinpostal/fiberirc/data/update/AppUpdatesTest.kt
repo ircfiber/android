@@ -3,7 +3,9 @@ package com.kevinpostal.fiberirc.data.update
 import com.google.android.play.core.appupdate.AppUpdateManager
 import com.google.android.play.core.install.model.InstallStatus
 import com.google.android.play.core.install.model.UpdateAvailability
+import android.content.pm.PackageInstaller
 import com.kevinpostal.fiberirc.data.prefs.MemoryPrefs
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,19 +30,32 @@ class AppUpdatesTest {
     private var play: suspend () -> PlayUpdateStatus = { throw AssertionError("Play query not expected") }
     private var apkCalls = 0
     private var playCalls = 0
+    private val device = FakeSelfUpdater()
 
-    private fun TestScope.updates(automatic: Boolean = true) = AppUpdates(
+    private fun TestScope.updates(
+        automatic: Boolean = true,
+        self: SelfUpdater? = null,
+        sdk: Int = DEVICE_SDK,
+    ) = AppUpdates(
         prefs = prefs,
         scope = backgroundScope,
         automaticChecks = automatic,
         installedVersionCode = INSTALLED_CODE,
-        sdkInt = DEVICE_SDK,
+        sdkInt = sdk,
         resolveChannel = { channel() },
         playManager = lazy<AppUpdateManager> { throw AssertionError("checks reach Play only through queryPlay") },
         apkLookup = { apkCalls++; apk() },
         queryPlay = { playCalls++; play() },
         now = { clock },
+        self = self,
     )
+
+    /** A release found by an automatic check, taken as far as the device allows by itself. */
+    private suspend fun TestScope.found(updates: AppUpdates, code: Int = 3) {
+        apk = { selfRelease(code) }
+        updates.check(manual = false)
+        runCurrent()
+    }
 
     // ---- APK channel ----
 
@@ -622,7 +637,330 @@ class AppUpdatesTest {
         assertEquals(UpdateState.Unavailable, updates.notice.value!!.outcome)
     }
 
+    // ---- An APK installation updating itself ----
+
+    @Test fun updatesItselfWithoutANoticeAndInstallsOnlyOnceNobodyUsesTheApp() = runTest {
+        device.inFront = true
+        device.connected = true
+        val updates = updates(self = device)
+
+        found(updates)
+
+        assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.state.value)
+        assertNull("nothing interrupts anyone", updates.notice.value)
+        assertEquals(1, device.downloads)
+        assertTrue(device.committed.isEmpty())
+
+        device.inFront = false
+        updates.onAppStopped()
+        assertEquals(listOf("install"), device.scheduled)
+        assertFalse(updates.installWhenIdle())
+
+        assertEquals(UpdateState.Installing(SELF_RELEASE), updates.state.value)
+        assertEquals(listOf(1), device.committed)
+        assertEquals("the connections were running at the commit", 3, prefs.getInt(AppUpdates.KEY_RESTORE_CONNECTION, 0))
+    }
+
+    @Test fun meteredNetworkWaitsForWifiUnlessThePersonAsks() = runTest {
+        device.metered = true
+        device.inFront = true
+        val updates = updates(self = device)
+
+        found(updates)
+
+        assertEquals(UpdateState.Available(SELF_RELEASE), updates.state.value)
+        assertEquals(0, device.downloads)
+        assertEquals(listOf("download"), device.scheduled)
+        assertNull(updates.notice.value)
+
+        // Settings → Check for updates → Update downloads on any network and says when it is ready.
+        updates.check(manual = true)
+        assertEquals(ApkOffer.DOWNLOAD, updates.apkOffer(SELF_RELEASE, manual = true))
+        updates.download()
+        runCurrent()
+
+        assertEquals(1, device.downloads)
+        assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.state.value)
+        assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.notice.value!!.outcome)
+    }
+
+    @Test fun wifiLostDuringAnAutomaticDownloadKeepsTheBytesAndWaits() = runTest {
+        val updates = updates(self = device)
+        device.arriving = CompletableDeferred()
+        found(updates)
+        assertEquals(UpdateState.Downloading(SELF_RELEASE, 0, SIZE, quiet = true), updates.state.value)
+
+        device.metered = true
+        device.progress(1_000)
+        runCurrent()
+
+        assertEquals(UpdateState.Available(SELF_RELEASE), updates.state.value)
+        assertEquals(listOf("download"), device.scheduled)
+    }
+
+    @Test fun missingPermissionAsksOnceInsideTheNoticeAndContinuesWhenAllowed() = runTest {
+        device.installAllowed = false
+        device.inFront = true
+        val updates = updates(self = device)
+
+        found(updates)
+
+        val notice = updates.notice.value!!
+        assertEquals(UpdateState.Available(SELF_RELEASE), notice.outcome)
+        assertFalse(notice.manual)
+        assertEquals(ApkOffer.ALLOW, updates.apkOffer(SELF_RELEASE, manual = false))
+        assertEquals("nothing is downloaded before the person allowed it", 0, device.downloads)
+
+        // Allow: Android's settings open; back without the permission nothing more is asked that day.
+        updates.onExternalUpdateStarted()
+        updates.onForeground()
+        runCurrent()
+        assertNull(updates.notice.value)
+        assertEquals(0, device.downloads)
+
+        device.installAllowed = true
+        updates.onForeground()
+        runCurrent()
+        assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.state.value)
+        assertNull(updates.notice.value)
+    }
+
+    @Test fun android11DownloadsThenAsksForTheRestartWithoutThePermissionQuestion() = runTest {
+        device.installAllowed = false
+        device.inFront = true
+        val updates = updates(self = device, sdk = 30)
+
+        found(updates)
+
+        assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.state.value)
+        assertEquals(UpdateNotice(1, manual = false, outcome = UpdateState.Downloaded(SELF_RELEASE)), updates.notice.value)
+        device.inFront = false
+        updates.onAppStopped()
+        assertFalse(updates.installWhenIdle())
+        assertTrue("never by itself before Android 12", device.scheduled.isEmpty() && device.committed.isEmpty())
+
+        device.inFront = true
+        updates.restartToUpdate()
+        runCurrent()
+        assertEquals(listOf(1), device.committed)
+    }
+
+    @Test fun neverInstallsOverACallUnsentTextOrAnUpload() = runTest {
+        val updates = updates(self = device)
+        found(updates)
+
+        for (blocker in UpdateBlocker.entries) {
+            device.blocker = blocker
+            assertTrue("in use: try again later", updates.installWhenIdle())
+            assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.state.value)
+
+            // Restart to update names what to finish and leaves the update downloaded.
+            updates.restartToUpdate()
+            assertEquals(blocker, updates.notice.value!!.blocker)
+            assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.state.value)
+        }
+        assertTrue(device.committed.isEmpty())
+
+        device.blocker = null
+        updates.restartToUpdate()
+        runCurrent()
+        assertEquals(listOf(1), device.committed)
+    }
+
+    @Test fun someoneComingBackWhileTheInstallIsStagedCallsItOff() = runTest {
+        val updates = updates(self = device)
+        found(updates)
+        device.staging = CompletableDeferred()
+
+        val job = launch { updates.installWhenIdle() }
+        runCurrent()
+        device.inFront = true
+        device.staging!!.complete(Unit)
+        job.join()
+
+        assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.state.value)
+        assertEquals(listOf(1), device.abandoned)
+        assertTrue(device.committed.isEmpty())
+    }
+
+    @Test fun aFailedInstallIsRetriedOnceADayAndTheThirdFailureOffersTheBrowser() = runTest {
+        val updates = updates(self = device)
+        found(updates)
+
+        repeat(2) { attempt ->
+            assertFalse(updates.installWhenIdle())
+            assertEquals(attempt + 1, device.committed.size)
+            updates.onInstallResult(device.committed.last(), PackageInstaller.STATUS_FAILURE)
+            assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.state.value)
+
+            assertFalse(updates.installWhenIdle())
+            assertEquals("not again within the day", attempt + 1, device.committed.size)
+            clock += DAY
+        }
+        assertFalse(updates.installWhenIdle())
+        updates.onInstallResult(device.committed.last(), PackageInstaller.STATUS_FAILURE)
+
+        assertEquals(UpdateState.Available(SELF_RELEASE), updates.state.value)
+        assertEquals(ApkOffer.BROWSER, updates.apkOffer(SELF_RELEASE, manual = false))
+        assertTrue("the download is gone", device.files.isEmpty())
+        clock += DAY
+        found(updates)
+        assertEquals(1, device.downloads)
+        assertEquals("the browser download is offered like before", UpdateState.Available(SELF_RELEASE), updates.notice.value!!.outcome)
+    }
+
+    @Test fun aRejectedDownloadCountsAsAFailureAndWaitsADay() = runTest {
+        val updates = updates(self = device)
+        device.failure = ApkRejectedException("wrong digest")
+
+        found(updates)
+        assertEquals(UpdateState.Available(SELF_RELEASE), updates.state.value)
+        assertEquals(1, prefs.getInt(AppUpdates.KEY_FAILURES, 0))
+
+        updates.onForeground()
+        runCurrent()
+        assertEquals("held for a day", 1, device.downloads)
+    }
+
+    @Test fun androidAskingToConfirmInTheBackgroundLeavesTheUpdateForATap() = runTest {
+        val updates = updates(self = device)
+        found(updates)
+        assertFalse(updates.installWhenIdle())
+
+        assertFalse("not in front: the caller posts Update ready", updates.onInstallNeedsConfirmation())
+        assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.state.value)
+
+        clock += DAY
+        assertFalse(updates.installWhenIdle())
+        assertEquals("no second silent attempt for this release", 1, device.committed.size)
+        device.inFront = true
+        updates.onForeground()
+        assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.notice.value!!.outcome)
+    }
+
+    @Test fun aNewProcessContinuesWithTheSavedReleaseWithoutANewCheck() = runTest {
+        device.metered = true
+        found(updates(self = device))
+        assertEquals(1, apkCalls)
+
+        device.metered = false
+        val restarted = updates(self = device)
+        assertEquals(UpdateState.Available(SELF_RELEASE), restarted.state.value)
+        restarted.runInBackground()
+
+        assertEquals("the day's check was already spent", 1, apkCalls)
+        assertEquals(1, device.downloads)
+        assertEquals(listOf(1), device.committed)
+
+        // The update is in: the next version's process finds nothing left to bring in.
+        val updated = AppUpdates(
+            prefs = prefs, scope = backgroundScope, automaticChecks = true, installedVersionCode = 3, sdkInt = DEVICE_SDK,
+            resolveChannel = { channel() }, playManager = lazy<AppUpdateManager> { throw AssertionError() },
+            apkLookup = { apk() }, now = { clock }, self = device,
+        )
+        assertEquals(UpdateState.Idle, updated.state.value)
+        assertTrue(device.files.isEmpty())
+        assertFalse(prefs.contains(AppUpdates.KEY_FOUND_CODE))
+    }
+
+    @Test fun connectionRestoreIsAskedOnceAndOnlyForTheInstalledVersion() = runTest {
+        prefs.edit().putInt(AppUpdates.KEY_RESTORE_CONNECTION, INSTALLED_CODE).apply()
+        val updates = updates(self = device)
+
+        assertTrue(updates.takeConnectionRestore())
+        assertFalse(updates.takeConnectionRestore())
+
+        prefs.edit().putInt(AppUpdates.KEY_RESTORE_CONNECTION, INSTALLED_CODE + 1).apply()
+        assertFalse("an install that never finished restores nothing", updates.takeConnectionRestore())
+    }
+
+    @Test fun switchOffIsTodaysNoticeAndBrowserWithNothingInTheBackground() = runTest {
+        val updates = updates(self = device)
+        found(updates)
+        assertEquals(UpdateState.Downloaded(SELF_RELEASE), updates.state.value)
+
+        updates.setAutomatic(false)
+
+        assertEquals(UpdateState.Available(SELF_RELEASE), updates.state.value)
+        assertTrue(device.files.isEmpty())
+        assertEquals("cancel", device.scheduled.last())
+        assertEquals(ApkOffer.BROWSER, updates.apkOffer(SELF_RELEASE, manual = true))
+        assertFalse(updates.runInBackground())
+        clock += DAY
+        found(updates)
+        assertEquals(UpdateNotice(1, manual = false, outcome = UpdateState.Available(SELF_RELEASE)), updates.notice.value)
+        assertEquals(1, device.downloads)
+        assertTrue(device.committed.isEmpty())
+    }
+
+    @Test fun playBuildAndReleasesWithoutADigestKeepTheBrowserPath() = runTest {
+        // The Play build has no self-updater at all.
+        val play = updates()
+        found(play)
+        assertEquals(UpdateNotice(1, manual = false, outcome = UpdateState.Available(SELF_RELEASE)), play.notice.value)
+        assertEquals(ApkOffer.BROWSER, play.apkOffer(SELF_RELEASE, manual = true))
+        assertFalse(play.updatesItself)
+        assertFalse(play.runInBackground())
+
+        prefs.map.clear()
+        val updates = updates(self = device)
+        apk = { apkRelease(3) }
+        updates.check(manual = false)
+        runCurrent()
+        val plain = AvailableRelease(3, "1.0.3", UpdateDestination.Apk(apkUrl(3)))
+        assertEquals(UpdateNotice(1, manual = false, outcome = UpdateState.Available(plain)), updates.notice.value)
+        assertEquals(ApkOffer.BROWSER, updates.apkOffer(plain, manual = true))
+        assertEquals(0, device.downloads)
+    }
+
+    private class FakeSelfUpdater : SelfUpdater {
+        override var metered = false
+        override var installAllowed = true
+        override var inFront = false
+        override var connected = false
+        var blocker: UpdateBlocker? = null
+        val files = HashMap<Int, File>()
+        var downloads = 0
+        var failure: IOException? = null
+        var arriving: CompletableDeferred<Unit>? = null
+        var staging: CompletableDeferred<Unit>? = null
+        var progress: (Long) -> Unit = {}
+        val committed = ArrayList<Int>()
+        val abandoned = ArrayList<Int>()
+        val scheduled = ArrayList<String>()
+        private var sessions = 0
+
+        override fun blocker() = blocker
+        override fun ready(versionCode: Int, file: ApkFile) = files[versionCode]
+        override fun partial(versionCode: Int) = 0L
+        override suspend fun download(url: String, versionCode: Int, file: ApkFile, progress: (Long) -> Unit): File {
+            downloads++
+            this.progress = progress
+            arriving?.await()
+            failure?.let { throw it }
+            return File("$versionCode.apk").also { files[versionCode] = it }
+        }
+        override fun discard(keep: Int?) { files.keys.retainAll { it == keep } }
+        override suspend fun stage(apk: File): Int {
+            staging?.await()
+            return ++sessions
+        }
+        override fun commit(session: Int) { committed += session }
+        override fun abandon(session: Int) { abandoned += session }
+        override fun scheduleDaily() { scheduled += "daily" }
+        override fun scheduleDownload() { scheduled += "download" }
+        override fun scheduleInstall() { scheduled += "install" }
+        override fun cancelInstall() { scheduled += "cancelInstall" }
+        override fun cancelJobs() { scheduled += "cancel" }
+    }
+
     private companion object {
+        const val SIZE = 83_000_000L
+        val SELF_FILE = ApkFile(SIZE, "ab".repeat(32))
+        val SELF_RELEASE = AvailableRelease(3, "1.0.3", UpdateDestination.Apk(apkUrl(3), SELF_FILE))
+
+        fun selfRelease(code: Int) = ApkRelease(code, "1.0.$code", 26, apkUrl(code), SELF_FILE)
+
         const val INSTALLED_CODE = 2
         const val DEVICE_SDK = 34
         const val T0 = 1_800_000_000_000L

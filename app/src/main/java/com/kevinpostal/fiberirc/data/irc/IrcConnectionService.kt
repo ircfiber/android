@@ -23,14 +23,20 @@ import kotlinx.coroutines.launch
 /**
  * Keeps the signed-in IRC session out of Android's cached-app freezer while chat runs in the background.
  * The application owns the session; opening or recreating an activity never opens another set of sockets.
- * There is no boot receiver, automatic sign-in or sticky restart: force-stop stays stopped. Android can still
- * suspend network access in deep Doze; the existing liveness/reconnect path recovers when access returns.
+ * There is no boot receiver or sticky restart: force-stop stays stopped. Android can still suspend network access
+ * in deep Doze; the existing liveness/reconnect path recovers when access returns.
+ *
+ * The one start without a session is [restore], after the app installed its own update while connected: the
+ * service signs back in without the screen ([com.kevinpostal.fiberirc.data.Deps.restoreSession]) and stops when
+ * nothing comes back. An offline phone stays disconnected until the app is opened.
  */
 class IrcConnectionService : Service() {
     private val scope = MainScope()
     private val deps get() = (application as FiberIrcApp).deps
     private var manager: IrcSessionManager? = null
     private var clientsJob: Job? = null
+    private var sessionJob: Job? = null
+    private var restoreJob: Job? = null
     private var connected = -1
     private var total = -1
     private val listener = object : IrcClientListener {
@@ -52,24 +58,41 @@ class IrcConnectionService : Service() {
             notification("Connecting to your networks…"),
             if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0,
         )
-        scope.launch {
-            deps.session.collect { state ->
-                val next = (state as? IrcSessionState.Session)?.manager
-                if (next == null) {
-                    stopSelf()
-                } else if (next !== manager) {
-                    manager?.removeListener(listener)
-                    clientsJob?.cancel()
-                    manager = next
-                    next.addListener(listener)
-                    clientsJob = launch { next.clients.collect { updateNotification() } }
+    }
+
+    /**
+     * Follows the session only from here on: a restoring start has none yet, and a collector started in [onCreate]
+     * could stop the service before this call says so.
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val signedIn = deps.session.value is IrcSessionState.Session
+        if (!signedIn && intent?.getBooleanExtra(EXTRA_RESTORE, false) == true) {
+            if (restoreJob == null) {
+                restoreJob = scope.launch {
+                    val restored = deps.restoreSession()
+                    restoreJob = null
+                    if (!restored) stopSelf()
+                }
+            }
+        } else if (!signedIn && restoreJob == null) {
+            stopSelf(startId)
+        }
+        if (sessionJob == null) {
+            sessionJob = scope.launch {
+                deps.session.collect { state ->
+                    val next = (state as? IrcSessionState.Session)?.manager
+                    if (next == null) {
+                        if (restoreJob == null) stopSelf()
+                    } else if (next !== manager) {
+                        manager?.removeListener(listener)
+                        clientsJob?.cancel()
+                        manager = next
+                        next.addListener(listener)
+                        clientsJob = launch { next.clients.collect { updateNotification() } }
+                    }
                 }
             }
         }
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (deps.session.value !is IrcSessionState.Session) stopSelf(startId)
         return START_NOT_STICKY
     }
 
@@ -122,10 +145,18 @@ class IrcConnectionService : Service() {
     companion object {
         private const val CHANNEL = "irc_connections"
         private const val NOTIFICATION_ID = 2
+        private const val EXTRA_RESTORE = "fiberirc.restoreSession"
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, IrcConnectionService::class.java))
         }
 
+        /** Starts the service to sign back in by itself; only from the `MY_PACKAGE_REPLACED` receiver. */
+        fun restore(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, IrcConnectionService::class.java).putExtra(EXTRA_RESTORE, true),
+            )
+        }
     }
 }

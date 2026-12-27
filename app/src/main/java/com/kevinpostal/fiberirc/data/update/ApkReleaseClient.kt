@@ -21,8 +21,20 @@ import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** The newest complete APK release: its manifest identity and the pinned, versioned APK asset URL. */
-data class ApkRelease(val versionCode: Int, val versionName: String, val minSdk: Int, val apkUrl: String)
+/** What GitHub recorded for the uploaded APK: its byte count and lowercase hex SHA-256. */
+data class ApkFile(val size: Long, val sha256: String)
+
+/**
+ * The newest complete APK release: its manifest identity and the pinned, versioned APK asset URL. [file] is null
+ * when the release asset carries no valid size and digest; such a release can only be handed to the browser.
+ */
+data class ApkRelease(
+    val versionCode: Int,
+    val versionName: String,
+    val minSdk: Int,
+    val apkUrl: String,
+    val file: ApkFile? = null,
+)
 
 /** The APK channel can't answer: offline, rate-limited, malformed, incomplete pagination, no candidate or deadline. */
 class ApkReleaseUnavailableException(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -38,7 +50,7 @@ class ApkReleaseUnavailableException(message: String, cause: Throwable? = null) 
  * [releasesUrl] is injectable for tests; asset destinations stay the fixed `https://github.com` tag paths.
  */
 class ApkReleaseClient(
-    private val client: OkHttpClient = plainHttpClient(),
+    internal val client: OkHttpClient = plainHttpClient(),
     private val releasesUrl: HttpUrl = RELEASES_URL.toHttpUrl(),
     private val deadlineMillis: Long = CHECK_DEADLINE_MILLIS,
 ) {
@@ -163,7 +175,16 @@ class ApkReleaseClient(
             ?: throw ApkReleaseUnavailableException("manifest versionCode is not a positive integer")
         val minSdk = manifest.positiveInt("minSdk")
             ?: throw ApkReleaseUnavailableException("manifest minSdk is not a positive integer")
-        return ApkRelease(code, candidate.versionName, minSdk, assetUrl(candidate.tag, APK_ASSET))
+        return ApkRelease(code, candidate.versionName, minSdk, assetUrl(candidate.tag, APK_ASSET), apkFile(candidate.apk))
+    }
+
+    /** The asset's `size` and `digest: "sha256:<hex>"`; null unless both are well formed. */
+    private fun apkFile(asset: JsonObject): ApkFile? {
+        val size = (asset["size"] as? JsonPrimitive)?.takeIf { !it.isString }?.content
+            ?.takeIf { POSITIVE_INT_LITERAL.matches(it) }?.toLongOrNull() ?: return null
+        val digest = asset.string("digest")?.lowercase() ?: return null
+        if (!SHA256_DIGEST.matches(digest)) return null
+        return ApkFile(size, digest.substring(DIGEST_PREFIX.length))
     }
 
     companion object {
@@ -176,6 +197,25 @@ class ApkReleaseClient(
         const val CHECK_DEADLINE_MILLIS = 15_000L
         const val PER_PAGE = 100
         private const val GITHUB_JSON = "application/vnd.github+json"
+        private const val DIGEST_PREFIX = "sha256:"
+        private val SHA256_DIGEST = Regex("sha256:[0-9a-f]{64}")
+
+        /**
+         * The client and release list of this build. A debug build's [testOrigin] stands in for both GitHub hosts:
+         * it serves the release list and the pinned `https://github.com` asset paths, which stay validated as such.
+         */
+        internal fun forBuild(testOrigin: String): ApkReleaseClient {
+            if (testOrigin.isEmpty()) return ApkReleaseClient()
+            val origin = testOrigin.toHttpUrl()
+            val client = plainHttpClient().newBuilder()
+                .addInterceptor { chain ->
+                    val url = chain.request().url
+                    val target = if (url.host == "github.com") origin.newBuilder().encodedPath(url.encodedPath).build() else url
+                    chain.proceed(chain.request().newBuilder().url(target).build())
+                }
+                .build()
+            return ApkReleaseClient(client, origin.newBuilder().encodedPath(RELEASES_URL.toHttpUrl().encodedPath).build())
+        }
 
         /** The fixed asset destination for [tag]; never `latest`, never derived from API-supplied URLs. */
         fun assetUrl(tag: String, name: String): String = "$DOWNLOAD_BASE/$tag/$name"

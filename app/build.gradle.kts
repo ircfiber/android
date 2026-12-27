@@ -12,8 +12,8 @@ android {
         applicationId = "com.kevinpostal.fiberirc"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.3.4"
+        versionCode = 13
+        versionName = "1.3.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Opt-in live tests (`@LiveE2e`) stay out of a plain connectedDebugAndroidTest, and TestLab's `testlab` argument
         // narrows a run to its selection; see androidTest LiveE2e.kt and tools/testlab/android.py.
@@ -25,6 +25,11 @@ android {
 
         // Crash reports. Blank = SDK never starts; the release build type sets it.
         buildConfigField("String", "SENTRY_DSN", "\"\"")
+
+        // An APK installation downloads and installs its own updates; the play build type turns this off.
+        buildConfigField("boolean", "SELF_UPDATE", "true")
+        // Stands in for GitHub's release list and assets. Always blank outside debug builds.
+        buildConfigField("String", "UPDATE_TEST_ORIGIN", "\"\"")
 
         // Firebase Cloud Messaging (Android push), without the google-services plugin, mirroring
         // vanlife/android/app/build.gradle.kts's Firebase.init pattern. Blank = Firebase never starts (M12 §1).
@@ -55,12 +60,23 @@ android {
     }
 
     buildTypes {
+        debug {
+            // `-Pfiberirc.updateTestOrigin=http://10.0.2.2:8000` serves releases to an emulator from this machine.
+            val updateTestOrigin = ((project.findProperty("fiberirc.updateTestOrigin") as String?) ?: "").trim()
+            buildConfigField("String", "UPDATE_TEST_ORIGIN", "\"$updateTestOrigin\"")
+        }
         release {
             // Bugsink, via the gateway's reverse proxy. `-Pfiberirc.sentryDsn=` turns it off.
             val sentryDsn = (project.findProperty("fiberirc.sentryDsn") as String?) ?: "https://17d819d8b4c14d159f613d2ec5b02ce6@ircfiber.com/8"
             buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn.trim()}\"")
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
+        }
+        // The release build for Google Play, which forbids apps that install packages: src/play removes the
+        // permissions and components, and Play alone updates it.
+        create("play") {
+            initWith(getByName("release"))
+            buildConfigField("boolean", "SELF_UPDATE", "false")
         }
     }
 

@@ -1,6 +1,10 @@
 package com.kevinpostal.fiberirc.ui.update
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,9 +54,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kevinpostal.fiberirc.BuildConfig
 import com.kevinpostal.fiberirc.data.irc.LinkOpener
+import com.kevinpostal.fiberirc.data.update.ApkOffer
 import com.kevinpostal.fiberirc.data.update.AppUpdates
 import com.kevinpostal.fiberirc.data.update.AvailableRelease
 import com.kevinpostal.fiberirc.data.update.PlayUpdateFlow
+import com.kevinpostal.fiberirc.data.update.UpdateBlocker
 import com.kevinpostal.fiberirc.data.update.UpdateChannel
 import com.kevinpostal.fiberirc.data.update.UpdateDestination
 import com.kevinpostal.fiberirc.data.update.UpdateNotice
@@ -68,6 +74,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 object UpdateTexts {
     const val AVAILABLE_TITLE = "Update available"
     const val UPDATE = "Update"
+    const val ALLOW = "Allow"
     const val LATER = "Later"
     const val OK = "OK"
     const val READY_TITLE = "Update ready"
@@ -77,6 +84,14 @@ object UpdateTexts {
     const val CHECK_FAILED = "Couldn't check for updates. Try again later."
     const val REQUIRES_OS = "This update requires a newer operating system."
     const val APK_GUIDANCE = "Download the APK, then open it to update. Keep the existing app installed."
+    const val APK_DOWNLOAD_GUIDANCE = "It downloads while you keep chatting. You choose when to restart."
+    const val ALLOW_GUIDANCE =
+        "Allow IRC Fiber to install its own updates once, and later versions install by themselves while you're " +
+            "not using the app."
+    const val AUTOMATIC_TITLE = "Update automatically"
+    const val AUTOMATIC_FOOTER = "Installs new versions on Wi-Fi while you're not using the app."
+    const val AUTOMATIC_FOOTER_TAP = "Downloads new versions on Wi-Fi. Tap Restart to update and confirm the install."
+    const val WAITING_TITLE = "Update waiting to restart"
     const val PLAY_FLEXIBLE_GUIDANCE =
         "It downloads in the background while you keep chatting. You choose when to restart."
     const val PLAY_LISTING_GUIDANCE = "Google Play opens so you can install it."
@@ -86,6 +101,17 @@ object UpdateTexts {
 
     fun releaseLabel(release: AvailableRelease): String =
         release.versionName?.let { "IRC Fiber $it" } ?: "IRC Fiber build ${release.versionCode}"
+
+    /** What the switch does on this Android: only 12 and newer install without a tap. */
+    fun automaticFooter(sdkInt: Int = Build.VERSION.SDK_INT): String =
+        if (sdkInt >= Build.VERSION_CODES.S) AUTOMATIC_FOOTER else AUTOMATIC_FOOTER_TAP
+
+    /** What to finish before "Restart to update" installs; the desktop apps use the same sentences. */
+    fun blocker(blocker: UpdateBlocker): String = when (blocker) {
+        UpdateBlocker.CALL -> "Finish or dismiss the call or voice session."
+        UpdateBlocker.DRAFT -> "Send or clear unsent messages in all conversations."
+        UpdateBlocker.UPLOAD -> "Finish or cancel the upload."
+    }
 }
 
 /** Test tags for the root update UI. */
@@ -99,7 +125,8 @@ object UpdateTags {
 /**
  * The app's one presenter of update notices, rendered once over login or the session (in `FiberIrcRoot`). Owns
  * the Update available / Update ready / result dialogs and a non-modal download-progress capsule that leaves the
- * chat underneath usable.
+ * chat underneath usable. An APK installation that updates itself shows the capsule only for a download the
+ * person asked for, and is asked once, in Update available, to allow IRC Fiber to install apps.
  *
  * A notice is considered only when it is new (its sequence) or when the activity comes to the foreground.
  * A foreground activation may settle window focus briefly; a check completing over another dialog never waits
@@ -143,12 +170,17 @@ fun UpdateNoticeHost(
         val current = appUpdates.notice.value
         if (current == null || current.sequence != pending.sequence || shown != null) return@LaunchedEffect
         if (!safeToPresent(current, lifecycle, view)) return@LaunchedEffect
-        shown = ShownNotice(current, appUpdates.state.value)
+        val release = (current.outcome as? UpdateState.Available)?.release
+        shown = ShownNotice(
+            current,
+            appUpdates.state.value,
+            release?.takeIf { it.channel == UpdateChannel.APK }?.let { appUpdates.apkOffer(it, current.manual) },
+        )
     }
 
 
     Box(modifier.fillMaxSize()) {
-        (state as? UpdateState.Downloading)?.let { DownloadCapsule(it) }
+        (state as? UpdateState.Downloading)?.takeIf { !it.quiet }?.let { DownloadCapsule(it) }
     }
 
     val presented = shown ?: return
@@ -177,20 +209,27 @@ fun UpdateNoticeHost(
                     onClick = {
                         close()
                         when (val destination = action.release.destination) {
-                            is UpdateDestination.Apk -> {
-                                appUpdates.onExternalUpdateStarted()
-                                if (!LinkOpener.openExternally(context, destination.url)) appUpdates.onExternalOpenFailed()
+                            is UpdateDestination.Apk -> when (presented.offer) {
+                                ApkOffer.DOWNLOAD -> appUpdates.download()
+                                ApkOffer.ALLOW -> {
+                                    appUpdates.onExternalUpdateStarted()
+                                    openInstallPermission(context)
+                                }
+                                else -> {
+                                    appUpdates.onExternalUpdateStarted()
+                                    if (!LinkOpener.openExternally(context, destination.url)) appUpdates.onExternalOpenFailed()
+                                }
                             }
                             is UpdateDestination.Play ->
                                 if (destination.flexibleAllowed) playUpdateFlow.start() else playUpdateFlow.openListing(context)
                         }
                     },
                     modifier = Modifier.testTag(UpdateTags.PRIMARY),
-                ) { Text(UpdateTexts.UPDATE) }
-                NoticeAction.Restart -> TextButton(
+                ) { Text(if (presented.offer == ApkOffer.ALLOW) UpdateTexts.ALLOW else UpdateTexts.UPDATE) }
+                is NoticeAction.Restart -> TextButton(
                     onClick = {
                         close()
-                        playUpdateFlow.complete()
+                        if (action.release.channel == UpdateChannel.APK) appUpdates.restartToUpdate() else playUpdateFlow.complete()
                     },
                     modifier = Modifier.testTag(UpdateTags.PRIMARY),
                 ) { Text(UpdateTexts.RESTART) }
@@ -206,18 +245,33 @@ fun UpdateNoticeHost(
     )
 }
 
-/** A notice as presented, with the update state at that moment (problems describe the release it retained). */
-private data class ShownNotice(val notice: UpdateNotice, val state: UpdateState)
+/**
+ * A notice as presented, with the update state at that moment (problems describe the release it retained) and, for
+ * an available APK release, how it was offered then.
+ */
+private data class ShownNotice(val notice: UpdateNotice, val state: UpdateState, val offer: ApkOffer?)
 
 private sealed interface NoticeAction {
     data class Install(val release: AvailableRelease) : NoticeAction
-    data object Restart : NoticeAction
+    data class Restart(val release: AvailableRelease) : NoticeAction
     data object Acknowledge : NoticeAction
 }
 
 private class NoticeContent(val title: String, val lines: List<String>, val action: NoticeAction)
 
+/** Android's "install unknown apps" page for this app, where the person allows it once. */
+private fun openInstallPermission(context: Context) {
+    context.startActivity(
+        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+}
+
 private fun ShownNotice.content(): NoticeContent {
+    notice.blocker?.let {
+        return NoticeContent(UpdateTexts.WAITING_TITLE, listOf(UpdateTexts.blocker(it)), NoticeAction.Acknowledge)
+    }
+    val apk = state.releaseOrNull()?.channel == UpdateChannel.APK
     when (notice.problem) {
         UpdateProblem.OPEN -> return NoticeContent(
             UpdateTexts.OPEN_FAILED_TITLE,
@@ -235,11 +289,16 @@ private fun ShownNotice.content(): NoticeContent {
         UpdateProblem.INSTALL -> return NoticeContent(
             UpdateTexts.INSTALL_FAILED_TITLE,
             listOf(
-                if (state is UpdateState.Downloaded) {
-                    "Google Play couldn't finish installing the update. Your current version keeps working; " +
-                        "choose Restart to update again from Settings → Check for updates."
-                } else {
-                    "Google Play couldn't download the update. Your current version keeps working; " +
+                when {
+                    apk && state is UpdateState.Downloaded ->
+                        "IRC Fiber couldn't install the update. Your current version keeps working; choose Restart " +
+                            "to update again in Settings."
+                    apk -> "IRC Fiber couldn't download the update. Your current version keeps working; try again " +
+                        "from Settings → Check for updates."
+                    state is UpdateState.Downloaded ->
+                        "Google Play couldn't finish installing the update. Your current version keeps working; " +
+                            "choose Restart to update again from Settings → Check for updates."
+                    else -> "Google Play couldn't download the update. Your current version keeps working; " +
                         "try again from Settings → Check for updates."
                 },
             ),
@@ -252,37 +311,57 @@ private fun ShownNotice.content(): NoticeContent {
             val release = outcome.release
             NoticeContent(
                 UpdateTexts.AVAILABLE_TITLE,
-                listOf(
-                    "${UpdateTexts.releaseLabel(release)} is available.",
-                    when (val destination = release.destination) {
-                        is UpdateDestination.Apk -> UpdateTexts.APK_GUIDANCE
-                        is UpdateDestination.Play ->
-                            if (destination.flexibleAllowed) UpdateTexts.PLAY_FLEXIBLE_GUIDANCE else UpdateTexts.PLAY_LISTING_GUIDANCE
-                    },
-                ),
+                if (offer == ApkOffer.ALLOW) {
+                    listOf("${UpdateTexts.releaseLabel(release)}. ${UpdateTexts.ALLOW_GUIDANCE}")
+                } else {
+                    listOf(
+                        "${UpdateTexts.releaseLabel(release)} is available.",
+                        when (val destination = release.destination) {
+                            is UpdateDestination.Apk ->
+                                if (offer == ApkOffer.DOWNLOAD) UpdateTexts.APK_DOWNLOAD_GUIDANCE else UpdateTexts.APK_GUIDANCE
+                            is UpdateDestination.Play ->
+                                if (destination.flexibleAllowed) UpdateTexts.PLAY_FLEXIBLE_GUIDANCE else UpdateTexts.PLAY_LISTING_GUIDANCE
+                        },
+                    )
+                },
                 NoticeAction.Install(release),
             )
         }
         is UpdateState.Downloaded -> NoticeContent(
             UpdateTexts.READY_TITLE,
             listOf(
-                "${UpdateTexts.releaseLabel(outcome.release)} has downloaded. Restarting closes and reopens IRC Fiber; " +
-                    "your chats reconnect.",
+                if (outcome.release.channel == UpdateChannel.APK) {
+                    "${UpdateTexts.releaseLabel(outcome.release)} has downloaded. IRC Fiber closes to install it and " +
+                        "your chats reconnect; open the app again afterwards."
+                } else {
+                    "${UpdateTexts.releaseLabel(outcome.release)} has downloaded. Restarting closes and reopens IRC " +
+                        "Fiber; your chats reconnect."
+                },
             ),
-            NoticeAction.Restart,
+            NoticeAction.Restart(outcome.release),
         )
         is UpdateState.Downloading -> NoticeContent(
             "Update downloading",
             listOf(
                 "${UpdateTexts.releaseLabel(outcome.release)} is downloading" +
                     (outcome.progress?.let { " (${percent(it)})" } ?: "") +
-                    ". Keep chatting; you'll be asked to restart when it's ready.",
+                    if (outcome.release.channel == UpdateChannel.APK) {
+                        ". Keep chatting; you can restart to update once it's ready."
+                    } else {
+                        ". Keep chatting; you'll be asked to restart when it's ready."
+                    },
             ),
             NoticeAction.Acknowledge,
         )
         is UpdateState.Installing -> NoticeContent(
             "Update installing",
-            listOf("Google Play is installing ${UpdateTexts.releaseLabel(outcome.release)}. IRC Fiber restarts when it finishes."),
+            listOf(
+                if (outcome.release.channel == UpdateChannel.APK) {
+                    "Android is installing ${UpdateTexts.releaseLabel(outcome.release)}. IRC Fiber closes when it finishes."
+                } else {
+                    "Google Play is installing ${UpdateTexts.releaseLabel(outcome.release)}. IRC Fiber restarts when it finishes."
+                },
+            ),
             NoticeAction.Acknowledge,
         )
         UpdateState.UpToDate -> NoticeContent(
