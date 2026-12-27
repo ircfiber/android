@@ -56,6 +56,7 @@ import com.kevinpostal.fiberirc.ui.media.UploadsScreen
 import java.io.File
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
