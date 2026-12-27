@@ -70,7 +70,10 @@ import com.kevinpostal.fiberirc.data.prefs.DisplaySettingsStore
 import com.kevinpostal.fiberirc.data.prefs.NotificationPolicyStore
 import com.kevinpostal.fiberirc.data.prefs.NotificationPrefsStore
 import com.kevinpostal.fiberirc.data.update.AppUpdates
+import com.kevinpostal.fiberirc.data.update.AvailableRelease
+import com.kevinpostal.fiberirc.data.update.UpdateChannel
 import com.kevinpostal.fiberirc.data.update.UpdateState
+import com.kevinpostal.fiberirc.ui.components.Switch
 import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
 import com.kevinpostal.fiberirc.ui.components.SearchField
 import com.kevinpostal.fiberirc.ui.encryption.EncryptionSettingsScreen
@@ -200,6 +203,7 @@ private enum class FooterItem(val title: String, val icon: ImageVector?) {
     CHANGELOG("Changelog", Icons.AutoMirrored.Filled.Article),
     VERSION("Version", null),
     CHECK_FOR_UPDATES(UpdateTexts.CHECK_TITLE, Icons.Filled.SystemUpdate),
+    UPDATE_AUTOMATICALLY(UpdateTexts.AUTOMATIC_TITLE, null),
 }
 
 private sealed interface Profile {
@@ -237,7 +241,9 @@ private fun fold(s: String): String =
  * Settings root (ports `SettingsViewController`): a search field, the profile row (→ Account once signed in), a
  * colour-coded grid of destination tiles, a footer list (Contact Support, Terms of Use, Privacy Policy, Export
  * Diagnostics, Version, Check for updates) and the destructive list (Sign Out, Delete Account…). Check for updates
- * only starts the shared manual check and shows its status; `UpdateNoticeHost` presents the outcome.
+ * only starts the shared manual check and shows its status; `UpdateNoticeHost` presents the outcome. An APK
+ * installation that updates itself also has the switch Update automatically, and the check row turns into
+ * Restart to update while an update is downloaded.
  */
 @Composable
 fun SettingsScreen(
@@ -269,6 +275,8 @@ fun SettingsScreen(
     val masks by blockList.masks.collectAsStateWithLifecycle()
     val updateChecking by appUpdates.checking.collectAsStateWithLifecycle()
     val updateState by appUpdates.state.collectAsStateWithLifecycle()
+    val updateAutomatically by appUpdates.automatic.collectAsStateWithLifecycle()
+    val updatesItself = remember(appUpdates) { appUpdates.updatesItself }
 
     // Re-read on appear and on return from system settings, where the user may have turned notifications on.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -318,7 +326,9 @@ fun SettingsScreen(
             FooterItem.CHANGELOG -> openSite("changelog")
             FooterItem.VERSION -> Unit
             // The caller's scope only waits: the shared check outlives Settings and the root host shows the result.
-            FooterItem.CHECK_FOR_UPDATES -> scope.launch { appUpdates.check(manual = true) }
+            FooterItem.CHECK_FOR_UPDATES ->
+                if (downloadedApk(updateState) != null) appUpdates.restartToUpdate() else scope.launch { appUpdates.check(manual = true) }
+            FooterItem.UPDATE_AUTOMATICALLY -> appUpdates.setAutomatic(!updateAutomatically)
         }
     }
 
@@ -338,7 +348,9 @@ fun SettingsScreen(
         }
         if (matches(item.title) || matches(appLabel(item.title)) || matches(terms)) destinations.add(item)
     }
-    val footerItems = FooterItem.entries.filter { matches(it.title) }
+    val footerItems = FooterItem.entries.filter {
+        (it != FooterItem.UPDATE_AUTOMATICALLY || updatesItself) && matches(it.title)
+    }
     val signOutTitle = "Sign Out"
     val deleteTitle = "Delete Account…"
     val destructive = listOf(signOutTitle, deleteTitle).filter { matches(it) }
@@ -431,10 +443,20 @@ fun SettingsScreen(
                 key = "footer",
                 rows = footerItems.map { item ->
                     {
-                        if (item == FooterItem.CHECK_FOR_UPDATES) {
-                            val checkingRow = updateChecking
+                        if (item == FooterItem.UPDATE_AUTOMATICALLY) {
                             SettingsRow(
                                 title = item.title,
+                                subtitle = UpdateTexts.automaticFooter(),
+                                modifier = Modifier.testTag(UPDATE_AUTOMATICALLY_TAG),
+                                onClick = if (busy) null else ({ select(item) }),
+                            ) {
+                                Switch(checked = updateAutomatically, onCheckedChange = { select(item) }, enabled = !busy)
+                            }
+                        } else if (item == FooterItem.CHECK_FOR_UPDATES) {
+                            val checkingRow = updateChecking
+                            val downloaded = downloadedApk(updateState)
+                            SettingsRow(
+                                title = if (downloaded != null) UpdateTexts.RESTART else item.title,
                                 titleColor = if (checkingRow) c.textSecondary else null,
                                 modifier = Modifier.testTag(CHECK_FOR_UPDATES_TAG),
                                 leading = {
@@ -444,7 +466,7 @@ fun SettingsScreen(
                                         tint = if (checkingRow) c.textSecondary else c.link,
                                     )
                                 },
-                                value = updateStatus(updateChecking, updateState),
+                                value = downloaded?.versionName ?: updateStatus(updateChecking, updateState),
                                 // A running check disables only this action.
                                 onClick = if (checkingRow || busy) null else ({ select(item) }),
                             )
@@ -505,6 +527,11 @@ fun SettingsScreen(
 
 /** Test tag of the Check for updates row (iOS `settings.checkForUpdates`). */
 const val CHECK_FOR_UPDATES_TAG = "settings.checkForUpdates"
+const val UPDATE_AUTOMATICALLY_TAG = "settings.updateAutomatically"
+
+/** The downloaded update of an APK installation, which the check row then offers to install. */
+private fun downloadedApk(state: UpdateState): AvailableRelease? =
+    (state as? UpdateState.Downloaded)?.release?.takeIf { it.channel == UpdateChannel.APK }
 
 /** The Check for updates row's status, from the shared update state (`SettingsViewController.updateStatus`). */
 private fun updateStatus(checking: Boolean, state: UpdateState): String? = when {

@@ -2,6 +2,7 @@ package com.kevinpostal.fiberirc.data.update
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageInstaller
 import android.os.Build
 import com.google.android.gms.tasks.Task
 import com.google.android.play.core.appupdate.AppUpdateInfo
@@ -13,6 +14,7 @@ import com.google.android.play.core.install.model.InstallStatus
 import com.google.android.play.core.install.model.UpdateAvailability
 import com.kevinpostal.fiberirc.BuildConfig
 import com.kevinpostal.fiberirc.data.diagnostics.AppLog
+import java.io.IOException
 import java.util.concurrent.Executor
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
@@ -40,8 +42,11 @@ sealed interface UpdateDestination {
      */
     data class Play(val flexibleAllowed: Boolean) : UpdateDestination
 
-    /** The pinned, versioned APK asset URL that [ApkReleaseClient] validated; opened externally, never "latest". */
-    data class Apk(val url: String) : UpdateDestination
+    /**
+     * The pinned, versioned APK asset URL that [ApkReleaseClient] validated, never "latest". With [file] the app can
+     * download and check it itself; without, the URL is only ever opened externally.
+     */
+    data class Apk(val url: String, val file: ApkFile? = null) : UpdateDestination
 }
 
 /**
@@ -76,11 +81,15 @@ sealed interface UpdateState {
     /** The channel couldn't answer: unresolved installer, store/network error, malformed metadata or timeout. */
     data object Unavailable : UpdateState
 
-    /** A Play flexible download; [progress] is null until Play knows the total size. */
+    /**
+     * A Play flexible download or the app's own APK download; [progress] is null until the total size is known.
+     * [quiet] is an APK download nobody asked for: only the Settings row shows it.
+     */
     data class Downloading(
         val release: AvailableRelease,
         val bytesDownloaded: Long,
         val totalBytesToDownload: Long,
+        val quiet: Boolean = false,
     ) : UpdateState {
         val progress: Float?
             get() = if (totalBytesToDownload > 0) {
@@ -90,24 +99,38 @@ sealed interface UpdateState {
             }
     }
 
-    /** Play finished downloading; only an explicit restart completes the update. */
+    /**
+     * The download finished. A Play update completes only on an explicit restart; a verified APK also installs by
+     * itself while the app isn't in use, where Android and the person allow that.
+     */
     data class Downloaded(val release: AvailableRelease) : UpdateState
     data class Installing(val release: AvailableRelease) : UpdateState
 }
 
 enum class UpdateProblem { OPEN, INSTALL }
 
+/** What installing an update right now would cut off, the gravest first. */
+enum class UpdateBlocker { CALL, DRAFT, UPLOAD }
+
+/**
+ * How the notice offers an available APK release: handed to the browser (today's way, and the only one for a release
+ * the app can't install itself), downloaded by the app, or the one-time permission first.
+ */
+enum class ApkOffer { BROWSER, DOWNLOAD, ALLOW }
+
 /**
  * Something to present, separate from [AppUpdates.state] so dismissing it never discards an available or
  * downloaded update. [sequence] increases for every notice, so an identical manual recheck still produces a new
  * value. [manual] notices answer a Settings check (any outcome, suppression ignored); automatic ones only ever
  * carry [UpdateState.Available] or [UpdateState.Downloaded] and must wait for a safe foreground presentation.
+ * [blocker] answers "Restart to update" with what has to be finished first; the update stays downloaded.
  */
 data class UpdateNotice(
     val sequence: Long,
     val manual: Boolean,
     val outcome: UpdateState,
     val problem: UpdateProblem? = null,
+    val blocker: UpdateBlocker? = null,
 )
 
 /** The parts of Play's `AppUpdateInfo` the checker uses; the info itself is never retained (consent needs fresh info). */
@@ -139,6 +162,14 @@ fun AppUpdateInfo.toPlayUpdateStatus() = PlayUpdateStatus(
  * suppression. Concurrent checks share one query. Later, cancellation and external handoff suppress the same
  * release's automatic notice for 24 hours.
  *
+ * With a [SelfUpdater] (every build but Play's) and "Update automatically" on, an APK installation updates itself:
+ * the found release is saved, downloaded on an unmetered network, and installed while the app isn't in use. Android
+ * 12 and newer do that without a tap once the person allowed IRC Fiber to install apps, which the first found update
+ * asks for; older versions get "Restart to update". An explicit Update downloads on any network; an explicit
+ * restart never installs over a call, unsent text or a running upload. An automatic attempt that didn't end in an
+ * installed update is repeated once a day at most, and after [MAX_FAILURES] failures a release is only offered
+ * through the browser. With the switch off nothing runs in the background and Update opens the browser.
+ *
  * Constructing it performs no query. Main-thread confined: call everything from the main thread (Play delivers
  * install-state callbacks there).
  */
@@ -156,22 +187,42 @@ class AppUpdates internal constructor(
     },
     private val now: () -> Long = System::currentTimeMillis,
     private val queryTimeoutMillis: Long = QUERY_TIMEOUT_MILLIS,
+    private val self: SelfUpdater? = null,
 ) {
-    constructor(context: Context) : this(context.applicationContext, ApkReleaseClient())
+    /** [blocker] names what installing now would cut off; [connected] is whether the IRC connections are running. */
+    constructor(context: Context, blocker: () -> UpdateBlocker?, connected: () -> Boolean) : this(
+        context.applicationContext, ApkReleaseClient.forBuild(BuildConfig.UPDATE_TEST_ORIGIN), blocker, connected,
+    )
 
-    private constructor(app: Context, apkClient: ApkReleaseClient) : this(
+    private constructor(
+        app: Context,
+        apkClient: ApkReleaseClient,
+        blocker: () -> UpdateBlocker?,
+        connected: () -> Boolean,
+    ) : this(
         prefs = app.getSharedPreferences(FILE, Context.MODE_PRIVATE),
         scope = MainScope(),
-        automaticChecks = !BuildConfig.DEBUG,
+        // A debug build pointed at a test origin checks like a release build, so the whole path can be exercised.
+        automaticChecks = !BuildConfig.DEBUG || BuildConfig.UPDATE_TEST_ORIGIN.isNotEmpty(),
         installedVersionCode = BuildConfig.VERSION_CODE,
         sdkInt = Build.VERSION.SDK_INT,
         resolveChannel = { installChannel(app) },
         playManager = lazy { AppUpdateManagerFactory.create(app) },
         apkLookup = apkClient::latest,
+        self = if (BuildConfig.SELF_UPDATE) DeviceSelfUpdater(app, apkClient.client, blocker, connected) else null,
     )
 
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
+
+    private val _automatic = MutableStateFlow(prefs.getBoolean(KEY_AUTOMATIC, true))
+
+    /** The Settings switch "Update automatically"; only an installation that [updatesItself] acts on it. */
+    val automatic: StateFlow<Boolean> = _automatic.asStateFlow()
+
+    /** An APK installation of a build that may install its own updates: Settings shows the switch. */
+    val updatesItself: Boolean
+        get() = self != null && runCatching { resolveChannel() == UpdateChannel.APK }.getOrDefault(false)
 
     private val _notice = MutableStateFlow<UpdateNotice?>(null)
     val notice: StateFlow<UpdateNotice?> = _notice.asStateFlow()
@@ -190,6 +241,22 @@ class AppUpdates internal constructor(
         lateinit var job: Job
     }
 
+    /** The app's own APK download, and whether the person asked for it (then it may use any network). */
+    private var transfer: Job? = null
+    private var transferRequested = false
+
+    /** An automatic download the network cut off; the background job asks to be run again for it. */
+    private var transferInterrupted = false
+
+    /** The staging and commit of an install session, the committed session, and whether Android's dialog is up. */
+    private var installing: Job? = null
+    private var installSession: Int? = null
+    private var confirming = false
+
+    init {
+        restoreFound()
+    }
+
     /**
      * Checks the installation's channel. Automatic checks ([manual] false) are throttled and silent unless they find
      * an unsuppressed release; manual ones always produce a [notice]. Joins a check already running (upgrading it to
@@ -206,6 +273,10 @@ class AppUpdates internal constructor(
      * probe the install state independently so an already downloaded update is never hidden by the interval.
      */
     suspend fun onForeground() {
+        // Back from Android's install confirmation without an answer: the update is still only downloaded.
+        val unanswered = (_state.value as? UpdateState.Installing)?.release
+        if (confirming && unanswered != null) _state.value = UpdateState.Downloaded(unanswered)
+        confirming = false
         if (!automaticChecks) return
         val flight = inFlight
         when {
@@ -213,6 +284,8 @@ class AppUpdates internal constructor(
             claimAutomaticAttempt() -> launchCheck(manual = false).job.join()
             else -> restoreInstallState()
         }
+        // Also the way back from "Allow": with the permission the download continues by itself.
+        continueAutomatically()
     }
 
     /**
@@ -308,7 +381,10 @@ class AppUpdates internal constructor(
         emitNotice(manual = true, outcome = UpdateState.Unavailable, problem = UpdateProblem.INSTALL)
     }
 
-    /** The release was handed to the browser (APK) or the Play listing: suppress its automatic notice. */
+    /**
+     * The release was handed to the browser (APK) or the Play listing, or the person went to Android's settings to
+     * allow installs: suppress its automatic notice.
+     */
     fun onExternalUpdateStarted() {
         val release = _notice.value?.outcome?.release ?: _state.value.release ?: return
         _notice.value = null
@@ -354,6 +430,392 @@ class AppUpdates internal constructor(
         return true
     }
 
+    // ---- An APK installation updating itself ----
+
+    /** Process start: keeps the daily job scheduled while this installation updates itself. */
+    fun start() {
+        if (updatesItself && _automatic.value) self?.scheduleDaily()
+    }
+
+    /** The Settings switch. Off is exactly the behaviour without self-updating: nothing downloaded, nothing scheduled. */
+    fun setAutomatic(on: Boolean) {
+        val self = self ?: return
+        if (_automatic.value == on) return
+        prefs.edit().putBoolean(KEY_AUTOMATIC, on).apply()
+        _automatic.value = on
+        if (on) {
+            self.scheduleDaily()
+            remember(_state.value)
+            continueAutomatically()
+            return
+        }
+        self.cancelJobs()
+        transfer?.cancel()
+        transfer = null
+        val current = _state.value
+        val release = current.release
+        if (release?.channel == UpdateChannel.APK && (current is UpdateState.Downloading || current is UpdateState.Downloaded)) {
+            _state.value = UpdateState.Available(release)
+        }
+        forgetFound()
+        self.discard(null)
+    }
+
+    /** How the notice for [release] offers it at this moment; [manual] is the notice's own flag. */
+    fun apkOffer(release: AvailableRelease, manual: Boolean): ApkOffer = when {
+        !automates(release) -> ApkOffer.BROWSER
+        !manual && needsPermission() -> ApkOffer.ALLOW
+        else -> ApkOffer.DOWNLOAD
+    }
+
+    /** Explicit Update on an [ApkOffer.DOWNLOAD] notice: downloads now, on whatever network there is. */
+    fun download() {
+        val current = _state.value
+        _notice.value = null
+        when (current) {
+            is UpdateState.Available -> startDownload(current.release, requested = true)
+            is UpdateState.Downloading -> if (transfer?.isActive == true) {
+                transferRequested = true
+                _state.value = current.copy(quiet = false)
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * Explicit "Restart to update" for a downloaded APK. Installs now, unless that would cut off a call, unsent
+     * text or an upload: then a notice names it and the update stays downloaded.
+     */
+    fun restartToUpdate() {
+        val self = self ?: return
+        val release = (_state.value as? UpdateState.Downloaded)?.release?.takeIf { it.channel == UpdateChannel.APK } ?: return
+        val blocker = self.blocker()
+        if (blocker != null) {
+            emitNotice(manual = true, outcome = UpdateState.Unavailable, blocker = blocker)
+            return
+        }
+        _notice.value = null
+        install(release, byUser = true)
+    }
+
+    /** The last screen left: a downloaded update installs about five minutes from now, unless someone comes back. */
+    fun onAppStopped() {
+        val release = (_state.value as? UpdateState.Downloaded)?.release ?: return
+        if (installsUnattended(release)) self?.scheduleInstall()
+    }
+
+    fun onAppStarted() {
+        self?.cancelInstall()
+    }
+
+    /**
+     * The daily job, and the one waiting for an unmetered network: the check when it is due, then the download and
+     * the install as far as the network, the permission and the app's use allow. True asks to be run again soon.
+     */
+    suspend fun runInBackground(): Boolean {
+        if (!updatesItself || !_automatic.value) return false
+        transferInterrupted = false
+        check(manual = false)
+        continueAutomatically()
+        transfer?.join()
+        if (installWhenIdle()) self?.scheduleInstall()
+        return transferInterrupted
+    }
+
+    /** The install job. Installs a downloaded update unless the app is in use; true asks for another try later. */
+    suspend fun installWhenIdle(): Boolean {
+        val self = self ?: return false
+        val release = (_state.value as? UpdateState.Downloaded)?.release ?: return false
+        if (!installsUnattended(release)) return false
+        // In front, the next departure schedules the job again.
+        if (self.inFront) return false
+        val blocker = self.blocker()
+        if (blocker != null) {
+            AppLog.i(TAG, "updates: ${release.id} waits, the app is in use ($blocker)")
+            return true
+        }
+        install(release, byUser = false)
+        installing?.join()
+        return false
+    }
+
+    /**
+     * Android's answer for the committed [session]. A cancelled one stays downloaded; a failure counts against the
+     * release and, when the app is on screen, is reported. Success ends this process before it could be told.
+     */
+    fun onInstallResult(session: Int, status: Int) {
+        if (installSession != null && session != installSession) return // an older session, abandoned since
+        installSession = null
+        confirming = false
+        if (status == PackageInstaller.STATUS_SUCCESS) return
+        prefs.edit().remove(KEY_RESTORE_CONNECTION).apply()
+        val current = _state.value
+        val release = current.release?.takeIf { it.channel == UpdateChannel.APK } ?: return
+        if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+            if (current is UpdateState.Installing) _state.value = UpdateState.Downloaded(release)
+            return
+        }
+        AppLog.w(TAG, "updates: installing ${release.id} failed with status $status")
+        installFailed(release, unusable = status == PackageInstaller.STATUS_FAILURE_INVALID)
+    }
+
+    /**
+     * Android wants the person to confirm the committed install. True when the app is on screen, where the caller
+     * opens the confirmation; otherwise the caller posts "Update ready", the update returns to downloaded, and from
+     * now on this release waits for "Restart to update" like on a phone that can't install silently.
+     */
+    fun onInstallNeedsConfirmation(): Boolean {
+        val self = self ?: return false
+        if (self.inFront) {
+            confirming = true
+            return true
+        }
+        val release = _state.value.release?.takeIf { it.channel == UpdateChannel.APK } ?: return false
+        prefs.edit().putString(KEY_CONFIRMED_RELEASE, release.id).apply()
+        if (_state.value is UpdateState.Installing) _state.value = UpdateState.Downloaded(release)
+        return false
+    }
+
+    /** After the app replaced itself: whether its own install began while the connections were running. Asked once. */
+    fun takeConnectionRestore(): Boolean {
+        val code = prefs.getInt(KEY_RESTORE_CONNECTION, 0)
+        if (code != 0) prefs.edit().remove(KEY_RESTORE_CONNECTION).apply()
+        return code == installedVersionCode
+    }
+
+    /** A release the app itself can still bring in: it has a digest and hasn't failed [MAX_FAILURES] times. */
+    private fun selfInstalls(release: AvailableRelease): Boolean =
+        self != null && (release.destination as? UpdateDestination.Apk)?.file != null &&
+            (prefs.getString(KEY_FAILED_RELEASE, null) != release.id || prefs.getInt(KEY_FAILURES, 0) < MAX_FAILURES)
+
+    /** [selfInstalls], with the switch on. */
+    private fun automates(release: AvailableRelease): Boolean = _automatic.value && selfInstalls(release)
+
+    /** Android 12 and newer install without a tap, once the person allowed IRC Fiber to install apps. */
+    private fun needsPermission(): Boolean = sdkInt >= Build.VERSION_CODES.S && self?.installAllowed == false
+
+    /** Installing [release] takes a tap: an older Android, no permission, or Android asked to confirm it before. */
+    private fun needsTap(release: AvailableRelease): Boolean =
+        sdkInt < Build.VERSION_CODES.S || self?.installAllowed != true ||
+            prefs.getString(KEY_CONFIRMED_RELEASE, null) == release.id
+
+    private fun installsUnattended(release: AvailableRelease): Boolean =
+        automates(release) && !needsTap(release) && !isHeld(release.id)
+
+    /**
+     * Moves a known APK release forward without asking, as far as the switch, the permission and the network allow:
+     * the one-time permission notice, the download on an unmetered network, "Update ready" where a tap is needed.
+     */
+    private fun continueAutomatically() {
+        val self = self ?: return
+        val current = _state.value
+        val release = current.release?.takeIf(::automates) ?: return
+        when (current) {
+            is UpdateState.Available -> when {
+                needsPermission() -> if (!isSuppressed(release.id)) automaticNotice(current)
+                isHeld(release.id) -> Unit
+                self.metered -> self.scheduleDownload()
+                else -> startDownload(release, requested = false)
+            }
+            is UpdateState.Downloaded -> if (needsTap(release) && !isSuppressed(release.id)) automaticNotice(current)
+            else -> Unit
+        }
+    }
+
+    private fun startDownload(release: AvailableRelease, requested: Boolean) {
+        val self = self ?: return
+        val destination = release.destination as? UpdateDestination.Apk ?: return
+        val file = destination.file ?: return
+        if (transfer?.isActive == true) return
+        transferRequested = requested
+        AppLog.i(TAG, "updates: downloading ${release.id}" + if (requested) " on request" else "")
+        _state.value = UpdateState.Downloading(release, self.partial(release.versionCode), file.size, quiet = !requested)
+        transfer = scope.launch {
+            val failure = try {
+                self.download(destination.url, release.versionCode, file) { bytes ->
+                    scope.launch { onDownloadProgress(release, bytes) }
+                }
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                e
+            }
+            transfer = null
+            if ((_state.value as? UpdateState.Downloading)?.release != release) return@launch
+            when (failure) {
+                null -> onDownloaded(release)
+                is ApkRejectedException -> {
+                    AppLog.w(TAG, "updates: ${release.id} rejected: ${failure.message}")
+                    recordFailure(release.id)
+                    _state.value = UpdateState.Available(release)
+                    if (transferRequested) emitNotice(manual = true, outcome = UpdateState.Unavailable, problem = UpdateProblem.INSTALL)
+                }
+                else -> {
+                    AppLog.w(TAG, "updates: download of ${release.id} interrupted", failure)
+                    _state.value = UpdateState.Available(release)
+                    if (transferRequested) {
+                        emitNotice(manual = true, outcome = UpdateState.Unavailable, problem = UpdateProblem.INSTALL)
+                    } else {
+                        transferInterrupted = true
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onDownloadProgress(release: AvailableRelease, bytes: Long) {
+        val current = _state.value as? UpdateState.Downloading ?: return
+        if (current.release != release || transfer?.isActive != true) return
+        if (!transferRequested && self?.metered == true) {
+            // Wi-Fi went away under an automatic download: keep the bytes and wait for it to return.
+            transfer?.cancel()
+            transfer = null
+            _state.value = UpdateState.Available(release)
+            self.scheduleDownload()
+            return
+        }
+        _state.value = current.copy(bytesDownloaded = bytes)
+    }
+
+    private fun onDownloaded(release: AvailableRelease) {
+        AppLog.i(TAG, "updates: ${release.id} downloaded and verified")
+        val downloaded = UpdateState.Downloaded(release)
+        _state.value = downloaded
+        when {
+            // The person asked for this download in this session: announce it regardless of suppression.
+            transferRequested -> emitNotice(manual = false, outcome = downloaded)
+            needsTap(release) -> if (!isSuppressed(release.id)) automaticNotice(downloaded)
+            self?.inFront == false && installsUnattended(release) -> self.scheduleInstall()
+        }
+    }
+
+    private fun install(release: AvailableRelease, byUser: Boolean) {
+        val self = self ?: return
+        val file = (release.destination as? UpdateDestination.Apk)?.file ?: return
+        if (installing?.isActive == true) return
+        val apk = self.ready(release.versionCode, file)
+        if (apk == null) {
+            // Android emptied the cache since the download.
+            _state.value = UpdateState.Available(release)
+            if (byUser) startDownload(release, requested = true) else continueAutomatically()
+            return
+        }
+        _state.value = UpdateState.Installing(release)
+        // Staging abandons older sessions, whose late answers must not be taken for this one's.
+        installSession = STAGING
+        installing = scope.launch {
+            var session: Int? = null
+            try {
+                session = self.stage(apk)
+                // Staging takes a moment, in which someone may have come back.
+                if (!byUser && (self.inFront || self.blocker() != null)) {
+                    self.abandon(session)
+                    installSession = null
+                    _state.value = UpdateState.Downloaded(release)
+                    return@launch
+                }
+                installSession = session
+                if (!byUser) hold(release.id)
+                // Written through before the commit: a successful install ends this process.
+                prefs.edit().putInt(KEY_RESTORE_CONNECTION, if (self.connected) release.versionCode else 0).commit()
+                AppLog.i(TAG, "updates: installing ${release.id}" + if (byUser) " on request" else " while not in use")
+                self.commit(session)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.w(TAG, "updates: ${release.id} could not be handed to Android", e)
+                installSession = null
+                prefs.edit().remove(KEY_RESTORE_CONNECTION).apply()
+                session?.let { runCatching { self.abandon(it) } }
+                installFailed(release, unusable = false)
+            } finally {
+                installing = null
+            }
+        }
+    }
+
+    /** Counts the failure; the download is kept for another try unless it is [unusable] or this was the last one. */
+    private fun installFailed(release: AvailableRelease, unusable: Boolean) {
+        val self = self ?: return
+        recordFailure(release.id)
+        val file = (release.destination as? UpdateDestination.Apk)?.file
+        val kept = !unusable && selfInstalls(release) && file != null && self.ready(release.versionCode, file) != null
+        if (!kept) self.discard(null)
+        _state.value = if (kept) UpdateState.Downloaded(release) else UpdateState.Available(release)
+        if (self.inFront) emitNotice(manual = true, outcome = UpdateState.Unavailable, problem = UpdateProblem.INSTALL)
+    }
+
+    private fun recordFailure(releaseId: String) {
+        val failures = if (prefs.getString(KEY_FAILED_RELEASE, null) == releaseId) prefs.getInt(KEY_FAILURES, 0) else 0
+        prefs.edit().putString(KEY_FAILED_RELEASE, releaseId).putInt(KEY_FAILURES, failures + 1).apply()
+        hold(releaseId)
+    }
+
+    /** No automatic download or install of [releaseId] for the next 24 hours. */
+    private fun hold(releaseId: String) {
+        prefs.edit().putString(KEY_HELD_RELEASE, releaseId).putLong(KEY_HELD_AT, now()).apply()
+    }
+
+    private fun isHeld(releaseId: String): Boolean {
+        if (prefs.getString(KEY_HELD_RELEASE, null) != releaseId) return false
+        val at = prefs.getLong(KEY_HELD_AT, 0)
+        val time = now()
+        return time >= at && time - at < INTERVAL_MILLIS
+    }
+
+    /** Saves the release a check found, or forgets it once nothing newer than this version is left to bring in. */
+    private fun remember(state: UpdateState) {
+        val self = self ?: return
+        when (state) {
+            is UpdateState.Available -> if (automates(state.release)) saveFound(state.release)
+            UpdateState.UpToDate, is UpdateState.RequiresOs -> {
+                forgetFound()
+                self.discard(null)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun saveFound(release: AvailableRelease) {
+        val destination = release.destination as? UpdateDestination.Apk ?: return
+        val file = destination.file ?: return
+        prefs.edit()
+            .putInt(KEY_FOUND_CODE, release.versionCode)
+            .putString(KEY_FOUND_NAME, release.versionName)
+            .putString(KEY_FOUND_URL, destination.url)
+            .putLong(KEY_FOUND_SIZE, file.size)
+            .putString(KEY_FOUND_SHA256, file.sha256)
+            .apply()
+    }
+
+    private fun forgetFound() {
+        prefs.edit()
+            .remove(KEY_FOUND_CODE).remove(KEY_FOUND_NAME).remove(KEY_FOUND_URL)
+            .remove(KEY_FOUND_SIZE).remove(KEY_FOUND_SHA256)
+            .apply()
+    }
+
+    /**
+     * A new process continues where the last one stopped: the saved release is available again, or downloaded when
+     * its verified file is still there. Anything saved for this version or an older one is cleared with its files.
+     */
+    private fun restoreFound() {
+        val self = self ?: return
+        if (!_automatic.value) return
+        val code = prefs.getInt(KEY_FOUND_CODE, 0)
+        val url = prefs.getString(KEY_FOUND_URL, null)
+        val sha256 = prefs.getString(KEY_FOUND_SHA256, null)
+        if (code <= installedVersionCode || url == null || sha256 == null) {
+            forgetFound()
+            self.discard(null)
+            return
+        }
+        val file = ApkFile(prefs.getLong(KEY_FOUND_SIZE, 0), sha256)
+        val release = AvailableRelease(code, prefs.getString(KEY_FOUND_NAME, null), UpdateDestination.Apk(url, file))
+        _state.value = if (self.ready(code, file) != null) UpdateState.Downloaded(release) else UpdateState.Available(release)
+    }
+
     private fun launchCheck(manual: Boolean): Flight {
         val flight = Flight(manual)
         inFlight = flight
@@ -385,14 +847,38 @@ class AppUpdates internal constructor(
     }
 
     private fun publish(outcome: UpdateState, manual: Boolean) {
-        val current = _state.value
-        // A failed query doesn't erase a download Play already reported.
-        _state.value = if (outcome == UpdateState.Unavailable && current.inProgress) current else outcome
-        val release = outcome.release
+        val settled = settle(outcome)
+        _state.value = settled
+        remember(settled)
+        val release = settled.release
         when {
-            manual -> emitNotice(manual = true, outcome = outcome)
-            (outcome is UpdateState.Available || outcome is UpdateState.Downloaded) &&
-                release != null && !isSuppressed(release.id) -> automaticNotice(outcome)
+            // A failed check is reported as such even while a known update is kept.
+            manual -> emitNotice(manual = true, outcome = if (outcome == UpdateState.Unavailable) outcome else settled)
+            release != null && automates(release) -> Unit
+            (settled is UpdateState.Available || settled is UpdateState.Downloaded) &&
+                release != null && !isSuppressed(release.id) -> automaticNotice(settled)
+        }
+        continueAutomatically()
+    }
+
+    /**
+     * The state after a check. A failed query doesn't erase a download already reported, nor an update this
+     * installation is bringing in by itself; the same APK release found again doesn't restart its download. A newer
+     * one replaces it.
+     */
+    private fun settle(outcome: UpdateState): UpdateState {
+        val current = _state.value
+        val known = current.release
+        val found = (outcome as? UpdateState.Available)?.release
+        return when {
+            outcome == UpdateState.Unavailable && (current.inProgress || known != null && automates(known)) -> current
+            found == null || known == null || !current.inProgress || known.channel != UpdateChannel.APK -> outcome
+            found.id == known.id || current is UpdateState.Installing -> current
+            else -> {
+                transfer?.cancel()
+                transfer = null
+                outcome
+            }
         }
     }
 
@@ -423,7 +909,9 @@ class AppUpdates internal constructor(
         release.versionCode <= installedVersionCode -> UpdateState.UpToDate
         release.minSdk > sdkInt -> UpdateState.RequiresOs(release.versionCode, release.versionName, release.minSdk)
         else -> UpdateState.Available(
-            AvailableRelease(release.versionCode, release.versionName, UpdateDestination.Apk(release.apkUrl)),
+            AvailableRelease(
+                release.versionCode, release.versionName, UpdateDestination.Apk(release.apkUrl, release.file),
+            ),
         )
     }
 
@@ -450,8 +938,13 @@ class AppUpdates internal constructor(
         emitNotice(manual = false, outcome = outcome)
     }
 
-    private fun emitNotice(manual: Boolean, outcome: UpdateState, problem: UpdateProblem? = null) {
-        _notice.value = UpdateNotice(++sequence, manual, outcome, problem)
+    private fun emitNotice(
+        manual: Boolean,
+        outcome: UpdateState,
+        problem: UpdateProblem? = null,
+        blocker: UpdateBlocker? = null,
+    ) {
+        _notice.value = UpdateNotice(++sequence, manual, outcome, problem, blocker)
     }
 
     /** Records this automatic attempt before any query; false when DEBUG-disabled or within 24 hours of the last. */
@@ -491,6 +984,20 @@ class AppUpdates internal constructor(
         const val KEY_LAST_AUTOMATIC_ATTEMPT = "lastAutomaticAttempt"
         const val KEY_LAST_OFFERED_RELEASE = "lastOfferedRelease"
         const val KEY_LAST_OFFERED_AT = "lastOfferedAt"
+        const val KEY_AUTOMATIC = "automatic"
+        const val KEY_FOUND_CODE = "foundCode"
+        const val KEY_FOUND_NAME = "foundName"
+        const val KEY_FOUND_URL = "foundUrl"
+        const val KEY_FOUND_SIZE = "foundSize"
+        const val KEY_FOUND_SHA256 = "foundSha256"
+        const val KEY_HELD_RELEASE = "heldRelease"
+        const val KEY_HELD_AT = "heldAt"
+        const val KEY_FAILED_RELEASE = "failedRelease"
+        const val KEY_FAILURES = "failures"
+        const val KEY_CONFIRMED_RELEASE = "confirmedRelease"
+        const val KEY_RESTORE_CONNECTION = "restoreConnection"
+        const val MAX_FAILURES = 3
+        private const val STAGING = -1
         const val INTERVAL_MILLIS = 24L * 60 * 60 * 1000
         const val QUERY_TIMEOUT_MILLIS = 15_000L
         const val PLAY_STORE_PACKAGE = "com.android.vending"

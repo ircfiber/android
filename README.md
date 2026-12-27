@@ -47,6 +47,12 @@ Release builds send crash reports to our Bugsink: what failed, where, and on
 which versions, never messages or account details. Debug builds send none, and
 `-Pfiberirc.sentryDsn=` turns them off for a release build too.
 
+A copy installed from the website's APK updates itself from the GitHub releases
+of `ircfiber/pages`. A debug build can take them from a local server instead
+(`-Pfiberirc.updateTestOrigin=http://10.0.2.2:8000` for an emulator); release
+builds never carry that address. The Play bundle is `:app:bundlePlay`, which
+leaves updating to Google Play.
+
 Push notifications stay off unless configured; pass the
 `fiberirc.fcmSenderId`, `fiberirc.fcmApiKey`, `fiberirc.fcmAppId` and
 `fiberirc.fcmProjectId` properties to enable them.

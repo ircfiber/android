@@ -194,6 +194,10 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
     val siteBase = deps.apiBaseUrl
     val scope = rememberCoroutineScope()
     val uploads = remember(manager) { Uploads(deps.media, scope) }
+    DisposableEffect(deps, uploads) {
+        deps.uploadRunning = uploads::anyRunning
+        onDispose { deps.uploadRunning = { false } }
+    }
     val player = remember(manager) { com.kevinpostal.fiberirc.ui.media.ChatPlayer() }
     val mediaRoute by AppRouter.pendingMedia.collectAsState()
 

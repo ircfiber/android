@@ -47,6 +47,9 @@ internal class Transfer(val batch: Batch, val payload: UploadPayload) {
 @Stable
 class Uploads(private val media: MediaApi, private val scope: CoroutineScope) {
     private val permits = Semaphore(3)
+    // Staging starts before confirmation, and a discarded upload may still need server cleanup.
+    private var inFlight = 0
+    internal val anyRunning: Boolean get() = inFlight != 0
     internal val active = mutableStateListOf<Transfer>()
     internal var showing by mutableStateOf(false)
     internal var notice by mutableStateOf<String?>(null)
@@ -77,6 +80,15 @@ class Uploads(private val media: MediaApi, private val scope: CoroutineScope) {
         if (!entry.withdrawn && entry.job?.isActive != true) run(entry)
     }
 
+    private fun launchTransfer(task: suspend () -> Unit): Job = scope.launch {
+        inFlight++
+        try {
+            task()
+        } finally {
+            inFlight--
+        }
+    }
+
     private suspend fun withdraw(id: String) {
         media.deleteUpload(id).onFailure { notice = "Couldn’t remove the unposted upload: ${it.message}" }
     }
@@ -94,7 +106,7 @@ class Uploads(private val media: MediaApi, private val scope: CoroutineScope) {
         }
         // Don't abort a POST after its bytes left: wait for the id so the new record can be withdrawn.
         if (entry.converting) entry.job?.cancel()
-        scope.launch {
+        launchTransfer {
             entry.job?.join()
             if (!keepFile) entry.payload.file.delete()
             entry.remote?.let { withdraw(it.id) }
@@ -130,7 +142,7 @@ class Uploads(private val media: MediaApi, private val scope: CoroutineScope) {
 
     private fun run(t: Transfer) {
         t.error = null
-        t.job = scope.launch {
+        t.job = launchTransfer {
             val batch = t.batch
             val payload = t.payload
             val client = batch.client
@@ -140,12 +152,12 @@ class Uploads(private val media: MediaApi, private val scope: CoroutineScope) {
                 if (batch.confirmed && !t.withdrawn) deliver(batch)
             }
             if (t.remote == null) permits.withPermit {
-                if (t.withdrawn) return@launch
+                if (t.withdrawn) return@launchTransfer
                 if (batch.messenger && (!client.canPost(batch.buffer) || client.lockDecision(batch.buffer.name) != IrcLockDecision.OFF)) {
                     fail("Messenger uploads require an available, unencrypted conversation.")
-                    return@launch
+                    return@launchTransfer
                 }
-                if (!batch.confirmed && client.lockDecision(batch.buffer.name) != IrcLockDecision.OFF) return@launch
+                if (!batch.confirmed && client.lockDecision(batch.buffer.name) != IrcLockDecision.OFF) return@launchTransfer
                 t.status = "Uploading"
                 t.progress = 0f
                 t.lastProgress = SystemClock.elapsedRealtime()
@@ -154,26 +166,26 @@ class Uploads(private val media: MediaApi, private val scope: CoroutineScope) {
                         t.progress = it.toFloat()
                         t.lastProgress = SystemClock.elapsedRealtime()
                     }
-                }.getOrElse { fail(it.message ?: "Upload failed"); return@launch }
+                }.getOrElse { fail(it.message ?: "Upload failed"); return@launchTransfer }
             }
             t.status = "Ready"
-            if (t.withdrawn || !batch.confirmed) return@launch
+            if (t.withdrawn || !batch.confirmed) return@launchTransfer
             var result = checkNotNull(t.remote)
             val name = preservedName(payload.filename, t.name)
             if (!t.converted && name != payload.filename && name != result.name) {
                 t.status = "Renaming"
-                media.library.rename(result.id, name).getOrElse { fail(it.message ?: "Rename failed"); return@launch }
+                media.library.rename(result.id, name).getOrElse { fail(it.message ?: "Rename failed"); return@launchTransfer }
                 result = result.copy(name = name)
                 t.remote = result
             }
-            if (t.withdrawn) return@launch
+            if (t.withdrawn) return@launchTransfer
             if (t.gif) {
                 t.converting = true
                 t.status = "Encoding GIF"
                 val converted = try {
                     media.library.convert(result.id) { t.status = it.status() }
                 } finally { t.converting = false }
-                if (t.withdrawn) return@launch
+                if (t.withdrawn) return@launchTransfer
                 converted.onSuccess { gif ->
                     t.converted = true
                     val original = result
@@ -183,7 +195,7 @@ class Uploads(private val media: MediaApi, private val scope: CoroutineScope) {
                 }.onFailure { notice = "Couldn’t convert ${t.name} to GIF. Using the original: ${it.message}" }
                 t.gif = false
             }
-            if (t.withdrawn) return@launch
+            if (t.withdrawn) return@launchTransfer
             t.ready = true
             t.status = "Ready"
             deliver(batch)

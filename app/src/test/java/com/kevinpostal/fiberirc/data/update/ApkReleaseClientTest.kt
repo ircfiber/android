@@ -78,6 +78,33 @@ class ApkReleaseClientTest {
     }
 
     @Test
+    fun carriesTheApkSizeAndDigestOnlyWhenBothAreWellFormed() = runTest {
+        val tag = "android-v1.10.0"
+        val digest = "0123456789abcdef".repeat(4)
+        fun apk(extra: String) =
+            """{"name":"$APK_ASSET","state":"uploaded","browser_download_url":"$DOWNLOAD/$tag/$APK_ASSET"$extra}"""
+        val unusable = listOf(
+            "",
+            ""","size":83000000""",
+            ""","digest":"sha256:$digest"""",
+            ""","size":0,"digest":"sha256:$digest"""",
+            ""","size":"83000000","digest":"sha256:$digest"""",
+            ""","size":83000000,"digest":"sha512:$digest$digest"""",
+            ""","size":83000000,"digest":"sha256:${digest.dropLast(1)}"""",
+            ""","size":83000000,"digest":null""",
+        )
+        for (extra in unusable) {
+            server.enqueue(page(release(tag, apk(extra), asset(tag, MANIFEST_ASSET))))
+            server.enqueue(json(manifest(code = 12, name = "1.10.0")))
+            assertNull("no self-install for $extra", client().latest().file)
+        }
+
+        server.enqueue(page(release(tag, apk(""","size":83000000,"digest":"SHA256:${digest.uppercase()}""""), asset(tag, MANIFEST_ASSET))))
+        server.enqueue(json(manifest(code = 12, name = "1.10.0")))
+        assertEquals(ApkFile(83_000_000, digest), client().latest().file)
+    }
+
+    @Test
     fun comparesMissingComponentsAsZero() = runTest {
         server.enqueue(page(complete("1.99.99"), complete("2")))
         server.enqueue(json(manifest(code = 5, name = "2")))
