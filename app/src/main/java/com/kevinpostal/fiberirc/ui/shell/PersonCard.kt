@@ -53,7 +53,11 @@ internal fun PersonCard(hub: HubPeople, cl: IrcClient, channel: IrcBuffer, nick:
         }
     }
     if (memo) { ServiceDialog(shell.api, cl, "memos", target = friend?.account.orEmpty(), onDismiss = ::close); return }
-    profile?.let { EditProfile(shell.api, it, ::close) { close() }; return }
+    val editing = profile
+    if (editing != null) {
+        EditProfile(shell.api, editing, ::close) { close() }
+        return
+    }
     fun send(full: Boolean) {
         if (!IrcClient.isValidNick(nick) || cl !in shell.clients || cl.state != IrcState.CONNECTED || block.isBlocked(nick)) {
             message = "Check the nickname, connection and ignore list."; return
@@ -171,13 +175,14 @@ private fun PersonCardClientLabel(manager: IrcSessionManager, client: IrcClient,
             } else null
         }
 
-        val proof = evidence ?: return@key
-        if (!proof.scope.isCurrent() || proof.expiry <= System.currentTimeMillis()) return@key
-        LaunchedEffect(proof.expiry) {
-            delay(proof.expiry - System.currentTimeMillis())
-            if (evidence?.expiry == proof.expiry) evidence = null
+        val proof = evidence
+        if (proof != null && proof.scope.isCurrent() && proof.expiry > System.currentTimeMillis()) {
+            LaunchedEffect(proof.expiry) {
+                delay(proof.expiry - System.currentTimeMillis())
+                if (evidence?.expiry == proof.expiry) evidence = null
+            }
+            Text("Using IRC Fiber", style = MaterialTheme.typography.bodyMedium)
         }
-        Text("Using IRC Fiber", style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -210,7 +215,11 @@ private fun FiberEye(shell: ShellController, client: IrcClient, nick: String) {
         if (data == null) error = "No current session, or lookup failed."
     }
     if (error.isNotEmpty()) { Text(error); TextButton(onClick = { request++ }) { Text("Retry") } }
-    val who = data ?: run { if (error.isEmpty()) Text("Loading…"); return }
+    val who = data
+    if (who == null) {
+        if (error.isEmpty()) Text("Loading…")
+        return
+    }
     val ip = (who["address"] as? JsonObject)?.valueText("ip").orEmpty()
     val intel = who["intel"] as? JsonObject
     val org = (intel?.get("network") as? JsonObject)?.valueText("org").orEmpty()
