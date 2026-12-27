@@ -56,7 +56,7 @@ class LoginSessionsLayoutTest {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
                 FiberIrcTheme {
-                    Box(Modifier.width(320.dp)) { LoginSessionsScreen(api, onBack = {}) }
+                    Box(Modifier.width(320.dp)) { LoginSessionsScreen(api, onDevices = {}, onBack = {}) }
                 }
             }
         }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -108,6 +109,7 @@ fun PersonScreen(
     onOpenChannel: (IrcClient, com.kevinpostal.fiberirc.data.irc.IrcBuffer) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    about: Boolean = false,
 ) {
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
@@ -117,7 +119,9 @@ fun PersonScreen(
         queryBadges = emptyMap(),
     )
     PeopleAvailabilityRefresh(people, rows)
-    val row = remember(rows, rowKey) { rows.firstOrNull { it.key == rowKey } }
+    val row = remember(rows, rowKey) { rows.firstOrNull { row -> row.key == rowKey || row.members.any {
+        "${it.net.networkId}:${it.nick}".equals(rowKey, true)
+    } } }
     if (row == null) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             TextButton(onClick = onBack) { Text(stringResource(R.string.people_cancel)) }
@@ -133,9 +137,11 @@ fun PersonScreen(
     val now = rememberNow()
     val nowSec = rememberNow(1_000L)
 
-    var memberIndex by rememberSaveable(rowKey) { mutableIntStateOf(0) }
+    var memberIndex by rememberSaveable(rowKey) { mutableIntStateOf(row.members.indexOfFirst {
+        "${it.net.networkId}:${it.nick}".equals(rowKey, true)
+    }.coerceAtLeast(0)) }
     val member = row.members.getOrNull(memberIndex) ?: row.primary
-    var tab by rememberSaveable(rowKey) { mutableIntStateOf(0) }
+    var tab by rememberSaveable(rowKey) { mutableIntStateOf(if (about) 1 else 0) }
     var menuOpen by remember { mutableStateOf(false) }
     var netMenuOpen by remember { mutableStateOf(false) }
     var confirmIgnore by remember { mutableStateOf(false) }
@@ -157,14 +163,22 @@ fun PersonScreen(
         clients.firstOrNull { it.settings.networkId == member.net.networkId }
     }
 
-    // Opening the screen marks unseen missed incoming calls with any member seen.
-    LaunchedEffect(rowKey) {
-        calls.markSeen(row.memberRefs())
+    // A linked person can span networks: acknowledge only the identity being viewed.
+    LaunchedEffect(rowKey, member, recentCalls) {
+        calls.markSeen(listOf(ContactRef(member.net.networkId, member.nick)))
     }
     // Chat embeds the query buffer's thread without pushing a route: the person screen owns the
     // back stack, so the show must not record history or fire onShown.
-    LaunchedEffect(rowKey, member) {
-        client?.let { controller.show(it.queryBuffer(member.nick), it, userInitiated = false, recordHistory = false) }
+    LaunchedEffect(rowKey, member, client, tab) {
+        if (tab == 0 && client != null) {
+            val b = client.queryBuffer(member.nick)
+            if (about) { onBack(); controller.show(b, client) }
+            else {
+                controller.hub.hide(com.kevinpostal.fiberirc.ui.shell.BufferKey.of(client, b).string, false)
+                if (stores.archiveList.isArchived(member.net.networkId, b.name)) controller.setArchived(false, client, b)
+                controller.show(b, client, userInitiated = false, recordHistory = false)
+            }
+        }
     }
 
     Column(modifier.fillMaxSize().background(c.background).testTag("personScreen")) {
@@ -179,6 +193,12 @@ fun PersonScreen(
                         onClick = { menuOpen = true },
                     )
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (client != null) {
+                            DropdownMenuItem(text = { Text("Whois") }, onClick = { menuOpen = false; if (about) onBack(); controller.navigation.whois(client, member.nick) })
+                            if (!client.serviceIdentity(member.nick, "")) DropdownMenuItem(text = { Text("Ping") }, onClick = {
+                                menuOpen = false; client.requestCtcp(client.queryBuffer(member.nick), member.nick, "PING")
+                            })
+                        }
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -324,20 +344,23 @@ fun PersonScreen(
         Spacer(Modifier.height(8.dp))
 
         if (tab == 0) {
-            val recent = remember(row, recentCalls) { latestCallForRow(row, recentCalls) }
-            if (recent != null) {
-                PersonRecentCallRow(
-                    call = recent,
-                    displayName = row.displayName,
-                    reach = reach,
-                    hasActiveCall = activeCall != null,
-                    onCallBack = {
-                        scope.launch { calls.start(member.net.networkId, member.nick) }
-                    },
-                )
+            val history = remember(row, recentCalls) { recentCalls.filter { callInvolvesMembers(it, row.members) } }
+            if (history.isNotEmpty()) androidx.compose.foundation.lazy.LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = 140.dp),
+            ) {
+                items(history.size, key = { history[it].id }) { i ->
+                    val recent = history[i]
+                    PersonRecentCallRow(
+                        call = recent, displayName = recent.nick,
+                        reach = reachFor(availability, recent.networkId, recent.nick),
+                        hasActiveCall = activeCall != null || outgoing != null || blockList.isBlocked(recent.nick),
+                        onCallBack = { calls.contactAction(recent.networkId, recent.nick, null) },
+                    )
+                }
             }
-            BufferScreen(
+            if (!about && controller.current?.client === client && controller.current?.buffer?.name.equals(member.nick, true)) BufferScreen(
                 controller = controller,
+                linked = row.members.map { ContactRef(it.net.networkId, it.nick) },
                 stores = stores,
                 deviceSettings = deviceSettings,
                 moderation = moderation,
@@ -381,12 +404,15 @@ fun PersonScreen(
                     onClick = {
                         confirmIgnore = false
                         scope.launch {
-                            runCatching { blockList.block(member.nick) }.onFailure { return@launch }
+                            runCatching { blockList.block(member.nick) }.onFailure {
+                                controller.showError("Couldn’t ignore ${member.nick}", it)
+                                return@launch
+                            }
                             toasts.showUndo(
                                 scope,
                                 context.getString(R.string.people_ignored, member.nick),
                                 context.getString(R.string.people_undo),
-                            ) { runCatching { blockList.unblock(member.nick) } }
+                            ) { runCatching { blockList.unblock(member.nick) }.onFailure { controller.showError("Couldn’t undo ignore", it) } }
                         }
                     },
                     destructive = true,
@@ -661,6 +687,7 @@ private fun PersonNetworkRow(
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var unlinkError by remember(member) { mutableStateOf(false) }
     val mClient = clients.firstOrNull { it.settings.networkId == member.net.networkId }
     val account = member.friend?.account?.takeIf { it.isNotEmpty() }
         ?: mClient?.buffers?.firstNotNullOfOrNull { buffer ->
@@ -688,9 +715,10 @@ private fun PersonNetworkRow(
             }
         }
         if (linkable) {
+            if (unlinkError) Text("Unlink failed. Try again.", color = c.error)
             TextButton(
                 onClick = {
-                    scope.launch { people.unlink(member.net.networkId, member.nick) }
+                    scope.launch { unlinkError = people.unlink(member.net.networkId, member.nick).isFailure }
                 },
             ) { Text(stringResource(R.string.people_unlink)) }
         }
@@ -707,7 +735,9 @@ private fun PersonLinkCandidate(
 ) {
     val c = LocalFiberIrcColors.current
     val scope = rememberCoroutineScope()
+    var linkError by remember(member, candidate.key) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        if (linkError) Text("Link failed. Try again.", color = c.error)
         Text(
             "Is ${candidate.primary.nick} on ${candidate.primary.net.name} also ${row.displayName}? " +
                 "Linking puts both into one conversation.",
@@ -718,10 +748,10 @@ private fun PersonLinkCandidate(
             TextButton(
                 onClick = {
                     scope.launch {
-                        people.link(
+                        linkError = people.link(
                             ContactRef(member.net.networkId, member.nick),
                             ContactRef(candidate.primary.net.networkId, candidate.primary.nick),
-                        )
+                        ).isFailure
                     }
                 },
             ) { Text(stringResource(R.string.people_link_yes)) }
@@ -743,15 +773,21 @@ private fun PersonNoteField(
             it.networkId == member.net.networkId && it.nick.equals(member.nick, ignoreCase = true)
         }
     }
-    var noteText by remember(contact?.note, member) { mutableStateOf(contact?.note.orEmpty()) }
+    val key = com.kevinpostal.fiberirc.data.people.contactKey(member.net.networkId, member.nick)
+    val errors by people.noteErrors.collectAsState()
+    var noteText by rememberSaveable(key) { mutableStateOf(contact?.note.orEmpty()) }
     OutlinedTextField(
         value = noteText,
         onValueChange = {
-            noteText = it
-            people.setNote(member.net.networkId, member.nick, it)
+            noteText = it.take(500)
+            people.setNote(member.net.networkId, member.nick, noteText)
         },
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
             .testTag("personNote"),
         minLines = 3,
     )
+    errors[key]?.let { Text(it, color = LocalFiberIrcColors.current.error) }
+    TextButton(onClick = { people.setNote(member.net.networkId, member.nick, noteText, immediately = true) }) {
+        Text(if (key in errors) "Retry saving note" else "Save note")
+    }
 }

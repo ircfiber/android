@@ -105,6 +105,9 @@ fun ChannelModeListScreen(client: IrcClient, buffer: IrcBuffer, mode: Char, onBa
     var reloads by remember { mutableIntStateOf(0) }
     var membersRevision by remember { mutableIntStateOf(0) }
     var adding by remember { mutableStateOf(false) }
+    var remove by remember { mutableStateOf<ModeListEntry?>(null) }
+    var error by remember { mutableStateOf("") }
+    var epoch by remember { mutableStateOf(client.connectionEpoch) }
 
     val listener = remember(buffer, mode) {
         val target = buffer
@@ -121,7 +124,14 @@ fun ChannelModeListScreen(client: IrcClient, buffer: IrcBuffer, mode: Char, onBa
     }
     ObserveClient(client, listener)
     LaunchedEffect(reloads) {
-        client.requestModeList(mode, buffer) { entries = it }
+        val requestEpoch = client.connectionEpoch
+        error = ""
+        client.requestModeList(mode, buffer) { result ->
+            if (requestEpoch == client.connectionEpoch) {
+                epoch = requestEpoch
+                entries = result
+            } else error = "Connection changed. Refresh the list."
+        }
     }
 
     val colors = LocalFiberIrcColors.current
@@ -132,9 +142,10 @@ fun ChannelModeListScreen(client: IrcClient, buffer: IrcBuffer, mode: Char, onBa
         onBack = onBack,
         navigation = { NavBackButton(onBack) },
         actions = {
+            TextButton(onClick = { entries = null; reloads++ }) { Text("Refresh") }
             if (canChange) NavButton(Icons.Rounded.Add, "Add", onClick = { adding = true }, modifier = Modifier.testTag("modeList.add"))
         },
-        message = entries?.takeIf { it.isEmpty() }?.let { kind.emptyText },
+        message = error.ifEmpty { entries?.takeIf { it.isEmpty() }?.let { kind.emptyText }.orEmpty() }.ifEmpty { null },
     ) {
         val list = entries
         if (list == null) {
@@ -171,7 +182,7 @@ fun ChannelModeListScreen(client: IrcClient, buffer: IrcBuffer, mode: Char, onBa
                                 }
                             }
                             if (canChange) {
-                                IconButton(onClick = { client.setMode("-$mode", listOf(entry.mask), buffer) }) {
+                                IconButton(onClick = { remove = entry }) {
                                     Icon(Icons.Filled.Delete, contentDescription = "Remove", tint = colors.error)
                                 }
                             }
@@ -182,6 +193,24 @@ fun ChannelModeListScreen(client: IrcClient, buffer: IrcBuffer, mode: Char, onBa
         }
     }
 
+    remove?.let { entry ->
+        AlertDialog(onDismissRequest = { remove = null }, title = { Text("Remove ${entry.mask}?") },
+            text = { Text("${buffer.name} · ${ChannelModeList.subtitle(entry).orEmpty()}") },
+            confirmButton = { TextButton(onClick = {
+                if (remove !== entry) return@TextButton
+                remove = null
+                error = "Checking current list…"
+                client.requestModeList(mode, buffer) { fresh ->
+                    entries = fresh
+                    if (epoch == client.connectionEpoch && client.activeChannel(buffer) &&
+                        (buffer.member(client.nick)?.rank ?: 0) >= 2 && fresh.singleOrNull { it.mask == entry.mask } == entry) {
+                        client.setMode("-$mode", listOf(entry.mask), buffer)
+                        error = ""
+                    } else error = "List or permissions changed. Refresh before removing."
+                }
+            }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { remove = null }) { Text("Cancel") } })
+    }
     if (adding) {
         var mask by remember { mutableStateOf("") }
         AlertDialog(
@@ -202,7 +231,9 @@ fun ChannelModeListScreen(client: IrcClient, buffer: IrcBuffer, mode: Char, onBa
                 TextButton(onClick = {
                     adding = false
                     val m = mask.trim(' ')
-                    if (m.isNotEmpty() && !m.contains(' ')) client.setMode("+$mode", listOf(m), buffer)
+                    if (epoch == client.connectionEpoch && client.activeChannel(buffer) && (buffer.member(client.nick)?.rank ?: 0) >= 2 &&
+                        m.isNotEmpty() && m.none { it.isWhitespace() || it.isISOControl() }) client.setMode("+$mode", listOf(m), buffer)
+                    else error = "Check the mask, connection and channel permissions."
                 }) { Text("Add") }
             },
             dismissButton = { TextButton(onClick = { adding = false }) { Text("Cancel") } },

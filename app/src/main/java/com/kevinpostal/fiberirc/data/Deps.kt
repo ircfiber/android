@@ -62,16 +62,19 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { voice.stopBeforeCredentialLoss() }
     } }
 
-    val accountSettings = AccountSettingsStore(app, api)
     val deviceSettings = DeviceSettingsStore(app)
+    val accountSettings = AccountSettingsStore(app, api, deviceSettings)
     val displaySettings = DisplaySettingsStore(app)
+    init { accountSettings.clientProfile?.themes = displaySettings }
     val notificationPrefs = NotificationPrefsStore(app, api)
     val notificationPolicy = NotificationPolicyStore(app, api)
     val pinList = PinListStore(app, api)
     val archiveList = ArchiveListStore(app, api)
     val blockList = BlockListStore(api)
     val networkLayout = NetworkLayoutStore(app, api)
-    val bufferPrefs = BufferPrefsStore(app, api)
+    val bufferPrefs = BufferPrefsStore(app, api).apply {
+        networkDefaults = { id -> notificationPolicy.view.value?.policy?.networks?.get(id) }
+    }
 
     val accountStores = AccountStores(
         accountSettings = accountSettings,
@@ -171,6 +174,7 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
         people.bind(start.account?.id)
         callCenter.bind(start.account?.id)
         people.trackClients(manager.clients)
+        accountSettings.scrollback?.bind(start.account, manager, pinList)
         _session.value = IrcSessionState.Session(manager, start.account)
         try {
             IrcConnectionService.start(app)
@@ -229,6 +233,8 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
     }
 
     private fun endSession(notice: String, resumeStoredSession: Boolean) {
+        accountSettings.scrollback?.bind(null, null, null)
+        accountSettings.clientProfile?.reset()
         voice.unbind()
         people.bind(null)
         callCenter.bind(null)

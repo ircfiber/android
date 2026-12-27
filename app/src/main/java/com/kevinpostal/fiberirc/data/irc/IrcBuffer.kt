@@ -63,12 +63,17 @@ data class IrcLine(
     val send: IrcSendState? = null,
     /** Stable local row id: decryption results and send progress find the row by it (then by [msgid]). */
     val id: String = IrcLine.newId(),
+    val eid: Long? = null,
+    val senderAccount: String? = null,
+    val senderMask: String? = null,
+    val originalTarget: String? = null,
+    val reactions: Map<String, Set<String>> = emptyMap(),
 ) {
     companion object {
         private val nextId = java.util.concurrent.atomic.AtomicLong()
         private val session = java.lang.Long.toHexString(java.util.concurrent.ThreadLocalRandom.current().nextLong())
 
-        fun newId(): String = "r:$session:${nextId.incrementAndGet()}"
+        fun newId(): String = "r:$session:${nextId.incrementAndGet().toString().padStart(19, '0')}"
     }
 }
 
@@ -169,6 +174,13 @@ data class IrcMember(
 /** Ports `ios/IRC/IRCBuffer.swift`. Main-thread only, like the [IrcClient] that owns it. */
 class IrcBuffer(val name: String, val kind: IrcBufferKind) {
     private val _lines = ArrayList<IrcLine>()
+    private var cleared: ClearBoundary? = null
+    internal fun purged(line: IrcLine): Boolean = cleared?.includes(line) == true
+    internal fun prune(boundary: ClearBoundary) {
+        cleared = boundary
+        _lines.removeAll { boundary.includes(it) }
+        historyExhausted = true
+    }
     private val _members = ArrayList<IrcMember>()
 
     /** Time-ordered. */
@@ -196,8 +208,18 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
     /** Unsent composer text, kept while another buffer is shown. */
     var draft: String = ""
 
+    private val sent = ArrayDeque<String>()
+    internal fun rememberSent(text: String) {
+        if (sent.firstOrNull() == text || !DraftActions.recallable(text)) return
+        if (sent.size == 100) sent.removeLast()
+        sent.addFirst(text)
+    }
+    internal fun recalled(index: Int): String? = sent.getOrNull(index)
+
     /** Chat rows from others newer than `readMarker` (see [IrcClient.recomputeUnread]). */
     var unreadCount: Int = 0
+    var arrivals: Int = 0
+    var mentionArrivals: Int = 0
 
     /** The unread rows that mention you or a highlight word (never in a muted buffer). */
     var highlightCount: Int = 0
@@ -227,6 +249,15 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
 
     /** A `CHATHISTORY` page request is in flight. */
     var historyLoading: Boolean = false
+    var historyFailed: Boolean = false
+
+    // Keeping the reading anchor and acknowledging new messages are different responsibilities.
+    var foregroundTail: Boolean = false
+    var searching: Boolean = false
+        set(value) {
+            field = value
+            if (!value && !onScreen) trimToLimit()
+        }
 
     /** The server has no rows older than `lines.first()`. */
     var historyExhausted: Boolean = false
@@ -238,7 +269,10 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
     var onScreen: Boolean = false
         set(value) {
             field = value
-            if (!value) trimToLimit()
+            if (!value) {
+                foregroundTail = false
+                if (!searching) trimToLimit()
+            }
         }
 
     /** Marks every held line with `msgid` deleted. Returns whether one was found. */
@@ -246,7 +280,7 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
         var found = false
         for (i in _lines.indices) {
             if (_lines[i].msgid == msgid) {
-                _lines[i] = _lines[i].copy(redacted = true)
+                _lines[i] = _lines[i].copy(redacted = true, reactions = emptyMap())
                 found = true
             }
         }
@@ -272,7 +306,12 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
         val i = _lines.indexOfFirst { it.id == id }
         if (i < 0) return null
         val next = change(_lines[i])
-        _lines[i] = next
+        if (compareLines(_lines[i], next) == 0) {
+            _lines[i] = next
+        } else {
+            _lines.removeAt(i)
+            insertSorted(next)
+        }
         return next
     }
 
@@ -285,21 +324,12 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
     }
 
     /**
-     * Drops every held line (`/clear`, Clear Backlog). Paging stays off until live lines arrive and trimming
-     * re-opens it, so the cleared rows aren't fetched straight back.
-     */
-    fun clearLines() {
-        _lines.clear()
-        historyExhausted = true
-    }
-
-    /**
      * Inserts by `time`: bouncer playback can deliver server-time-tagged rows out of order (backfilled history
      * after newer lines), and the view assumes chronological order.
      */
     fun append(line: IrcLine) {
         insertSorted(line)
-        if (!onScreen) trimToLimit()
+        if (!onScreen && !searching) trimToLimit()
     }
 
     /**
@@ -311,19 +341,21 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
     /** [insertHistory], returning the rows actually inserted (in page order). */
     fun insertHistoryRows(rows: List<IrcLine>): List<IrcLine> {
         val ids = HashSet<String>()
+        val events = HashSet<Long>()
         val keys = HashSet<String>()
         for (l in _lines) {
             val id = l.msgid
-            if (id != null) ids.add(id) else keys.add(dedupeKey(l))
+            if (l.eid != null) events.add(l.eid)
+            if (id != null) ids.add(id) else if (l.eid == null) keys.add(dedupeKey(l))
         }
         val added = ArrayList<IrcLine>()
         for (row in rows) {
+            if (purged(row)) continue
             val id = row.msgid
-            if (id != null) {
-                if (!ids.add(id)) continue
-            } else if (keys.contains(dedupeKey(row))) {
-                continue
-            }
+            if (row.eid != null && row.eid in events || id != null && id in ids) continue
+            if (row.eid == null && id == null && keys.contains(dedupeKey(row))) continue
+            if (id != null) ids.add(id)
+            if (row.eid != null) events.add(row.eid)
             insertSorted(row)
             added.add(row)
         }
@@ -354,9 +386,36 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
         return lo
     }
 
+    fun containsEvent(eid: Long, time: Instant): Boolean {
+        var i = lineIndexAfter(time)
+        while (i > 0 && _lines[i - 1].time == time) {
+            if (_lines[--i].eid == eid) return true
+        }
+        return false
+    }
+
+    private fun compareLines(a: IrcLine, b: IrcLine): Int {
+        val chronological = a.time.compareTo(b.time)
+        if (chronological != 0) return chronological
+        val left = a.eid ?: 0L
+        val right = b.eid ?: 0L
+        if (left > 0 || right > 0) return left.compareTo(right)
+        return (a.msgid ?: a.id).compareTo(b.msgid ?: b.id)
+    }
+
     private fun insertSorted(line: IrcLine) {
         val last = _lines.lastOrNull()
-        if (last != null && line.time < last.time) _lines.add(lineIndexAfter(line.time), line) else _lines.add(line)
+        if (last == null || compareLines(last, line) <= 0) {
+            _lines.add(line)
+            return
+        }
+        var lo = 0
+        var hi = _lines.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (compareLines(_lines[mid], line) <= 0) lo = mid + 1 else hi = mid
+        }
+        _lines.add(lo, line)
     }
 
     private fun trimToLimit() {

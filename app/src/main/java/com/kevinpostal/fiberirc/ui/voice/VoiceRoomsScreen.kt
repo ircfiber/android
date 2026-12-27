@@ -139,7 +139,7 @@ fun VoiceHubStatusLine(owner: VoiceRoomOwner, modifier: Modifier = Modifier) {
         }
         if (state.session?.ownedByThisClient == false) add(stringResource(R.string.voice_elsewhere))
         if (state.phase == "reconnecting") add(stringResource(R.string.voice_degraded))
-        if (state.pending) add(stringResource(R.string.voice_pending))
+        if (state.pending || state.moderationPending) add(stringResource(R.string.voice_pending))
         state.error?.let(::add)
     }
     if (lines.isEmpty()) return
@@ -188,6 +188,17 @@ private fun VoiceRoomRow(owner: VoiceRoomOwner, room: VoiceRoom, onOpen: () -> U
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Grid.unit)) {
             Text((if (room.canJoin) "" else "🔒 ") + room.name, color = c.textPrimary, style = MaterialTheme.typography.bodyLarge)
             Text(detail, color = c.textSecondary, style = MaterialTheme.typography.bodyMedium)
+            room.participants.orEmpty().forEach { person ->
+                val status = listOfNotNull(person.username, if (person.bot) "Bot" else person.role.name.lowercase(),
+                    when {
+                        person.serverMuted -> "Server muted"
+                        person.deafened -> "Deafened"
+                        person.muted -> "Muted"
+                        person.sessionId in state.speakers -> "Speaking"
+                        else -> "Listening"
+                    }, state.quality[person.sessionId], "Camera".takeIf { person.camera }, "LIVE".takeIf { person.screenShare })
+                Text(status.joinToString(" · "), color = c.textSecondary, style = MaterialTheme.typography.bodySmall)
+            }
             val faces = room.humans()
             if (faces.isNotEmpty()) {
                 Box(Modifier.height(28.dp), contentAlignment = Alignment.CenterStart) {

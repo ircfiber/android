@@ -49,6 +49,9 @@ class BufferPrefsStore(
         INLINE_FILES("inlineFiles"),
         INLINE_IMAGES("inlineImages"),
         INLINE_PASTES("inlinePastes"),
+        INLINE_SOCIAL("inlineSocial"),
+        SHOW_AWAY("showAway"),
+        SHOW_AVATARS("showAvatars"),
         FORMAT_COLOR("formatColor"),
         MUTE("mute"),
         NOTIFY_ALL("notifyAll"),
@@ -96,6 +99,12 @@ class BufferPrefsStore(
     /** Whether a save of this buffer's prefs is still running (its values are local, not yet the account's). */
     fun saving(networkId: String, buffer: String): Boolean = (inFlight[storedKey(networkId, buffer).lowercase()] ?: 0) > 0
 
+    internal var networkDefaults: (String) -> String? = { null }
+
+    suspend fun resetNotifications(networkId: String, buffer: String) = setValues(
+        mapOf(Key.MUTE.wire to BufferPrefValue.Inherit, Key.NOTIFY_ALL.wire to BufferPrefValue.Inherit), networkId, buffer,
+    )
+
     /** The value a buffer uses: its own setting, else the device or account default (web defaults for the rest). */
     fun effective(k: Key, networkId: String, buffer: String, device: DeviceSettings, formatColors: Boolean): Boolean {
         value(k, networkId, buffer)?.let { return it }
@@ -105,8 +114,12 @@ class BufferPrefsStore(
             Key.INLINE_FILES -> device.embedUploads
             Key.INLINE_IMAGES -> device.embedExternalMedia
             Key.FORMAT_COLOR -> formatColors
-            Key.REPLY_COLLAPSE, Key.MUTE, Key.NOTIFY_ALL -> false
-            Key.TYPING, Key.INLINE_PASTES, Key.MARK_AS_READ, Key.SHOW_UNREAD_COUNT, Key.NICK_SUGGESTIONS -> true
+            Key.REPLY_COLLAPSE -> false
+            Key.MUTE -> value(Key.NOTIFY_ALL, networkId, buffer) == null && networkDefaults(networkId) == "muted"
+            Key.NOTIFY_ALL -> value(Key.MUTE, networkId, buffer) == null && networkDefaults(networkId) == "all"
+            Key.INLINE_PASTES -> device.embedPastes
+            Key.INLINE_SOCIAL, Key.SHOW_AWAY, Key.SHOW_AVATARS -> true
+            Key.TYPING, Key.MARK_AS_READ, Key.SHOW_UNREAD_COUNT, Key.NICK_SUGGESTIONS -> true
         }
     }
 
@@ -131,7 +144,9 @@ class BufferPrefsStore(
         val key = storedKey(networkId, buffer)
         val old = _values.value[key]
         val next = (old ?: emptyMap()).toMutableMap()
-        next.putAll(changes)
+        for ((name, value) in changes) {
+            if (value === BufferPrefValue.Inherit) next.remove(name) else next[name] = value
+        }
         if (next == (old ?: emptyMap<String, BufferPrefValue>())) return
         val id = key.lowercase()
         val revision = (revisions[id] ?: 0) + 1

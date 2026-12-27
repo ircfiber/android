@@ -110,6 +110,7 @@ fun ConversationEncryptionScreen(
     var busy by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     var audienceOpen by remember { mutableStateOf(false) }
+    var turnOff by remember(buffer) { mutableStateOf(false) }
     var chip by remember { mutableStateOf<String?>(null) }
     var safety by remember { mutableStateOf<PeerSafety?>(null) }
     var safetyError by remember { mutableStateOf<String?>(null) }
@@ -179,7 +180,7 @@ fun ConversationEncryptionScreen(
                         "Encrypt Messages",
                         checked = lock.encrypting,
                         enabled = !busy && status != null && lock != ComposerLock.Locked && lock !is ComposerLock.Unavailable,
-                    ) { on -> op("Encryption not changed") { service.setLock(networkId, buffer.name, on) } }
+                    ) { on -> if (channel && !on) turnOff = true else op("Encryption not changed") { service.setLock(networkId, buffer.name, on) } }
                 },
             ) + if (!channel) {
                 listOf<RowContent>(
@@ -312,8 +313,11 @@ fun ConversationEncryptionScreen(
         }
     }
 
+    if (turnOff) ConfirmPlaintext(buffer.name, { turnOff = false }) {
+        turnOff = false; op("Encryption not changed") { service.setLock(networkId, buffer.name, false) }
+    }
     if (audienceOpen) {
-        AudienceSheet(service, networkId, buffer, client.nick, revision, onDismiss = { audienceOpen = false; reload++ })
+        AudienceSheet(service, api, networkId, buffer, client.nick, revision, onDismiss = { audienceOpen = false; reload++ })
     }
     if (pasteOpen) {
         PeerKeyDialog(peer = buffer.name, onDismiss = { pasteOpen = false }) { armored ->

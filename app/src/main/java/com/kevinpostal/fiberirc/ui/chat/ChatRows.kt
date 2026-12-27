@@ -93,6 +93,7 @@ data class ChatRowsInput(
     /** Ids of the groups the user expanded. */
     val expanded: Set<String> = emptySet(),
     val isBlocked: (String) -> Boolean = { false },
+    val isIgnored: (IrcLine) -> Boolean = { false },
     /** Show deleted messages (as tombstones). */
     val showDeleted: Boolean = false,
     /** Collapse Replies: replies to a visible parent become its count row. */
@@ -103,6 +104,7 @@ data class ChatRowsInput(
     val media: (IrcLine) -> List<MediaItem> = { emptyList() },
     /** Nicknames on Separate Line: off makes every row a non-header (the nick leads each line instead). */
     val separateNickLine: Boolean = true,
+    val groupMessages: Boolean = true,
     /** Calendar zone for day rows (iOS `Calendar.current`). */
     val zone: ZoneId = ZoneId.systemDefault(),
     /** Default art text colour (the theme's `chatText`): uncoloured/reversed art cells resolve against it. */
@@ -123,7 +125,7 @@ object ChatRows {
         if (thread != null) lines = lines.filter { it.msgid == thread || it.replyTo == thread }
         lines = lines.filter { l ->
             val sender = l.sender
-            if (sender != null && input.isBlocked(sender)) return@filter false
+            if (sender != null && (input.isBlocked(sender) || input.isIgnored(l))) return@filter false
             val kind = l.event?.kind
             if (!input.showJoinPart && kind != null && kind in membershipKinds) return@filter false
             !l.redacted || input.showDeleted
@@ -219,7 +221,7 @@ object ChatRows {
                 i = end
                 continue
             }
-            rows += ChatRow.Line(l, isHeader(l, previous, input.separateNickLine))
+            rows += ChatRow.Line(l, isHeader(l, if (input.groupMessages) previous else null, input.separateNickLine))
             previous = l
             if (l.kind == IrcLineKind.MESSAGE || l.kind == IrcLineKind.NOTICE) {
                 input.media(l).take(2).mapTo(rows) { ChatRow.Media(it, l) }

@@ -51,13 +51,16 @@ object BufferSearch {
      * senders). A blank query matches nothing.
      */
     fun matches(lines: List<IrcLine>, query: String, hidden: (IrcLine) -> Boolean = { false }): List<Match> {
-        val needle = query.trim()
-        if (needle.isEmpty()) return emptyList()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val sender = trimmed.substringBefore(' ').takeIf { it.startsWith("from:", true) && it.length > 5 }?.substring(5)
+        val needle = if (sender == null) trimmed else trimmed.substringAfter(' ', "").trim()
         val out = ArrayList<Match>()
         for (line in lines.asReversed()) {
             if (line.kind != IrcLineKind.MESSAGE && line.kind != IrcLineKind.ACTION && line.kind != IrcLineKind.NOTICE) continue
-            if (hidden(line)) continue
+            if (sender != null && !sender.equals(line.sender, true) || hidden(line)) continue
             val text = IrcFormatting.strip(line.text)
+            if (needle.isEmpty()) { out.add(Match(line, text, emptyList())); continue }
             val ranges = occurrences(needle, text)
             if (ranges.isNotEmpty()) out.add(Match(line, text, ranges))
         }

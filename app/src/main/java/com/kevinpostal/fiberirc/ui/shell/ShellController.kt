@@ -65,6 +65,9 @@ class ShellNavigation(
     val encryptionSettings: () -> Unit,
     val voice: com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner? = null,
     val openAudio: (String?) -> Unit = {},
+    val findSender: ((IrcClient, IrcBuffer, String) -> Unit)? = null,
+    val messengerSettings: (() -> Unit)? = null,
+    val appearance: (() -> Unit)? = null,
 )
 
 /** A small dialog the shell shows (`Prompts.swift`, confirmations, errors). */
@@ -80,11 +83,13 @@ sealed interface ShellPrompt {
 
 /** A request from the shell to the shown chat's composer ([ShellController.composerRequest]). */
 sealed interface ComposerRequest {
+    class Reply(val buffer: IrcBuffer, val line: IrcLine) : ComposerRequest
     /** Member sheet "Mention": an empty composer gets `"nick: "`, otherwise `"nick "` at the cursor. */
     class Mention(val nick: String) : ComposerRequest
 
     /** Double tap on someone's message: a reply to [nick] (same insertion rule as [Mention]). */
     class ReplyToSender(val nick: String) : ComposerRequest
+    class Quote(val buffer: IrcBuffer, val line: IrcLine) : ComposerRequest
 
     /** Message menu "Edit": load [line] into the composer as a `+draft/edit`. */
     class Edit(val line: IrcLine) : ComposerRequest
@@ -111,7 +116,7 @@ internal fun routeClient(clients: List<IrcClient>, network: String): IrcClient? 
  */
 class ShellController(
     val manager: IrcSessionManager,
-    private val api: SiteApi,
+    internal val api: SiteApi,
     private val stores: AccountStores,
     private val deviceSettings: DeviceSettingsStore,
     private val shareTargets: ShareTargetsStore,
@@ -171,6 +176,43 @@ class ShellController(
     private var pendingLink: BufferLink? = null
     private var started = false
     private var tornDown = false
+    internal val hub get() = stores.networkLayout.hub
+    internal var manageServer by mutableStateOf<IrcClient?>(null)
+    internal var messenger by mutableStateOf<BufferKey?>(null)
+    internal var arrival by mutableStateOf<BufferKey?>(null, androidx.compose.runtime.referentialEqualityPolicy())
+    internal var friendsOpen by mutableStateOf(false)
+    internal var profile by mutableStateOf<BufferKey?>(null)
+    internal var card by mutableStateOf<Triple<IrcClient, IrcBuffer, String>?>(null)
+    internal var launchBackup by mutableStateOf(false)
+    internal var showRoster by mutableStateOf(false)
+    internal var supportUnread by mutableStateOf(0)
+    internal var holiday by mutableStateOf<String?>(null)
+    internal var versions by mutableStateOf<Pair<IrcClient, IrcBuffer>?>(null)
+    internal var notice by mutableStateOf<Triple<IrcClient, IrcBuffer, String>?>(null)
+    internal fun openMessenger(c: IrcClient, b: IrcBuffer) {
+        if (b.kind != IrcBufferKind.QUERY || stores.blockList.isBlocked(b.name) || hidden(c, b) || b.name.equals("MemoServ", true)) {
+            prompt = ShellPrompt.Error("Messenger", "This conversation is hidden, ignored or unavailable.")
+            return
+        }
+        if (stores.archiveList.isArchived(c.settings.networkId, b.name)) setArchived(false, c, b)
+        val key = BufferKey.of(c, b)
+        hub.retain(listOf(key.string) + hub.chips)
+        friendsOpen = false
+        messenger = key
+    }
+    internal var pinScope: String? = null
+    internal var hubPage by mutableStateOf<String?>(null)
+    internal fun saveHub(next: com.kevinpostal.fiberirc.data.prefs.HubLayout, reset: Boolean = false) =
+        run("Couldn't save hub layout", refreshNetworks = false) { hub.save(api, next, reset) }
+
+    internal fun hidden(c: IrcClient, b: IrcBuffer) = BufferKey.of(c, b).string.lowercase() in hub.hidden
+
+    internal fun focusNetwork(c: IrcClient) {
+        val target = hub.last(stripKey(c))?.let(c::buffer)?.takeUnless {
+            hidden(c, it) || stores.archiveList.isArchived(c.settings.networkId, it.name)
+        } ?: c.serverBuffer
+        show(target, c)
+    }
 
     val clients: List<IrcClient> get() = manager.clients.value
 
@@ -184,11 +226,25 @@ class ShellController(
      * counts highlights; "Mark As Read Automatically" decides whether showing a buffer reads it.
      */
     private fun wire(c: IrcClient) {
+        val network = c.settings.networkId
+        if (network.isNotBlank()) {
+            c.restoreMonitored(deviceSettings.monitored(network))
+            c.persistMonitored = { deviceSettings.saveMonitored(network, it) }
+        }
         c.isHighlight = { line: IrcLine, nick: String ->
-            line.mentions(nick) || HighlightMatcher.matches(line, stores.accountSettings.highlightWords.value, nick, stores.accountSettings.highlightOptions.value)
+            val policy = stores.notificationPolicy.view.value?.policy?.highlight
+            val sender = line.sender
+            val excluded = policy != null && sender != null && (
+                (policy.ignoreServices && c.serviceIdentity(sender, line.senderMask?.substringAfter('@').orEmpty())) ||
+                    policy.exclude.any { mask -> com.kevinpostal.fiberirc.data.prefs.BlockListStore.glob(mask,
+                        if ('!' in mask) "$sender!${line.senderMask.orEmpty()}" else sender) }
+                )
+            !excluded && (line.mentions(nick) || HighlightMatcher.matches(line, stores.accountSettings.highlightWords.value, nick, stores.accountSettings.highlightOptions.value))
         }
         c.isMuted = { b -> effective(BufferPrefsStore.Key.MUTE, c, b) }
+        c.cleanSentUrls = { deviceSettings.settings.value.removeTrackers }
         c.autoMarksRead = { b -> effective(BufferPrefsStore.Key.MARK_AS_READ, c, b) }
+        c.ignored = stores.blockList::matchesIdentity
     }
 
     /** A buffer pref as [b] on [c] uses it (its own value, else the device/account default). */
@@ -288,6 +344,12 @@ class ShellController(
      */
     fun show(buffer: IrcBuffer, client: IrcClient, userInitiated: Boolean = true, recordHistory: Boolean = true) {
         if (userInitiated) {
+            hub.hide(BufferKey.of(client, buffer).string, false)
+            hub.remember(stripKey(client), buffer.name)
+            if (buffer.kind == IrcBufferKind.QUERY && stores.archiveList.isArchived(client.settings.networkId, buffer.name)) {
+                setArchived(false, client, buffer)
+            }
+            messenger = null
             userPicked = true
             restorePending = false
             onShown?.invoke(client, buffer)
@@ -306,7 +368,6 @@ class ShellController(
         thread = null
         val since = if (buffer.unreadCount > 0) buffer.readMarker else null
         current = ShownBuffer(client, buffer, since)
-        if (client.autoMarksRead(buffer)) client.markRead(buffer)
         updateMenuState()
         val k = BufferKey.of(client, buffer)
         if (userInitiated || !restorePending) sessionPrefs.edit().putString(KEY_LAST_BUFFER, k.string).apply()
@@ -426,7 +487,7 @@ class ShellController(
                 link
             } else {
                 val name = if (link.channel.startsWith("#") || link.channel.startsWith("&")) link.channel else "#${link.channel}"
-                if (c.buffer(name)?.joined != true) c.joinChannel(name)
+                if (c.buffer(name)?.joined != true && c.canAutoJoin(name)) c.joinChannel(name)
                 val b = c.buffer(name)
                 if (b == null) link else { show(b, c); null }
             }
@@ -470,7 +531,11 @@ class ShellController(
     private fun openBuffer(network: String, name: String): Boolean {
         val c = routeClient(clients, network) ?: return false
         val isChannel = name.startsWith("#") || name.startsWith("&")
-        val b = c.buffer(name) ?: (if (isChannel) null else c.queryBuffer(name)) ?: return false
+        val b = c.buffer(name) ?: when {
+            !isChannel -> c.queryBuffer(name)
+            BufferKey(stripKey(c), name).string.lowercase() in hub.hidden -> c.channelBuffer(name)
+            else -> return false
+        }
         show(b, c)
         return true
     }
@@ -499,8 +564,9 @@ class ShellController(
     fun drawerRows(): List<BufferRow> {
         val cs = clients
         return BufferListModel.rows(
-            clients = cs.map { BufferListClient(it.settings.networkId, it.buffers) },
-            pins = stores.pinList.keys.value,
+            clients = cs.map { cl -> BufferListClient(cl.settings.networkId,
+                if (hub.hidden.isEmpty()) cl.buffers else cl.buffers.filterNot { hidden(cl, it) }) },
+            pins = visiblePins(null),
             archived = stores.archiveList.keys.value.toSet(),
             collapsed = stores.networkLayout.collapsed.value,
             networkOrder = stores.networkLayout.networkOrder.value,
@@ -527,24 +593,35 @@ class ShellController(
         return drawerRows().mapNotNull(::target).filter { seen.add(System.identityHashCode(it.second)) }
     }
 
-    /** Quick switcher entries: every buffer, the drawer's first, then those it hides (collapsed, closed Archives). */
-    fun quickSwitchEntries(): List<QuickSwitchEntry> {
+    fun quickSwitchEntries(friends: List<com.kevinpostal.fiberirc.data.people.Friend> = emptyList()): List<QuickSwitchEntry> {
         val order = navigationOrder().toMutableList()
-        val listed = order.mapTo(HashSet()) { System.identityHashCode(it.second) }
-        for (c in clients) {
-            for (b in listOf(c.serverBuffer) + c.buffers) {
-                if (listed.add(System.identityHashCode(b))) order.add(c to b)
+        val listed = order.mapTo(HashSet()) { it.second }
+        for (c in clients) for (b in c.buffers) if (listed.add(b)) order.add(c to b)
+        val entries = order.mapNotNullTo(ArrayList()) { (c, b) ->
+            if (b.kind == IrcBufferKind.SERVER || hidden(c, b)) return@mapNotNullTo null
+            val label = when {
+                b.kind == IrcBufferKind.CHANNEL && !b.joined -> "Left"
+                stores.archiveList.isArchived(c.settings.networkId, b.name) -> "Closed"
+                else -> ""
             }
+            QuickSwitchEntry(c, b, b.name, label)
         }
-        return order.map { (c, b) -> QuickSwitchEntry(c, b, if (b.kind == IrcBufferKind.SERVER) c.settings.networkName else b.name) }
+        friends.mapNotNull { f ->
+            val c = routeClient(clients, f.networkId) ?: return@mapNotNull null
+            if (c.buffer(f.nick) != null || stores.blockList.isBlocked(f.nick) ||
+                BufferKey(f.networkId, f.nick).string.lowercase() in hub.hidden) return@mapNotNull null
+            QuickSwitchEntry(c, null, f.nick, if (c.presence(f.nick) == true) "Online friend" else "Friend")
+        }.sortedByDescending { it.client.presence(it.name) == true }.let(entries::addAll)
+        return entries
     }
 
     /** Shows the buffer [delta] rows away in the drawer order (the nearest unread one with [unreadOnly]). */
     fun step(delta: Int, unreadOnly: Boolean) {
         val order = navigationOrder()
         var i = order.indexOfFirst { it.second === current?.buffer }.takeIf { it >= 0 } ?: if (delta > 0) -1 else order.size
-        while (true) {
+        repeat(order.size) {
             i += delta
+            if (unreadOnly) i = Math.floorMod(i, order.size)
             val e = order.getOrNull(i) ?: return
             if (!unreadOnly || e.second.unreadCount > 0 || e.second.highlightCount > 0) {
                 show(e.second, e.first)
@@ -583,11 +660,19 @@ class ShellController(
         }
     }
 
+    fun canDisconnect(client: IrcClient): Boolean {
+        val info = manager.networkInfos.value.singleOrNull { it.id == client.settings.networkId } ?: return false
+        return info.systemManaged != true && !info.host.orEmpty().trimEnd('.').equals("irc.ircfiber.com", true)
+    }
+
     fun reconnectNetwork(c: IrcClient) = run("Couldn't reconnect ${c.settings.networkName}") {
+        show(c.serverBuffer, c)
         api.reconnectNetwork(c.settings.networkId).getOrThrow()
+        manager.refreshNetworks()
     }
 
     fun disconnectNetwork(c: IrcClient) = run("Couldn't disconnect ${c.settings.networkName}") {
+        check(canDisconnect(c)) { "This connection is managed by IRC Fiber." }
         api.disconnectNetwork(c.settings.networkId).getOrThrow()
     }
 
@@ -598,9 +683,25 @@ class ShellController(
 
     fun setArchived(archived: Boolean, c: IrcClient, b: IrcBuffer) =
         run(if (archived) "Couldn't archive ${b.name}" else "Couldn't unarchive ${b.name}", refreshNetworks = false) {
-            if (archived) stores.archiveList.archive(c.settings.networkId, b.name)
+            if (archived) shelve(c, b)
             else stores.archiveList.unarchive(c.settings.networkId, b.name)
         }
+
+    internal suspend fun shelve(c: IrcClient, b: IrcBuffer) {
+        stores.archiveList.archive(c.settings.networkId, b.name)
+        if (current?.buffer === b && stores.archiveList.isArchived(c.settings.networkId, b.name)) show(c.serverBuffer, c)
+    }
+
+    internal fun clearHistory(c: IrcClient, b: IrcBuffer) {
+        prompt = ShellPrompt.Confirm("Clear backlog?", "Remove saved history for ${b.name.ifEmpty { c.settings.networkName }} on every device?", "Clear") {
+            run("Couldn't clear backlog", false) { c.clearBacklog(api, b) }
+        }
+    }
+
+    internal fun dismissRefusal(c: IrcClient, b: IrcBuffer) {
+        if (!b.joined && c.lastJoinRefusal(b) != null) c.partBuffer(b)
+        updateMenuState()
+    }
 
     /** Leave asks first: through the bouncer the PART leaves on every device. The channel stays, parted. */
     fun confirmLeave(c: IrcClient, b: IrcBuffer) {
@@ -618,10 +719,16 @@ class ShellController(
         } else {
             "${b.name} is removed from the list."
         }
-        prompt = ShellPrompt.Confirm("Delete ${b.name}?", message, "Delete") { c.close(b) }
+        val warning = if (b.joined && b.kind == IrcBufferKind.CHANNEL) " You will also leave the channel." else ""
+        prompt = ShellPrompt.Confirm("Delete ${b.name}?", "$message$warning This won't clear saved history.", "Delete") {
+            hub.hide(BufferKey.of(c, b).string, true)
+            c.close(b)
+            current?.let { onShown?.invoke(it.client, it.buffer) }
+        }
     }
 
     fun confirmDeleteNetwork(c: IrcClient) {
+        if (!canDisconnect(c)) return
         val name = c.settings.networkName
         val id = c.settings.networkId
         prompt = ShellPrompt.Confirm(
@@ -641,9 +748,20 @@ class ShellController(
         navigation.reorder("Reorder Connections", networkItems()) { stores.networkLayout.setNetworkOrder(it) }
     }
 
+    internal fun visiblePins(network: String?): List<String> = stores.pinList.keys.value.filter { raw ->
+        val key = BufferKey.parse(raw) ?: return@filter false
+        (network == null || key.network == network) && raw.lowercase() !in hub.hidden &&
+            !stores.archiveList.isArchived(key.network, key.buffer) && routeClient(clients, key.network)?.buffer(key.buffer) != null
+    }
+
     fun reorderPins() {
-        val items = stores.pinList.keys.value.map { key -> key to key.substringAfter(':', key) }
-        navigation.reorder("Reorder Pins", items) { stores.pinList.setOrder(it) }
+        val visible = visiblePins(pinScope)
+        navigation.reorder("Reorder Pins", visible.map { it to it.substringAfter(':') }) { ordered ->
+            val current = stores.pinList.keys.value
+            val subset = ordered.filter { it in current && it in visible }.toSet()
+            val replacement = subset.iterator()
+            stores.pinList.setOrder(current.map { if (it in subset) replacement.next() else it })
+        }
     }
 
     /** Runs a save; a failure shows [failureTitle]. Network calls then refresh the network rows and clients. */
@@ -691,13 +809,9 @@ class ShellController(
     /** The Join dialog's Join: a key joins here first, since a [BufferLink.Join] carries none. */
     fun join(client: IrcClient, name: String, key: String) {
         if (name.isEmpty()) return
-        if (key.isEmpty()) {
-            open(BufferLink.Join(client.settings.networkId, name))
-        } else {
-            val channel = if (name.startsWith("#") || name.startsWith("&")) name else "#$name"
-            client.joinChannel(channel, key)
-            open(BufferLink.Buffer(IrcSessionManager.networkKey(client), channel))
-        }
+        val channel = if (name.startsWith("#") || name.startsWith("&")) name else "#$name"
+        if (client.buffer(channel)?.joined != true) client.joinChannel(channel, key.ifBlank { null })
+        open(BufferLink.Buffer(IrcSessionManager.networkKey(client), channel))
     }
 
     // endregion
@@ -827,6 +941,25 @@ class ShellController(
     }
 
     override fun onLineAppended(client: IrcClient, buffer: IrcBuffer, line: IrcLine) {
+        if (buffer.kind == IrcBufferKind.QUERY && line.kind in setOf(com.kevinpostal.fiberirc.data.irc.IrcLineKind.MESSAGE,
+                com.kevinpostal.fiberirc.data.irc.IrcLineKind.ACTION) && !line.sender.equals(client.nick, true) &&
+            (!client.settings.viaBouncer || client.attachSynced) && !stores.blockList.matchesIdentity(line.sender.orEmpty(), line.senderMask)) {
+            if (stores.archiveList.isArchived(client.settings.networkId, buffer.name)) setArchived(false, client, buffer)
+            if (stores.accountSettings.arrival.value != "badge" && !buffer.foregroundTail && !hidden(client, buffer) &&
+                !client.serviceIdentity(buffer.name, line.senderMask?.substringAfter('@').orEmpty())) {
+                val key = BufferKey.of(client, buffer)
+                arrival = key
+                scope.launch {
+                    kotlinx.coroutines.delay(3000)
+                    if (arrival === key) arrival = null
+                }
+            }
+        }
+        if (buffer.kind == IrcBufferKind.QUERY && line.kind == com.kevinpostal.fiberirc.data.irc.IrcLineKind.NOTICE &&
+            (!client.settings.viaBouncer || client.attachSynced) && !line.sender.equals(client.nick, true) &&
+            line.sender != null && !line.text.startsWith('\u0001') && !stores.blockList.matchesIdentity(line.sender, line.senderMask)) {
+            notice = Triple(client, buffer, line.id)
+        }
         if (buffer !== current?.buffer) updateMenuState()
     }
 

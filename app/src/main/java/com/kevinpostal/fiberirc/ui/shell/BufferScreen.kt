@@ -15,6 +15,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -98,20 +104,26 @@ fun BufferScreen(
     slots: ChatSlots,
     modifier: Modifier = Modifier,
     navigationBar: Boolean = true,
+    active: Boolean = true,
     onNavigateUp: () -> Unit = {},
     onQuickSwitch: () -> Unit = {},
     onShowMembers: () -> Unit = {},
+    linked: List<com.kevinpostal.fiberirc.data.people.ContactRef> = emptyList(),
 ) {
     val shown = controller.current
     Column(modifier.fillMaxSize().background(LocalFiberIrcColors.current.background)) {
         if (navigationBar || controller.thread != null) ChatNavBar(controller, shown, onNavigateUp, onQuickSwitch, onShowMembers)
         if (shown == null) return@Column
+        key(shown.client, shown.buffer) { NetworkBanner(controller, shown) }
+        if (controller.thread == null) com.kevinpostal.fiberirc.ui.voice.VoiceBanner(shown.client, shown.buffer)
         val backdrop = rememberGlassBackdrop()
         val density = LocalDensity.current
         var composerHeight by remember { mutableStateOf(0.dp) }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Box(Modifier.fillMaxSize().glassBackdrop(backdrop)) {
-                ChatPane(controller, stores, deviceSettings, moderation, slots, shown, backdrop, bottomInset = composerHeight)
+                key(shown.buffer, controller.thread) {
+                    ChatPane(controller, stores, deviceSettings, moderation, slots, shown, backdrop, composerHeight, active, linked)
+                }
             }
             TipCapsule(controller.tip, onDone = { controller.tip = null })
             val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
@@ -121,7 +133,10 @@ fun BufferScreen(
                     .onSizeChanged { composerHeight = with(density) { it.height.toDp() } }
                     .padding(bottom = maxOf(keyboard, LocalBottomBarInset.current)),
             ) {
-                CompositionLocalProvider(LocalGlassBackdrop provides backdrop) { slots.composer(shown, controller.thread) }
+                Column {
+                    if (controller.thread == null) ChatExtras(controller, shown)
+                    CompositionLocalProvider(LocalGlassBackdrop provides backdrop) { slots.composer(shown, controller.thread) }
+                }
             }
         }
     }
@@ -155,6 +170,8 @@ private fun ChatNavBar(
         },
         trailing = if (thread == null && buffer?.kind == IrcBufferKind.CHANNEL && buffer.joined) {
             { NavButton(Icons.Outlined.People, "Members", onShowMembers, Modifier.testTag("membersButton"), iconSize = 26.dp) }
+        } else if (thread == null && buffer?.kind == IrcBufferKind.QUERY) {
+            { com.kevinpostal.fiberirc.ui.voice.ContactButton(shown.client, buffer.name, com.kevinpostal.fiberirc.ui.voice.voiceBlocked(buffer.name)) }
         } else null,
     )
 }
@@ -180,7 +197,7 @@ private fun titleTapped(controller: ShellController, shown: ShownBuffer) {
     val buffer = shown.buffer
     when (buffer.kind) {
         IrcBufferKind.CHANNEL -> controller.navigation.channelInfo(client, buffer)
-        IrcBufferKind.QUERY -> controller.navigation.whois(client, buffer.name)
+        IrcBufferKind.QUERY -> controller.profile = BufferKey.of(client, buffer)
         IrcBufferKind.SERVER -> if (client.state == IrcState.DISCONNECTED) client.connect()
     }
 }
@@ -195,6 +212,8 @@ private fun ChatPane(
     shown: ShownBuffer,
     backdrop: GlassBackdrop,
     bottomInset: Dp,
+    active: Boolean,
+    linked: List<com.kevinpostal.fiberirc.data.people.ContactRef>,
 ) {
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
@@ -216,27 +235,36 @@ private fun ChatPane(
 
     fun pref(k: BufferPrefsStore.Key) = controller.effective(k, client, buffer)
 
-    val rows = remember(shown, thread, revision, display, device, bufferPrefs, blocked, expanded, hiddenMediaRevision, c) {
+    val hub = LocalHubPeople.current
+    val calls = if (linked.isNotEmpty()) hub?.calls?.recent?.collectAsState()?.value.orEmpty() else emptyList()
+    val merged = remember(shown, thread, revision, linked, calls, blocked) {
+        if (linked.isEmpty() || thread != null) null else linkedTimeline(controller, shown, linked, calls, stores.blockList)
+    }
+    val rows = remember(shown, thread, revision, display, device, bufferPrefs, blocked, expanded, hiddenMediaRevision, c, merged) {
         ChatRows.build(
             ChatRowsInput(
-                lines = buffer.lines,
+                lines = merged?.lines ?: buffer.lines,
                 unreadSince = shown.unreadSince,
                 openedAt = openedAt,
                 showJoinPart = pref(BufferPrefsStore.Key.SHOW_JOIN_PART),
                 collapse = !pref(BufferPrefsStore.Key.EXPAND_JOIN_PART),
                 expanded = expanded,
-                isBlocked = stores.blockList::isBlocked,
+                isIgnored = { line -> buffer.kind != IrcBufferKind.QUERY &&
+                    stores.blockList.matchesIdentity(line.sender.orEmpty(), line.senderMask) },
                 showDeleted = device.showDeletedMessages,
-                replyCollapse = pref(BufferPrefsStore.Key.REPLY_COLLAPSE),
+                replyCollapse = merged == null && pref(BufferPrefsStore.Key.REPLY_COLLAPSE),
                 thread = thread,
-                media = { slots.media(client, buffer, it) },
+                media = { line -> merged?.sources?.get(line.id)?.let { slots.media(it.client, it.buffer, line) } ?: slots.media(client, buffer, line) },
                 separateNickLine = device.nicknamesOnSeparateLine,
+                groupMessages = device.groupMessages,
                 artChatText = c.chatText,
             ),
         )
     }
     val style = rememberChatRowStyle(
-        display = display,
+        display = stores.bufferPrefs.value(BufferPrefsStore.Key.SHOW_AVATARS, client.settings.networkId, buffer.name)?.let {
+            display.copy(showUserIcons = it)
+        } ?: display,
         device = device,
         highlightWords = highlightWords,
         highlightOptions = highlightOptions,
@@ -244,6 +272,34 @@ private fun ChatPane(
         members = buffer.members,
     )
     val listState = rememberLazyListState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current
+    DisposableEffect(buffer) {
+        buffer.onScreen = true
+        onDispose { buffer.onScreen = false }
+    }
+    if (active && thread == null) {
+        LaunchedEffect(buffer, lifecycle, window, bufferPrefs) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                stores.accountSettings.scrollback?.visit(client, buffer)
+                try {
+                    snapshotFlow {
+                        window.isWindowFocused && controller.current?.buffer === buffer &&
+                            controller.reveal == null && listState.layoutInfo.totalItemsCount > 0 &&
+                            !listState.canScrollForward && !listState.isScrollInProgress
+                    }.collect { atTail ->
+                        buffer.foregroundTail = atTail
+                        if (atTail && client.autoMarksRead(buffer)) {
+                            client.markRead(buffer)
+                            controller.updateMenuState()
+                        }
+                    }
+                } finally {
+                    buffer.foregroundTail = false
+                }
+            }
+        }
+    }
     /** Where a row of the pressed message is on the screen: its preview of [url] when [preview], else the message. */
     fun rowBounds(line: IrcLine, url: String?, preview: Boolean): Rect? {
         val index = rows.indexOfFirst { row ->
@@ -257,27 +313,47 @@ private fun ChatPane(
         // Item 0 is the history header; the log fills the recorded area.
         return if (index < 0) null else listState.itemOnScreen(index + 1, backdrop.origin)
     }
+    val memberActions = com.kevinpostal.fiberirc.ui.actions.rememberUserActionsState()
+    com.kevinpostal.fiberirc.ui.actions.UserActionsHost(memberActions, moderation, controller.navigation.whois,
+        onSendMessage = { c, nick -> controller.show(c.queryBuffer(nick), c) },
+        onMention = { nick -> controller.requestComposer(ComposerRequest.Mention(nick)) })
     val callbacks = ChatRowCallbacks(
-        onLink = { link -> openLink(context, controller, client, link, device.openLinksInApp) },
+        onLink = { link -> openLink(context, controller, client, link, device.openLinksInApp, device.removeTrackers) },
+        onNickname = { line, nick ->
+            val source = merged?.sources?.get(line.id) ?: shown
+            source.buffer.member(nick)?.let { memberActions.open(it, source.buffer, source.client) }
+                ?: run { controller.card = Triple(source.client, source.buffer, nick) }
+        },
         onOpenThread = controller::openThread,
         onReplyToSender = { controller.requestComposer(ComposerRequest.ReplyToSender(it)) },
         onTap = { focus.clearFocus() },
-        onLongPress = { line, url, preview -> menu.open(MessageMenuTarget(line, url, preview, rowBounds(line, url, preview))) },
+        onRetry = { line ->
+            val source = merged?.sources?.get(line.id) ?: shown
+            source.client.retryOwnSend(line, source.buffer)
+        },
+        onLongPress = { line, url, preview ->
+            val source = merged?.sources?.get(line.id)
+            if (source != null) {
+                controller.show(source.buffer, source.client)
+                source.buffer.line(line.id)?.let(controller::reveal)
+            } else if (buffer.line(line.id) != null) menu.open(MessageMenuTarget(line, url, preview, rowBounds(line, url, preview)))
+        },
         onToggleGroup = { id -> expanded = if (id in expanded) expanded - id else expanded + id },
     )
     // A search result: scroll to its row and flash it; a line no longer here (trimmed) scrolls to the bottom.
     var flashKey by remember(buffer) { mutableStateOf<String?>(null) }
     val reveal = controller.reveal
-    LaunchedEffect(reveal, rows) {
+    LaunchedEffect(reveal) {
         val line = reveal ?: return@LaunchedEffect
         if (thread != null) return@LaunchedEffect
-        controller.consumeReveal(line)
-        val index = rows.indexOfFirst { it is ChatRow.Line && it.line === line }
+        val index = rows.indexOfFirst { it is ChatRow.Line && it.line.id == line.id }
         if (index < 0) {
+            controller.consumeReveal(line)
             if (rows.isNotEmpty()) listState.scrollToItem(rows.size)
             return@LaunchedEffect
         }
         listState.scrollToItem(index + 1) // item 0 is the history header
+        controller.consumeReveal(line)
         flashKey = rows[index].anchorKey
         delay(FLASH_MILLIS)
         flashKey = null
@@ -287,17 +363,30 @@ private fun ChatPane(
         style = style,
         callbacks = callbacks,
         header = historyHeaderState(buffer),
-        canPage = client.canRequestOlderHistory(buffer),
+        canPage = active && thread == null && client.canRequestOlderHistory(buffer),
+        arrivals = buffer.arrivals,
+        mentionArrivals = buffer.mentionArrivals,
+        revealing = reveal != null,
         modifier = Modifier.fillMaxSize(),
         state = listState,
         bottomInset = bottomInset,
         flashKey = flashKey,
         onNearTop = { client.requestOlderHistory(buffer) },
+        reactions = { row ->
+            if (row.reactions.isNotEmpty() && !row.redacted) {
+                val source = merged?.sources?.get(row.id) ?: shown
+                com.kevinpostal.fiberirc.ui.actions.ReactionChips(source.client, source.buffer, row)
+            }
+        },
         onMarkRead = {
             client.markRead(buffer)
             controller.updateMenuState()
         },
-        mediaContent = { row, width -> slots.mediaContent(shown, row, width) },
+        mediaContent = { row, width ->
+            androidx.compose.runtime.CompositionLocalProvider(LocalPreviewClosed provides { hiddenMediaRevision++ }) {
+                slots.mediaContent(merged?.sources?.get(row.parent.id) ?: shown, row, width)
+            }
+        },
     )
     MessageMenuHost(
         state = menu,
@@ -306,8 +395,24 @@ private fun ChatPane(
         moderation = moderation,
         onReply = { line ->
             if (thread == null) {
-                (line.replyTo ?: line.msgid)?.let(controller::openThread)
+                controller.requestComposer(ComposerRequest.Reply(buffer, line))
             } else {
+                controller.requestComposer(ComposerRequest.Focus)
+            }
+        },
+        onQuote = { controller.requestComposer(ComposerRequest.Quote(buffer, it)) },
+        onPrivateReply = { line ->
+            val reply = if (controller.current?.buffer === buffer) {
+                com.kevinpostal.fiberirc.data.irc.DraftActions.privateReply(client, buffer, line)
+            } else null
+            if (reply == null) {
+                android.widget.Toast.makeText(context, "Private reply is no longer available.", android.widget.Toast.LENGTH_LONG).show()
+            } else {
+                val (nick, quote) = reply
+                val query = client.queryBuffer(nick)
+                if (query.draft.isEmpty()) query.draft = quote
+                else android.widget.Toast.makeText(context, "Kept your existing draft for $nick.", android.widget.Toast.LENGTH_LONG).show()
+                controller.show(query, client)
                 controller.requestComposer(ComposerRequest.Focus)
             }
         },
@@ -318,11 +423,14 @@ private fun ChatPane(
 
 /** How long a revealed search result keeps its flash key (MessageRow's 1.2 s hold + 0.6 s fade). */
 private const val FLASH_MILLIS = 1800L
+internal val LocalPreviewClosed = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
 
 /** A URL opens per Open Links In App; a channel name joins (or shows) it on the same network. */
-private fun openLink(context: Context, controller: ShellController, client: IrcClient, link: ChatLink, openLinksInApp: Boolean) {
+private fun openLink(context: Context, controller: ShellController, client: IrcClient, link: ChatLink, openLinksInApp: Boolean, removeTrackers: Boolean) {
     when (link) {
-        is ChatLink.Url -> LinkOpener.open(context, link.url, openLinksInApp)
+        is ChatLink.Url -> if (!AppRouter.openHub(link.url) && !AppRouter.openStyle(link.url) && !AppRouter.openMedia(link.url)) {
+            LinkOpener.open(context, link.url, openLinksInApp, removeTrackers)
+        }
         is ChatLink.Channel -> controller.open(BufferLink.Join(client.settings.networkId, link.name))
     }
 }

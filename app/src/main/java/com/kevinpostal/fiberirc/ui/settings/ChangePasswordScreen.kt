@@ -27,13 +27,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.kevinpostal.fiberirc.data.api.SiteApi
 import com.kevinpostal.fiberirc.data.api.changePassword
+import com.kevinpostal.fiberirc.data.api.signInMethods
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import com.kevinpostal.fiberirc.data.irc.LinkOpener
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.launch
 
 /** The client-side checks and wording of the web client (SettingsAccount.svelte); null when the input may be sent. */
-internal fun changePasswordProblem(old: String, new: String, again: String): String? = when {
-    old.isEmpty() || new.isEmpty() -> "Please fill in all fields"
+internal fun changePasswordProblem(old: String, new: String, again: String, first: Boolean = false): String? = when {
+    (!first && old.isEmpty()) || new.isEmpty() -> "Please fill in all fields"
     new != again -> "New passwords do not match"
     new.length < 8 -> "Password must be at least 8 characters"
     else -> null
@@ -41,8 +44,7 @@ internal fun changePasswordProblem(old: String, new: String, again: String): Str
 
 /**
  * Settings → Account → Change Password (ports `ChangePasswordViewController`): POST /api/me/password; the server
- * signs every other session out. Accounts made with an OAuth provider have no password yet and set one through
- * Forgot Password (`<baseUrl>/forgot`).
+ * signs every other session out. First passwords require fresh proof, not a current password.
  */
 @Composable
 fun ChangePasswordScreen(api: SiteApi, baseUrl: String, openLinksInApp: Boolean, onBack: () -> Unit) {
@@ -57,20 +59,31 @@ fun ChangePasswordScreen(api: SiteApi, baseUrl: String, openLinksInApp: Boolean,
     var saving by remember { mutableStateOf(false) }
     var ended by remember { mutableStateOf<Int?>(null) }
     val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    var methods by remember { mutableStateOf<com.kevinpostal.fiberirc.data.api.SignInMethods?>(null) }
+    val hasPassword = methods?.hasPassword
+    var proof by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        api.signInMethods().fold(onSuccess = { methods = it }, onFailure = { errorText = it.message })
+    }
+    LaunchedEffect(hasPassword) { if (hasPassword != null) first.requestFocus() }
 
     fun save() {
-        if (saving) return
-        changePasswordProblem(current, new, confirm)?.let { errorText = it; return }
+        if (saving || hasPassword == null) return
+        changePasswordProblem(current, new, confirm, first = hasPassword == false)?.let { errorText = it; return }
         saving = true
         scope.launch {
-            api.changePassword(current, new).fold(
+            val result = if (hasPassword == true) api.changePassword(current, new)
+                else api.postJson("api/me/password", buildJsonObject { put("newPassword", new) }).map { 0 }
+            result.fold(
                 onSuccess = {
                     errorText = null
                     focus.clearFocus()
+                    current = ""; new = ""; confirm = ""
                     ended = it
                 },
-                onFailure = { errorText = it.message },
+                onFailure = {
+                    if (it == com.kevinpostal.fiberirc.data.api.SiteApiError.ReauthRequired) proof = true else errorText = it.message
+                },
             )
             saving = false
         }
@@ -96,23 +109,23 @@ fun ChangePasswordScreen(api: SiteApi, baseUrl: String, openLinksInApp: Boolean,
     }
 
     SettingsScaffold(
-        title = "Change Password",
+        title = if (hasPassword == false) "Set a password" else "Change Password",
         onBack = onBack,
-        actions = { NavTextButton("Save", ::save, prominent = true, enabled = !saving) },
+        actions = { NavTextButton(if (hasPassword == false) "Set password" else "Save", ::save, prominent = true, enabled = !saving && hasPassword != null) },
     ) {
         settingsSection(
             key = "fields",
             footer = errorText,
             footerColor = c.error,
             rows = listOf(
-                { field(current, "Current Password", last = false, Modifier.focusRequester(first)) { current = it } },
-                { field(new, "New Password", last = false) { new = it } },
+                { if (hasPassword == true) field(current, "Current Password", last = false, Modifier.focusRequester(first)) { current = it } },
+                { field(new, "New Password", last = false, if (hasPassword == false) Modifier.focusRequester(first) else Modifier) { new = it } },
                 { field(confirm, "Confirm New Password", last = true) { confirm = it } },
             ),
         )
         settingsSection(
             key = "forgot",
-            footer = "Signed up with Google or another provider? Your account has no password yet — set one with Forgot Password.",
+            footer = if (hasPassword == false) "Setting a first password requires a recent sign-in and keeps your other sessions open." else "Changing your password signs out other sessions.",
             rows = listOf {
                 SettingsRow(
                     "Forgot Password…",
@@ -123,6 +136,7 @@ fun ChangePasswordScreen(api: SiteApi, baseUrl: String, openLinksInApp: Boolean,
         )
     }
 
+    if (proof) methods?.let { AccountProof(api, it, onCancel = { proof = false }, onConfirmed = { proof = false; save() }) }
     ended?.let { n ->
         AlertDialog(
             onDismissRequest = { ended = null; onBack() },

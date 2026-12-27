@@ -42,20 +42,37 @@ data class Me(
     /** Network id → collapsed (only `true` entries are meaningful). */
     val collapsed: Map<String, Boolean>? = null,
     val networkOrder: List<String>? = null,
+    val hubFolders: List<com.kevinpostal.fiberirc.data.prefs.HubFolder>? = null,
+    val hubFooter: List<String>? = null,
+    val hubRailOrder: List<String>? = null,
     /** Lenient like `BufferPrefsPayload`: values that are neither boolean nor string, non-object entries and empty
      *  maps drop out. */
     @Serializable(with = LenientBufferPrefsSerializer::class)
     val bufferPrefs: Map<String, Map<String, BufferPrefValue>>? = null,
     val showMemberPrefixes: Boolean? = null,
+    val showSidebarTooltips: Boolean? = null,
+    val messengerPrefs: JsonObject? = null,
+    val welcomeTour: JsonObject? = null,
+    val impersonating: Boolean = false,
     val notificationSound: Boolean? = null,
     val muteAll: Boolean? = null,
     /** This install's display prefs (its `X-IRCFiber-Device` profile); decoded by `DisplayPrefs.fromJson`. */
     val displayPrefs: JsonObject? = null,
+    val clientPrefs: JsonObject? = null,
+    val clientPrefsSet: Boolean = false,
+    val prefVersion: Long = 0,
     val highlightWords: List<String>? = null,
     /** Notification Policy v2; null from a server without it (old servers keep the v1 keys above). Lenient: a
      * malformed policy decodes as null rather than failing `/api/me`. */
     @Serializable(with = LenientPolicyViewSerializer::class)
     val notificationPolicy: NotificationPolicyView? = null,
+    val language: String? = null,
+    val usernameFreeRename: Boolean = false,
+    val usernameNextChangeAt: Long = 0,
+    val historyPlan: kotlinx.serialization.json.JsonElement? = null,
+    val capabilities: JsonObject? = null,
+    val profile: JsonObject? = null,
+    val avatarUrl: String? = null,
 )
 
 /**
@@ -66,6 +83,7 @@ sealed interface BufferPrefValue {
     data class Bool(val value: Boolean) : BufferPrefValue
 
     data class Text(val value: String) : BufferPrefValue
+    data object Inherit : BufferPrefValue
 
     /** The boolean, or null for a string value. */
     val bool: Boolean? get() = (this as? Bool)?.value
@@ -76,6 +94,7 @@ sealed interface BufferPrefValue {
     fun toJson(): JsonPrimitive = when (this) {
         is Bool -> JsonPrimitive(value)
         is Text -> JsonPrimitive(value)
+        Inherit -> kotlinx.serialization.json.JsonNull
     }
 
     companion object {
@@ -251,8 +270,21 @@ data class BouncerConfig(
     val channels: List<String>? = null,
     val modules: List<BouncerModule>? = null,
     val actions: List<BouncerAction>? = null,
+    val module: String? = null,
+    val enabled: Boolean = false,
+    val writable: Boolean = false,
+    val setup: ModuleSetup? = null,
     /** Safe current-state display kept even after a successful action. */
     val rows: List<String>? = null,
+)
+
+@Serializable
+data class ModuleSetup(
+    val saved: Boolean = false,
+    val stale: Boolean = false,
+    val actions: List<BouncerAction> = emptyList(),
+    val values: JsonObject = JsonObject(emptyMap()),
+    val views: List<JsonObject> = emptyList(),
 )
 
 /** One enrolled client certificate (inbound TLS identity). */
@@ -461,6 +493,8 @@ data class PolicyHighlight(
     val words: List<PolicyHighlightWord> = emptyList(),
     val wholeWord: Boolean = true,
     val caseSensitive: Boolean = false,
+    val exclude: List<String> = emptyList(),
+    val ignoreServices: Boolean = true,
 )
 
 @Serializable

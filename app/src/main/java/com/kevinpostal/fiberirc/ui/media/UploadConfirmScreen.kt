@@ -1,164 +1,128 @@
 package com.kevinpostal.fiberirc.ui.media
 
+import android.os.SystemClock
 import android.text.format.Formatter
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.kevinpostal.fiberirc.data.media.UploadPayload
-import com.kevinpostal.fiberirc.ui.components.NavBar
-import com.kevinpostal.fiberirc.ui.components.NavCloseButton
-import com.kevinpostal.fiberirc.ui.components.NavTextButton
-import com.kevinpostal.fiberirc.ui.components.OutlinedTextField
+import com.kevinpostal.fiberirc.data.irc.IrcLockDecision
+import com.kevinpostal.fiberirc.ui.actions.Batch
+import com.kevinpostal.fiberirc.ui.actions.Transfer
+import com.kevinpostal.fiberirc.ui.actions.Uploads
+import com.kevinpostal.fiberirc.ui.components.*
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
+import kotlinx.coroutines.delay
 
-/**
- * What an encrypted buffer's upload or snippet actually protects: the posted link and message travel encrypted,
- * the uploaded file (or snippet page) itself does not (web parity; uploads are never labelled end-to-end encrypted).
- */
 const val ENCRYPTED_UPLOAD_NOTE =
     "Encryption is on: your message and the link are encrypted, but the uploaded file itself is not end-to-end " +
         "encrypted — anyone with the link can open it."
 
-/**
- * Before an upload (ports `UploadViewController`, `ios/UI/Media/UploadViewController.swift:82-203`): a preview, the
- * file size, the file name (editable) and an optional message. Send hands both back (a blank name keeps the
- * suggested one); Cancel dismisses. The sheet closes on Send; the upload's progress shows in the composer's field.
- * [encrypted]: the buffer's lock isn't off, so [ENCRYPTED_UPLOAD_NOTE] is shown.
- */
 @Composable
-fun UploadConfirmScreen(
-    payload: UploadPayload,
-    encrypted: Boolean,
-    onCancel: () -> Unit,
-    onSend: (filename: String, message: String) -> Unit,
-) {
-    val c = LocalFiberIrcColors.current
-    val context = LocalContext.current
-    var name by rememberSaveable(payload.file.path) { mutableStateOf(payload.filename) }
-    var message by rememberSaveable(payload.file.path) { mutableStateOf("") }
-    val messageFocus = remember { FocusRequester() }
-    val send = {
-        val trimmed = name.trim()
-        onSend(trimmed.ifEmpty { payload.filename }, message)
+private fun TransferRow(t: Transfer, editing: Boolean, retry: () -> Unit, remove: () -> Unit) {
+    val file = t.payload
+    val colors = LocalFiberIrcColors.current
+    var stalled by remember { mutableStateOf(false) }
+    LaunchedEffect(t.status, t.error, t.lastProgress) {
+        stalled = false
+        if (t.status == "Uploading" && t.error == null) {
+            delay(10_000)
+            stalled = SystemClock.elapsedRealtime() - t.lastProgress >= 10_000
+        }
     }
-    LaunchedEffect(Unit) { runCatching { messageFocus.requestFocus() } }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        file.preview?.let { Image(it.asImageBitmap(), null, Modifier.size(72.dp).padding(end = Grid.gutter)) }
+        Column(Modifier.weight(1f)) {
+            Text(t.name, color = colors.heading)
+            Text(Formatter.formatFileSize(LocalContext.current, file.size) + " · " + when {
+                t.error != null -> t.error
+                stalled -> "Stalled"
+                t.status != "Uploading" -> t.status
+                t.progress >= 1f -> "Finishing"
+                else -> "Uploading ${(100 * t.progress).toInt()}%"
+            }, color = if (t.error != null) colors.offlineError else colors.textSecondary)
+        }
+        if (t.error != null) TextButton(onClick = retry) { Text("Retry") }
+        TextButton(onClick = remove, destructive = true) { Text("Remove") }
+    }
+    if (editing && (file.mime.startsWith("video/") || file.mime == "image/webp")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(t.gif, { t.gif = it })
+            Text(if (file.mime == "image/webp") "Convert to GIF" else "Send as GIF", color = colors.chatText)
+        }
+    }
+}
 
+@Composable
+internal fun UploadConfirmScreen(batch: Batch, uploads: Uploads, onCancel: () -> Unit, onSend: () -> Unit, onArt: () -> Unit) {
+    val c = LocalFiberIrcColors.current
     Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
-        NavBar(
-            title = "Upload",
-            leading = { NavCloseButton(onCancel) },
-            trailing = {
-                NavTextButton(
-                    "Send",
-                    send,
-                    Modifier.testTag("uploadSendButton"),
-                    prominent = true,
-                )
-            },
-        )
-        Column(
-            Modifier.fillMaxSize().imePadding().padding(Grid.margin),
-            verticalArrangement = Arrangement.spacedBy(Grid.gutter),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = Grid.tapTarget * 2, max = 240.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(c.panel),
-                contentAlignment = Alignment.Center,
-            ) {
-                val preview = payload.preview
-                if (preview != null) {
-                    Image(
-                        preview.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp),
-                    )
-                } else {
-                    Icon(
-                        if (payload.mime.startsWith("video/")) Icons.Outlined.Movie else Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = c.textSecondary,
-                        modifier = Modifier.padding(vertical = Grid.section).size(48.dp),
-                    )
+        NavBar(title = "Upload", leading = { NavCloseButton(onCancel) }, trailing = {
+            NavTextButton("Send", onSend, Modifier.testTag("uploadSendButton"), prominent = true)
+        })
+        Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(Grid.margin),
+            verticalArrangement = Arrangement.spacedBy(Grid.gutter)) {
+            Text("To ${batch.buffer.name}", color = c.heading)
+            if (batch.client.lockDecision(batch.buffer.name) != IrcLockDecision.OFF) {
+                Text(ENCRYPTED_UPLOAD_NOTE, Modifier.testTag("uploadEncryptionNotice"), color = c.textSecondary)
+            }
+            for (entry in batch.entries.toList()) key(entry) {
+                TransferRow(entry, true, { uploads.retry(entry) }) {
+                    uploads.discard(entry)
+                    if (batch.entries.isEmpty()) onCancel()
                 }
             }
-            Text(
-                Formatter.formatFileSize(context, payload.size),
-                color = c.textSecondary,
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(Grid.unit))
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                placeholder = { Text("File name") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-                keyboardActions = KeyboardActions(onNext = { runCatching { messageFocus.requestFocus() } }),
-                modifier = Modifier.fillMaxWidth().testTag("uploadNameField"),
-            )
-            OutlinedTextField(
-                value = message,
-                onValueChange = { message = it },
-                placeholder = { Text("Add a message") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { send() }),
-                modifier = Modifier.fillMaxWidth().focusRequester(messageFocus).testTag("uploadMessageField"),
-            )
-            if (encrypted) {
-                Text(
-                    ENCRYPTED_UPLOAD_NOTE,
-                    color = c.textSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.testTag("uploadEncryptionNotice"),
-                )
+            batch.entries.singleOrNull()?.let { entry ->
+                OutlinedTextField(entry.name, { entry.name = it }, Modifier.fillMaxWidth().testTag("uploadNameField"),
+                    label = { Text("Choose a file name") }, singleLine = true)
+                if (entry.payload.mime.startsWith("image/")) TextButton(onClick = onArt) { Text("Convert to IRC") }
+            }
+            OutlinedTextField(batch.caption, { batch.caption = it }, Modifier.fillMaxWidth().testTag("uploadMessageField"),
+                placeholder = { Text("Add a message") }, maxLines = 5)
+        }
+    }
+}
+
+@Composable
+internal fun TransferCenter(uploads: Uploads) {
+    fun hide() { uploads.showing = false }
+    if (uploads.showing) PageSheet(onDismiss = ::hide) {
+        Column(Modifier.fillMaxSize().background(LocalFiberIrcColors.current.groupedBackground)) {
+            NavBar("Transfers", leading = { NavCloseButton(::hide, label = "Hide") })
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(Grid.margin)) {
+                if (uploads.active.isEmpty()) Text("No active transfers")
+                for (entry in uploads.active.toList()) key(entry) {
+                    Text("To ${entry.batch.buffer.name}")
+                    TransferRow(entry, false, { uploads.retry(entry) }) { uploads.discard(entry) }
+                }
+                if (uploads.active.any { it.error != null }) TextButton(onClick = {
+                    uploads.active.filter { it.error != null }.forEach(uploads::retry)
+                }) { Text("Retry failed uploads") }
+                TextButton(onClick = {
+                    uploads.active.toList().forEach { uploads.discard(it, flush = false) }; hide()
+                }, destructive = uploads.active.isNotEmpty()) { Text(if (uploads.active.isEmpty()) "Close" else "Cancel all") }
             }
         }
+    }
+    uploads.failed?.takeUnless { uploads.showing }?.let { t ->
+        AlertDialog(onDismissRequest = { uploads.failed = null }, title = { Text("Upload failed") },
+            text = { AlertMessage("${t.name} · ${t.batch.buffer.name}: ${t.error}") },
+            dismissButton = { TextButton(onClick = { uploads.discard(t) }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = { uploads.retry(t) }) { Text("Try Again") } })
+    }
+    uploads.notice?.let { text ->
+        AlertDialog(onDismissRequest = { uploads.notice = null }, text = { AlertMessage(text) },
+            title = { Text("Transfers") }, confirmButton = { TextButton(onClick = { uploads.notice = null }) { Text("OK") } })
     }
 }

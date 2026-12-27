@@ -135,6 +135,48 @@ enum class SignupWatchState(val wire: String) {
 class SiteApi(private val client: OkHttpClient, val baseUrl: String) {
     private val base: HttpUrl = baseUrl.toHttpUrl()
 
+    /** A single, session-cookie authenticated channel. Never reconnect or replay service operations. */
+    internal fun serviceSocket(listener: okhttp3.WebSocketListener): okhttp3.WebSocket =
+        client.newWebSocket(Request.Builder().url(url("ws")).header("Origin", originOf(base)).build(), listener)
+    private val moderationClient by lazy {
+        client.newBuilder().retryOnConnectionFailure(false).readTimeout(80, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(80, java.util.concurrent.TimeUnit.SECONDS).build()
+    }
+
+    /** One-use moderation requests must not be replayed after a lost response. */
+    suspend fun moderate(network: String, body: JsonObject): Result<Pair<JsonObject, Long>> = attempt {
+        val request = post(url("api", "networks", network, "channel-moderation"), body)
+        val answer = send(request, moderationClient)
+        val result = decodeObject(answer.body)
+        if (answer.code !in 200..299 && result["status"] == JsonPrimitive("confirmed")) throw SiteApiError.Malformed
+        result to (answer.headers.getDate("Date")?.time ?: System.currentTimeMillis())
+    }
+
+    internal fun iconSource(path: String): String? = path.takeIf { it.isNotBlank() }?.let {
+        base.resolve(it)?.takeIf { u -> u.host == base.host && u.port == base.port && u.scheme == base.scheme }?.toString()
+    }
+
+    internal suspend fun saveImage(network: String?, body: okhttp3.MultipartBody, profile: Boolean): Result<String> = attempt {
+        val path = when {
+            profile && network == null -> url("api", "me", "avatar")
+            profile -> url("api", "networks", requireNotNull(network), "avatar")
+            network == null -> url("api", "uploads", "avatar-image")
+            else -> url("api", "networks", network, "icon")
+        }
+        val answer = send(Request.Builder().url(path).post(body).build(), moderationClient)
+        if (answer.code !in 200..299) throw SiteApiError.failure(answer.code, answer.body)
+        decodeObject(answer.body).str("url").ifEmpty { throw SiteApiError.Malformed }
+    }
+
+    internal suspend fun savedImage(id: String): Result<ByteArray> = attempt {
+        withContext(Dispatchers.IO) {
+            client.newCall(get(url("api", "me", "avatars", id, "source"))).await().use { r ->
+                if (!r.isSuccessful) throw SiteApiError.Server(r.code)
+                r.body?.bytes() ?: throw SiteApiError.Malformed
+            }
+        }
+    }
+
     /** `baseUrl` plus path segments, each percent-encoded whole (a channel's `#` or `/` stays in its segment). */
     fun url(segments: List<String>, query: Map<String, String> = emptyMap()): HttpUrl {
         val b = base.newBuilder()
@@ -163,6 +205,7 @@ class SiteApi(private val client: OkHttpClient, val baseUrl: String) {
             when (a.code) {
                 in 200 until 400 -> Unit
                 400, 401 -> throw SiteApiError.BadCredentials
+                429 -> throw SiteApiError.Message("Too many sign-in attempts. Wait 15 minutes and try again.")
                 else -> throw SiteApiError.Server(a.code)
             }
             me().getOrThrow()
@@ -170,7 +213,39 @@ class SiteApi(private val client: OkHttpClient, val baseUrl: String) {
         return result.fold({ LoginResult.Success(it) }, { LoginResult.Failure(it) })
     }
 
-    /** GET /logout (answer ignored), then forgets every ircfiber.com cookie. */
+    /** /invite is a form-only endpoint. The server owns the nickname; it is never submitted by the client. */
+    internal suspend fun invitedNick(token: String): Result<String> = attempt {
+        val response = send(get(url(listOf("invite"), mapOf("token" to token))))
+        if (response.code == 410) throw SiteApiError.Message("Invite expired or already used. Ask an operator for a new one.")
+        if (response.code != 200) throw SiteApiError.Server(response.code)
+        val encoded = Regex("""class=["']auth-nick["'][^>]*>[^<]*<strong>([^<]+)</strong>""").find(response.body)
+            ?.groupValues?.get(1) ?: throw SiteApiError.Malformed
+        android.text.Html.fromHtml(encoded, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+    }
+
+    internal suspend fun acceptInvite(token: String, email: String, password: String): Result<Me> = attempt {
+        val form = FormBody.Builder().add("token", token).add("email", email).add("password", password).build()
+        val response = send(Request.Builder().url(url("invite")).post(form).build(), moderationClient)
+        when (response.code) {
+            400 -> throw SiteApiError.Message("Check your email and password and try again.")
+            409 -> throw SiteApiError.Message("The invited username is taken. Ask an operator for a new invitation.")
+            410 -> throw SiteApiError.Message("Invite expired or already used. Ask an operator for a new one.")
+            in 200..399 -> me().getOrThrow()
+            else -> throw SiteApiError.Server(response.code)
+        }
+    }
+
+    internal suspend fun unsubscribe(token: String, notification: Boolean): Result<Unit> = attempt {
+        val path = if (notification) url("notifications", "unsubscribe") else url("unsubscribe")
+        val form = FormBody.Builder().add("token", token).build()
+        val response = send(Request.Builder().url(path).post(form).build(), moderationClient)
+        when (response.code) {
+            200 -> Unit
+            410 -> throw SiteApiError.Message(if (notification) "Link expired. Turn off email in Settings → Notifications."
+                else "Link expired or already used. Use the link in your newest campaign email.")
+            else -> throw SiteApiError.Server(response.code)
+        }
+    }
     /** Local media must stop before any credential invalidation, including direct IRC auth-failure paths. */
     var beforeCredentialLoss: suspend () -> Unit = {}
     suspend fun logout() {
@@ -341,7 +416,7 @@ class SiteApi(private val client: OkHttpClient, val baseUrl: String) {
         }
         val builder = Request.Builder().url(url(segments, query)).method(method, rb)
         for ((name, value) in headers) builder.header(name, value)
-        val a = send(builder.build())
+        val a = if (method == "GET") send(builder.build()) else send(builder.build(), moderationClient)
         if (a.code !in 200 until 300) throw SiteApiError.failure(a.code, a.body)
         if (a.body.isBlank()) JsonNull else runCatching { SiteJson.parseToJsonElement(a.body) }
             .getOrElse { throw SiteApiError.Malformed }
@@ -391,11 +466,11 @@ class SiteApi(private val client: OkHttpClient, val baseUrl: String) {
 
     /** Runs on [Dispatchers.IO]: callers may suspend from the main dispatcher (`viewModelScope`), but reading the
      * response body is blocking socket I/O that must never land on the main thread. */
-    private suspend fun send(request: Request): Answer = withContext(Dispatchers.IO) {
+    private suspend fun send(request: Request, transport: OkHttpClient = client): Answer = withContext(Dispatchers.IO) {
         val method = request.method
         val path = request.url.encodedPath
         val response = try {
-            client.newCall(request).await()
+            transport.newCall(request).await()
         } catch (e: IOException) {
             log(Log.ERROR, "$method $path failed: ${e.javaClass.simpleName}")
             throw e

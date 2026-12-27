@@ -31,6 +31,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
@@ -50,28 +51,36 @@ import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 /** What the quick switcher shows for a query (ports `QuickSwitch`, `QuickSwitcherViewController.swift:4-21`). */
 object QuickSwitch {
     /**
-     * Items whose name contains [query] (case-insensitive; blank matches all), names starting with it first
-     * (ignoring a leading `#`/`&` on the name), each group in the given order.
+     * Rank prefix and substring hits before subsequences, then favor earlier subsequence completions.
+     * A leading channel sigil is optional. Blank queries keep every item in its original order.
      */
     fun <T> matches(items: List<T>, query: String, name: (T) -> String): List<T> {
         val q = query.trim { it == '\t' || Character.getType(it) == Character.SPACE_SEPARATOR.toInt() }.lowercase()
         if (q.isEmpty()) return items
         val prefixed = ArrayList<T>()
         val contained = ArrayList<T>()
+        val fuzzy = ArrayList<Pair<Int, T>>()
         for (item in items) {
             val n = name(item).lowercase()
             if (n.startsWith(q) || n.dropWhile { it == '#' || it == '&' }.startsWith(q)) {
                 prefixed.add(item)
             } else if (n.contains(q)) {
                 contained.add(item)
+            } else {
+                var cursor = 0
+                for (letter in q) {
+                    cursor = n.indexOf(letter, cursor) + 1
+                    if (cursor == 0) break
+                }
+                if (cursor > 0) fuzzy.add(cursor to item)
             }
         }
-        return prefixed + contained
+        return prefixed + contained + fuzzy.sortedBy { it.first }.map { it.second }
     }
 }
 
 /** One switcher row: [buffer] on [client]; [name] is the buffer's name, the network's for its server buffer. */
-class QuickSwitchEntry(val client: IrcClient, val buffer: IrcBuffer, val name: String)
+class QuickSwitchEntry(val client: IrcClient, val buffer: IrcBuffer?, val name: String, val status: String = "")
 
 /**
  * "Jump to channel" (iOS `QuickSwitcherViewController`, ⌘K there; here Ctrl+K or a long press on the chat's channels
@@ -82,15 +91,20 @@ class QuickSwitchEntry(val client: IrcClient, val buffer: IrcBuffer, val name: S
 fun QuickSwitcher(
     entries: List<QuickSwitchEntry>,
     onPick: (IrcClient, IrcBuffer) -> Unit,
+    onPopup: ((IrcClient, IrcBuffer) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val c = LocalFiberIrcColors.current
     var query by rememberSaveable { mutableStateOf("") }
     val rows = remember(entries, query) { QuickSwitch.matches(entries, query) { it.name } }
     val focus = remember { FocusRequester() }
-    fun pick(e: QuickSwitchEntry) {
+    var selected by remember(query) { mutableStateOf(0) }
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(selected, rows.size) { if (selected in rows.indices) list.scrollToItem(selected) }
+    fun pick(e: QuickSwitchEntry, popup: Boolean = false) {
+        val target = e.buffer ?: e.client.queryBuffer(e.name)
         onDismiss()
-        onPick(e.client, e.buffer)
+        if (popup && target.kind == IrcBufferKind.QUERY && onPopup != null) onPopup(e.client, target) else onPick(e.client, target)
     }
     PageSheet(onDismiss) {
         Column(Modifier.fillMaxSize().background(c.panelAlt).testTag("quickSwitcher")) {
@@ -109,16 +123,18 @@ fun QuickSwitcher(
                                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 when (e.key) {
                                     Key.Escape -> { onDismiss(); true }
-                                    Key.Enter, Key.NumPadEnter -> { rows.firstOrNull()?.let(::pick); true }
+                                    Key.DirectionDown -> { selected = (selected + 1).coerceAtMost(rows.lastIndex.coerceAtLeast(0)); true }
+                                    Key.DirectionUp -> { selected = (selected - 1).coerceAtLeast(0); true }
+                                    Key.Enter, Key.NumPadEnter -> { rows.getOrNull(selected)?.let { pick(it, e.isShiftPressed) }; true }
                                     else -> false
                                 }
                             },
-                        onSearch = { rows.firstOrNull()?.let(::pick) },
+                        onSearch = { rows.getOrNull(selected)?.let { pick(it) } },
                     )
                 },
             )
-            LazyColumn(contentPadding = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom).asPaddingValues()) {
-                itemsIndexed(rows, key = { i, _ -> i }) { _, e ->
+            LazyColumn(state = list, contentPadding = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom).asPaddingValues()) {
+                itemsIndexed(rows, key = { i, _ -> i }) { i, e ->
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -131,12 +147,13 @@ fun QuickSwitcher(
                             e.name,
                             color = c.chatText,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (e.buffer.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (selected == i || (e.buffer?.unreadCount ?: 0) > 0) FontWeight.Bold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (e.buffer.kind != IrcBufferKind.SERVER) {
-                            Text(e.client.settings.networkName, color = c.textSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        Text(listOf(e.client.settings.networkName, e.status).filter { it.isNotEmpty() }.joinToString(" · "), color = c.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        if (onPopup != null && e.buffer?.kind != IrcBufferKind.CHANNEL) {
+                            androidx.compose.material3.TextButton(onClick = { pick(e, true) }) { Text("Open in Messenger") }
                         }
                     }
                     Separator(start = Grid.margin, color = c.borderDark)

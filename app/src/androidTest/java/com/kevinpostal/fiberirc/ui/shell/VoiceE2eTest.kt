@@ -121,10 +121,26 @@ class VoiceE2eTest {
         compose.onNodeWithTag("voiceWatchStop").assertIsDisplayed()
         assertTrue(compose.onAllNodesWithTag("voiceSoloBody").fetchSemanticsNodes().isEmpty())
     }
-    @Test fun moreSheetOffersShareLink() {
+    @Test fun serverSessionAloneDoesNotEnableSharing() {
         hostRoom("lobby", joinedLobby)
         compose.onNodeWithTag("voiceSoloBody").assertIsDisplayed()
         compose.onNodeWithTag("voiceMore").performClick()
+        compose.onNodeWithText("Share link…").assertDoesNotExist()
+        assertEquals(0, microphoneRequests)
+    }
+    @Test fun moreSheetOffersShareLink() {
+        server.on("GET", "/api/voice", body = snapshot(joinedLobby))
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            deps.voice.bind("real-website-account-id")
+            deps.voice.setVisible(true)
+        }
+        compose.waitUntil(5_000) { deps.voice.state.value.session?.id == "own-session" }
+        val connected = deps.voice.state.value.copy(phase = "connected")
+        val lobby = checkNotNull(connected.snapshot).rooms.single { it.id == "lobby" }
+        compose.setContent {
+            com.kevinpostal.fiberirc.ui.voice.VoiceMore(deps.voice, connected, lobby, lobby.name, server.baseUrl,
+                onOpen = { fail("Unexpected page: $it") }, onDismiss = { fail("Unexpected dismissal") })
+        }
         compose.onNodeWithText("Share link…").assertIsDisplayed().performClick()
         compose.onNodeWithTag("voiceShareLink").assertIsDisplayed()
         assertEquals(0, server.count("PUT", "/api/voice/rooms/lobby/watch"))

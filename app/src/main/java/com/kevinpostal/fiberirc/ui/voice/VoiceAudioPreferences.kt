@@ -122,7 +122,8 @@ fun VoiceAudioPreferencesScreen(owner: VoiceRoomOwner, onBack: () -> Unit) {
         for (name in state.devices) {
             LinkButton((if (name == state.route) "✓ " else "") + name, size = 17) { owner.selectOutput(name) }
         }
-        MicrophoneTest(owner)
+        Text("Voice privacy: WebRTC audio and video pass through a trusted SFU. Calls and rooms are not MLS end-to-end encrypted.", color = c.textSecondary)
+        VoicePreflight(owner, cameraAllowed = true, settings = true)
         if (!owner.hasMicrophonePermission) {
             LinkButton(stringResource(R.string.voice_allow_microphone)) {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
@@ -160,25 +161,3 @@ private fun PermissionButton(label: Int, permission: String, onGranted: () -> Un
 
 private fun Context.granted(permission: String) = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
-/** The local microphone test: its button, the input level while it runs, and why it can't. */
-@Composable
-private fun MicrophoneTest(owner: VoiceRoomOwner) {
-    val state by owner.state.collectAsState()
-    val c = LocalFiberIrcColors.current
-    val level = state.micLevel
-    LinkButton(
-        stringResource(if (level == null) R.string.voice_test_microphone else R.string.voice_test_stop),
-        Modifier.testTag("voiceMicTest"),
-        enabled = level != null || owner.canTestMicrophone,
-    ) { if (level == null) owner.testMicrophone() else owner.stopMicrophoneTest() }
-    if (level != null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("voiceMicLevel")) { level }
-    val note = when {
-        level != null -> R.string.voice_test_duration
-        !owner.hasMicrophonePermission -> R.string.voice_test_permission
-        state.session?.ownedByThisClient != true || state.phase != "connected" -> R.string.voice_test_join
-        !state.muted -> R.string.voice_test_mute
-        state.deafened -> R.string.voice_test_undeafen
-        else -> return
-    }
-    Text(stringResource(note), color = c.textSecondary, style = MaterialTheme.typography.bodySmall)
-}

@@ -18,6 +18,17 @@ class DisplaySettingsStore(private val prefs: SharedPreferences) {
     val appearance: StateFlow<Appearance> = _appearance.asStateFlow()
 
     fun setAppearance(value: Appearance) {
+        prefs.edit().putBoolean("followSystem", value == Appearance.SYSTEM).apply()
+        apply(value)
+    }
+
+    internal fun applyProfileTheme(value: String?, switched: Boolean) {
+        if (!switched && prefs.getBoolean("followSystem", false)) return
+        if (switched) prefs.edit().remove("followSystem").apply()
+        apply(decode(value))
+    }
+
+    private fun apply(value: Appearance) {
         if (value == _appearance.value) return
         _appearance.value = value
         prefs.edit().putString(KEY, value.name.lowercase()).apply()

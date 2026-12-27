@@ -39,9 +39,22 @@ class IrcBufferTest {
         b.append(line("a", at = t0.plusSeconds(1)))
         b.append(line("d", at = t0.plusSeconds(4)))
         b.append(line("b", at = t0.plusSeconds(2)))
-        // Equal times keep arrival order (inserted after the existing ones).
+        // Without server IDs, generated row IDs increase in arrival order.
         b.append(line("b2", at = t0.plusSeconds(2)))
         assertEquals(listOf("a", "b", "b2", "c", "d"), b.lines.map { it.text })
+    }
+
+    @Test
+    fun mixedHistoryAndLiveTiesSortByEventThenFallbackAndRepositionEcho() {
+        val b = IrcBuffer("#c", IrcBufferKind.CHANNEL)
+        val echo = line("pending", at = t0).copy(id = "b")
+        b.append(line("ten", at = t0, msgid = "a10").copy(eid = 10))
+        b.append(echo)
+        b.insertHistory(listOf(line("c", at = t0, msgid = "c"), line("two", at = t0).copy(eid = 2),
+            line("a", at = t0, msgid = "a"), line("replay", at = t0).copy(eid = 10)))
+        assertEquals(listOf("a", "pending", "c", "two", "ten"), b.lines.map { it.text })
+        b.updateLine(echo.id) { it.copy(msgid = "sent", eid = 11) }
+        assertEquals(listOf("a", "c", "two", "ten", "pending"), b.lines.map { it.text })
     }
 
     @Test
@@ -113,12 +126,18 @@ class IrcBufferTest {
     }
 
     @Test
-    fun clearLinesStopsPaging() {
+    fun confirmedClearPreservesNewerEidsAndCannotBeUndoneByHistory() {
         val b = IrcBuffer("#c", IrcBufferKind.CHANNEL)
-        b.append(line("x"))
-        b.clearLines()
-        assertTrue(b.lines.isEmpty())
-        assertTrue(b.historyExhausted)
+        val boundary = ClearBoundary(7L, t0.toEpochMilli())
+        val gone = line("gone", at = t0.plusSeconds(1)).copy(eid = 7L)
+        val legacy = line("legacy", at = t0)
+        val keep = line("keep", at = t0.minusSeconds(1)).copy(eid = 8L)
+        b.append(legacy)
+        b.append(gone)
+        b.append(keep)
+        b.prune(boundary)
+        assertEquals(0, b.insertHistory(listOf(gone, legacy)))
+        assertEquals(listOf(keep), b.lines)
     }
 
     @Test

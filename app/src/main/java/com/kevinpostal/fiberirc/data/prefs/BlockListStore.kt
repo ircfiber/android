@@ -30,6 +30,9 @@ class BlockListStore(private val save: suspend (List<String>) -> Unit) {
 
     fun isBlocked(nick: String): Boolean = _masks.value.any { mask -> nickPattern(mask)?.let { glob(it, nick) } ?: false }
 
+    fun matchesIdentity(nick: String, userHost: String?): Boolean = isBlocked(nick) ||
+        (!userHost.isNullOrBlank() && _masks.value.any { glob(it, "$nick!$userHost") })
+
     /** Nicks blocked by app-applicable masks, in list order. */
     val blockedNicks: List<String> get() = _masks.value.mapNotNull(::nickPattern)
 
@@ -42,6 +45,34 @@ class BlockListStore(private val save: suspend (List<String>) -> Unit) {
         val kept = _masks.value.filter { mask -> nickPattern(mask)?.let { !it.equals(nick, ignoreCase = true) } ?: true }
         if (kept.size == _masks.value.size) return
         commit(kept)
+    }
+
+    suspend fun changeMask(input: String, remove: Boolean) {
+        val raw = input.trim()
+        require(raw.isNotEmpty() && raw.length <= 200 && raw.none { it.isWhitespace() || it.isISOControl() || it in ",:" }) {
+            "Use a nickname or nick!user@host mask."
+        }
+        val mask = when {
+            '!' in raw -> raw
+            '@' in raw -> "*!$raw"
+            else -> "$raw!*@*"
+        }
+        val old = _masks.value
+        val present = old.firstOrNull { it.equals(raw, true) || it.equals(mask, true) }
+        if (remove) {
+            require(present != null) { "That mask is not on the ignore list." }
+            commit(old - present)
+        } else {
+            require(mask.matches(Regex("[^!@]+![^!@]+@[^!@]+")) && mask.any { it !in "!*?@" }) {
+                "Use a specific nickname or nick!user@host mask."
+            }
+            require(present == null) { "That mask is already ignored." }
+            commit(old + mask)
+        }
+    }
+
+    internal suspend fun updateMasks(remove: List<String>, restore: List<String>) {
+        commit((_masks.value - remove.toSet() + restore).distinct())
     }
 
     private suspend fun commit(next: List<String>) {

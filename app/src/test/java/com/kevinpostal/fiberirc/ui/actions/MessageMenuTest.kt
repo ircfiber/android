@@ -32,11 +32,11 @@ class MessageMenuTest {
     @Test
     fun othersMessageReportsAndBlocks() {
         assertEquals(
-            listOf(Item.COPY_URL, Item.SHARE_URL, Item.COPY_MESSAGE, Item.REPLY, Item.REPORT, Item.BLOCK, Item.CLEAR_BACKLOG),
+            listOf(Item.COPY_URL, Item.SHARE_URL, Item.COPY_MESSAGE, Item.REPLY, Item.DELETE_MESSAGE, Item.REPORT, Item.BLOCK, Item.CLEAR_BACKLOG),
             MessageMenu.items(line("bob"), ownNick = "me", onURL = true, features = all, clearBacklog = true),
         )
         assertEquals(
-            listOf(Item.COPY_MESSAGE, Item.REPORT, Item.BLOCK),
+            listOf(Item.COPY_MESSAGE, Item.DELETE_MESSAGE, Item.REPORT, Item.BLOCK),
             MessageMenu.items(line("bob", IrcLineKind.NOTICE), ownNick = "me", onURL = false, features = all, clearBacklog = false),
         )
     }

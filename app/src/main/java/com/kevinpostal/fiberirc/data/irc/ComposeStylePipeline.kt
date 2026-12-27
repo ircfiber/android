@@ -14,7 +14,7 @@ object ComposeStylePipeline {
      * [plain] joined by `\n` where it rendered multiple output lines (FIGlet/TDF banners, or a plain message that
      * needed pre-splitting to stay under budget once styled); `IrcClient.sendInput` splits on newlines.
      */
-    fun render(plain: String, style: ComposeStyle): String {
+    fun render(plain: String, style: ComposeStyle, wrapLongLines: Boolean = true): String {
         if (!style.isActive()) return plain
         val text = ComposeTextEffects.applyCase(plain, style.caseMode)
 
@@ -56,6 +56,10 @@ object ComposeStylePipeline {
 
         for (line in splitLines(text)) {
             val styled = styleLine(line)
+            if (!wrapLongLines) {
+                push(styled)
+                continue
+            }
             val lineCount = line.graphemeCount()
             if (utf8Count(styled) <= BUDGET_BYTES || lineCount < 2) {
                 push(styled)

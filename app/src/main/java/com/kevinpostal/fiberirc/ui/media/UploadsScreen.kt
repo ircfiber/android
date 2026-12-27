@@ -1,388 +1,156 @@
 package com.kevinpostal.fiberirc.ui.media
 
-import android.content.Intent
-import android.text.format.Formatter
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ExperimentalFoundationApi
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.List
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.outlined.Circle
-import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.kevinpostal.fiberirc.data.media.FiberImageLoader
-import com.kevinpostal.fiberirc.data.media.MediaApi
-import com.kevinpostal.fiberirc.data.media.MediaPage
-import com.kevinpostal.fiberirc.data.media.Upload
-import com.kevinpostal.fiberirc.data.media.UploadCategory
-import com.kevinpostal.fiberirc.data.media.category
-import com.kevinpostal.fiberirc.ui.components.NavBar
-import com.kevinpostal.fiberirc.ui.components.NavCloseButton
-import com.kevinpostal.fiberirc.ui.components.NavDoneButton
-import com.kevinpostal.fiberirc.ui.components.Separator
-import com.kevinpostal.fiberirc.ui.components.TextButton
-import com.kevinpostal.fiberirc.ui.components.glass
-import com.kevinpostal.fiberirc.ui.settings.ErrorDialog
-import com.kevinpostal.fiberirc.ui.settings.SettingsMessage
-import com.kevinpostal.fiberirc.ui.settings.SettingsRow
-import com.kevinpostal.fiberirc.ui.settings.SwipeActionRow
-import com.kevinpostal.fiberirc.ui.settings.rememberAlertState
-import com.kevinpostal.fiberirc.ui.theme.Corners
+import coil3.compose.AsyncImage
+import com.kevinpostal.fiberirc.data.media.*
+import com.kevinpostal.fiberirc.ui.components.*
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Rows per page of File Uploads / Text Snippets. */
+internal fun copyMedia(context: Context, value: String, notice: String? = null) {
+    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("IRC Fiber", value))
+    if (notice != null) Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+}
+
+@Composable
+internal fun ConfirmMediaDelete(name: String, cancel: () -> Unit, confirm: () -> Unit) {
+    AlertDialog(onDismissRequest = cancel, title = { Text("Delete $name?") },
+        text = { AlertMessage("This can’t be undone.") },
+        dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = confirm, destructive = true) { Text("Yup, trash it") } })
+}
+
+@Composable
+internal fun PageControls(offset: Int, total: Int, size: Int, go: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        TextButton(enabled = offset > 0, onClick = { go((offset - size).coerceAtLeast(0)) }) { Text("Previous") }
+        Text(if (total == 0) "0" else "${offset + 1}–${minOf(offset + size, total)} of $total")
+        TextButton(enabled = offset + size < total, onClick = { go(offset + size) }) { Text("Next") }
+    }
+}
+
+private val filters = mapOf("all" to "ALL", "video" to "Video", "image" to "Images", "text" to "Text Snippets")
 private const val PAGE_SIZE = 25
 
-/**
- * A newest-first list loaded [PAGE_SIZE] at a time as it scrolls (the shared paging of `UploadsViewController` /
- * `SnippetsViewController`): the next page unless one is loading, one failed, or all are in.
- */
-@Stable
-internal class PagedList<T>(
-    private val scope: CoroutineScope,
-    private val id: (T) -> String,
-    private val fetch: suspend (offset: Int, limit: Int) -> Result<MediaPage<T>>,
-) {
-    val items = mutableStateListOf<T>()
-    var total by mutableStateOf(0)
-        private set
-    var loading by mutableStateOf(false)
-        private set
-    var error by mutableStateOf<String?>(null)
-        private set
-    var loadedOnce by mutableStateOf(false)
-        private set
-
-    fun loadMore() {
-        if (loading || error != null || (items.isNotEmpty() && items.size >= total)) return
-        loading = true
-        val offset = items.size
-        scope.launch {
-            fetch(offset, PAGE_SIZE)
-                .onSuccess { page ->
-                    if (offset == items.size) {
-                        total = page.total
-                        items.addAll(page.items)
-                        if (page.items.isEmpty()) total = items.size
-                    }
-                }
-                .onFailure { error = it.message ?: it.javaClass.simpleName }
-            loadedOnce = true
-            loading = false
-        }
-    }
-
-    fun remove(item: T) {
-        val i = items.indexOfFirst { id(it) == id(item) }
-        if (i >= 0) {
-            items.removeAt(i)
-            total = maxOf(0, total - 1)
-        }
-    }
-
-    /** What shows behind the list: "Loading…", the empty text, the error, or nothing. */
-    fun message(empty: String): String? = when {
-        items.isNotEmpty() -> null
-        error != null -> error
-        !loadedOnce -> "Loading…"
-        else -> empty
-    }
-}
-
-/** "Mar 3, 2026, 2:05 PM" for a server timestamp (Unix ms). */
-internal fun mediaDate(ms: Long): String =
-    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-        .withZone(ZoneId.systemDefault())
-        .format(Instant.ofEpochMilli(ms))
-
-
-/**
- * Each row of a paged list, with a hairline between rows; reaching the last five loads the next page. [items] is
- * what's shown (a filtered view of [list]'s items, or all of them).
- */
-internal fun <T> LazyListScope.pagedRows(
-    list: PagedList<T>,
-    key: (T) -> String,
-    items: List<T> = list.items,
-    row: @Composable (T) -> Unit,
-) {
-    itemsIndexed(items, key = { _, it -> key(it) }) { index, item ->
-        LaunchedEffect(index, items.size) { if (index >= items.size - 5) list.loadMore() }
-        val top = if (index == 0) 26.dp else 0.dp
-        val bottom = if (index == items.lastIndex) 26.dp else 0.dp
-        Column(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom))) {
-            if (index > 0) Separator(start = Grid.margin, end = Grid.margin)
-            row(item)
-        }
-    }
-}
-
-/** [pagedRows] for a grid: each cell of [items] (shown from [list]); reaching the last five loads the next page. */
-internal fun <T> LazyGridScope.pagedGridItems(
-    list: PagedList<T>,
-    key: (T) -> String,
-    items: List<T> = list.items,
-    cell: @Composable (T, Int) -> Unit,
-) {
-    itemsIndexed(items, key = { _, it -> key(it) }) { index, item ->
-        LaunchedEffect(index, items.size) { if (index >= items.size - 5) list.loadMore() }
-        cell(item, index)
-    }
-}
-
-private enum class UploadsMode { Grid, List }
-
-/**
- * File Uploads (the upload sheet; ports `UploadsViewController`): the account's uploads, newest first, 25 at a time
- * as you scroll, as a 3-column thumbnail grid (default) or rows with size and date. Chips filter by type (loading
- * more pages until a page's worth match or all are in). A tap previews the upload (Share and Delete there); a long
- * press starts selecting, then taps toggle and Delete (N) deletes them one by one. In the list, swipe to delete.
- */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun UploadsScreen(media: MediaApi, onBack: () -> Unit) {
+internal fun UploadsScreen(media: MediaApi, onBack: () -> Unit, insert: (String) -> Boolean, initialText: Boolean) {
     val c = LocalFiberIrcColors.current
-    val context = LocalContext.current
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
-    val alert = rememberAlertState()
-    val list = remember { PagedList<Upload>(scope, { it.id }) { o, l -> media.uploads(o, l) } }
-    var mode by remember { mutableStateOf(UploadsMode.Grid) }
-    var filter by remember { mutableStateOf<UploadCategory?>(null) }
-    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var type by remember { mutableStateOf(if (initialText) "text" else "all") }
+    var query by remember { mutableStateOf("") }
+    var offset by remember { mutableIntStateOf(0) }
+    var page by remember { mutableStateOf<LibraryPage?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var grid by remember { mutableStateOf(true) }
+    var selection by remember { mutableStateOf(emptySet<LibraryItem>()) }
     var deleting by remember { mutableStateOf(false) }
-    var previewUpload by remember { mutableStateOf<Upload?>(null) }
-    val filtered by remember(filter) { derivedStateOf { list.items.filter { filter == null || it.category() == filter } } }
-    LaunchedEffect(Unit) { list.loadMore() }
-    // A narrow filter over the pages in so far may match few: keep loading until a page's worth match or all are in.
-    LaunchedEffect(filter, list.items.size, list.total, list.loading, list.error) {
-        if (filter != null && filtered.size < PAGE_SIZE && !list.loading && list.error == null && list.items.size < list.total) {
-            list.loadMore()
-        }
+    var inspect by remember { mutableStateOf<LibraryItem?>(null) }
+    val removing = remember { mutableStateListOf<LibraryItem>() }
+    LaunchedEffect(type, query, offset, refresh) {
+        selection = emptySet(); page = null; error = null
+        if (query.isNotEmpty()) delay(250)
+        media.library.page(type, query, offset, PAGE_SIZE).onSuccess {
+            if (offset > 0 && it.entries.isEmpty()) offset -= PAGE_SIZE else page = it
+        }.onFailure { error = it.message ?: "Couldn't load uploads" }
     }
-
-    val selecting = selected.isNotEmpty()
-    fun toggle(upload: Upload) {
-        selected = if (upload.id in selected) selected - upload.id else selected + upload.id
-    }
-    fun tap(upload: Upload) {
-        if (selecting) toggle(upload) else previewUpload = upload
-    }
-    fun deleteOne(upload: Upload, onDone: () -> Unit) {
+    fun remove(items: Collection<LibraryItem>) {
+        selection = emptySet()
+        removing.addAll(items)
         scope.launch {
-            media.deleteUpload(upload.id)
-                .onSuccess {
-                    list.remove(upload)
-                    selected = selected - upload.id
-                    onDone()
-                }
-                .onFailure { alert.show("Couldn't delete ${upload.name}", it) }
-        }
-    }
-    fun deleteSelected() {
-        val targets = list.items.filter { it.id in selected }
-        deleting = true
-        scope.launch {
-            var failures = 0
-            var lastError: String? = null
-            for (upload in targets) {
-                media.deleteUpload(upload.id)
-                    .onSuccess { list.remove(upload) }
-                    .onFailure {
-                        failures++
-                        lastError = it.message ?: it.javaClass.simpleName
-                    }
+            val deleted = mutableSetOf<LibraryItem>()
+            for (item in items) {
+                val result = if (item.paste) media.deletePastebin(item.id) else media.deleteUpload(item.id)
+                result.onSuccess { deleted += item }.onFailure { error = "Couldn't delete ${item.name}: ${it.message}" }
             }
-            selected = emptySet()
-            deleting = false
-            if (failures > 0) alert.show("Couldn't delete $failures of ${targets.size} file(s)", lastError)
+            removing.removeAll(items.toSet())
+            if (deleted.size == items.size) refresh++ else page = page?.let { current ->
+                current.copy(entries = current.entries.filterNot { it in deleted }, total = current.total - deleted.size)
+            }
         }
     }
-
-    BackHandler(onBack = { if (selecting) selected = emptySet() else onBack() })
     Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
-        NavBar(
-            title = "File Uploads",
-            leading = {
-                if (selecting) NavCloseButton({ selected = emptySet() })
-            },
-            trailing = {
-                if (selecting) {
-                    TextButton(destructive = true, onClick = ::deleteSelected, enabled = !deleting) {
-                        Text("Delete (${selected.size})")
-                    }
-                } else {
-                    NavDoneButton(onBack)
-                }
-            },
-            titleContent = {
-                Row(Modifier.glass(Corners.capsule).padding(Grid.unit)) {
-                    for (option in UploadsMode.entries) {
-                        val active = option == mode
-                        val tint = if (active) c.onAccent else c.heading
-                        Row(
-                            Modifier.clip(Corners.capsule)
-                                .then(if (active) Modifier.background(c.accent) else Modifier)
-                                .clickable(role = Role.Tab) { mode = option }
-                                .semantics { this.selected = active }
-                                .padding(horizontal = Grid.margin, vertical = Grid.gutter),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(Grid.unit),
-                        ) {
-                            Icon(
-                                if (option == UploadsMode.Grid) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.List,
-                                contentDescription = null,
-                                tint = tint,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(option.name, color = tint, fontSize = 15.sp, maxLines = 1)
-                        }
-                    }
-                }
-            },
-        )
-        UploadFilterChips(filter, onSelect = { filter = it })
-        Box(Modifier.weight(1f).fillMaxSize()) {
-            if (filtered.isNotEmpty()) {
-                when (mode) {
-                    UploadsMode.Grid -> LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        modifier = Modifier.fillMaxSize().testTag("uploadsGrid"),
-                        contentPadding = PaddingValues(Grid.margin),
-                        horizontalArrangement = Arrangement.spacedBy(Grid.gutter),
-                        verticalArrangement = Arrangement.spacedBy(Grid.gutter),
-                    ) {
-                        pagedGridItems(list, { it.id }, filtered) { upload, _ ->
-                            UploadTile(
-                                upload = upload,
-                                selected = upload.id in selected,
-                                selecting = selecting,
-                                density = density,
-                                onClick = { tap(upload) },
-                                onLongClick = { toggle(upload) },
-                            )
-                        }
-                    }
-                    UploadsMode.List -> LazyColumn(
-                        modifier = Modifier.fillMaxSize().testTag("uploadsList"),
-                        contentPadding = PaddingValues(start = Grid.margin, end = Grid.margin, bottom = Grid.section),
-                    ) {
-                        pagedRows(list, { it.id }, filtered) { upload ->
-                            SwipeActionRow(
-                                label = "Delete",
-                                color = c.offlineError,
-                                enabled = !selecting,
-                                onSwipe = { deleteOne(upload) {} },
-                            ) {
-                                SettingsRow(
-                                    title = upload.name,
-                                    modifier = Modifier
-                                        .background(c.groupedCell)
-                                        .combinedClickable(onClick = { tap(upload) }, onLongClick = { toggle(upload) }),
-                                    subtitle = "${Formatter.formatFileSize(context, upload.size)} · ${mediaDate(upload.createdAt)}",
-                                    leading = { UploadThumbnail(upload, density) },
-                                    trailing = if (selecting) {
-                                        {
-                                            val on = upload.id in selected
-                                            Icon(
-                                                if (on) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                                                contentDescription = if (on) "Selected" else "Not selected",
-                                                tint = if (on) c.accent else c.textTertiary,
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                )
+        NavBar("File Uploads", leading = { NavCloseButton(onBack, label = "Close") }, trailing = {
+            if (selection.isEmpty()) NavTextButton(if (grid) "List" else "Grid", { grid = !grid })
+            else NavTextButton("Delete (${selection.size})", { deleting = true })
+        })
+        OutlinedTextField(query, { query = it; offset = 0 }, Modifier.padding(horizontal = Grid.margin).fillMaxWidth(),
+            placeholder = { Text("Search filenames") }, singleLine = true,
+            trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = ""; offset = 0 }) { Text("Clear search") } })
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            for ((filter, label) in filters) TextButton(enabled = filter != type, onClick = { offset = 0; type = filter }) {
+                Text(label + (page?.counts?.get(filter)?.let { " ($it)" } ?: ""))
+            }
+        }
+        error?.let { Text(it, Modifier.padding(Grid.gutter), color = c.offlineError); TextButton(onClick = { refresh++ }) { Text("Retry") } }
+        val current = page
+        if (current == null && error == null) CircularProgressIndicator(Modifier.size(24.dp))
+        if (current != null) {
+            if (current.total == 0) Text(if (query.isEmpty()) "No uploads here yet." else "No matching files.", Modifier.padding(Grid.margin))
+            LazyVerticalGrid(if (grid) GridCells.Adaptive(148.dp) else GridCells.Fixed(1), Modifier.weight(1f),
+                contentPadding = PaddingValues(Grid.gutter), horizontalArrangement = Arrangement.spacedBy(Grid.gutter)) {
+                items(current.entries.filterNot { it in removing }, key = { it.kind + it.id }) { item ->
+                    val selected = item in selection
+                    val name = item.name.ifBlank { Snippet.DEFAULT_NAME }
+                    val url = if (item.local) item.url?.let { localUpload(media.siteBase, it) } else null
+                    val thumb = if (url == null) null else item.thumbUrl?.let { localUpload(media.siteBase, it) }
+                    fun toggle() { selection = if (selected) selection - item else selection + item }
+                    fun tap() { if (selection.isNotEmpty()) toggle() else inspect = item }
+                    Column {
+                        if (grid && url != null && !item.text) {
+                            UploadTile(Upload(item.id, thumb ?: url, name, item.mimeType, item.size, "", "", item.createdAt),
+                                selected, selection.isNotEmpty(), density, ::tap, ::toggle)
+                        } else {
+                            Column(Modifier.fillMaxWidth().background(if (selected) c.fillStrong else c.panel)
+                                .combinedClickable(onClick = ::tap, onLongClick = ::toggle)
+                                .semantics { contentDescription = name }.padding(Grid.gutter)) {
+                                if (thumb != null) {
+                                    AsyncImage(thumb, null, Modifier.fillMaxWidth().height(90.dp))
+                                } else if (url == null && item.category == "image") {
+                                    Text("Preview unavailable", color = c.textSecondary)
+                                }
+                                Text(name, color = c.heading, maxLines = 2)
+                                var summary by remember(item) { mutableStateOf<TextSummary?>(null) }
+                                if (item.text && !item.paste && url != null && item.excerpt == null) {
+                                    LaunchedEffect(item) { summary = media.library.summary(item.id).getOrNull() }
+                                }
+                                (item.lines ?: summary?.lines)?.let { Text("$it lines", color = c.textSecondary) }
+                                (item.excerpt ?: summary?.excerpt)?.let { Text(it, color = c.textSecondary, maxLines = 4) }
                             }
                         }
+                        TextButton(onClick = { remove(listOf(item)) }, destructive = true) { Text("DEL") }
                     }
                 }
             }
-            emptyMessage(list, filter, filtered.isEmpty())?.let { SettingsMessage(it) }
+            PageControls(offset, current.total, PAGE_SIZE) { offset = it }
         }
     }
-
-    previewUpload?.let { upload ->
-        val close = { previewUpload = null }
-        if (upload.category() == UploadCategory.Image) {
-            ImageViewerScreen(upload.url, upload.url, media, onClose = close, onDelete = { deleteOne(upload, close) })
-        } else {
-            UploadPreviewScreen(upload, onClose = close, onDelete = { deleteOne(upload, close) })
-        }
-    }
-    ErrorDialog(alert)
-}
-
-/**
- * What shows behind the uploads when [filter] matches none of them: the unfiltered list's message, "Loading…" while
- * more pages may still match, the load error, or the filter's empty text.
- */
-private fun emptyMessage(list: PagedList<Upload>, filter: UploadCategory?, empty: Boolean): String? = when {
-    !empty -> null
-    filter == null || list.items.isEmpty() -> list.message("No uploads yet.")
-    list.error != null -> list.error
-    list.loading || list.items.size < list.total -> "Loading…"
-    else -> "No ${filter.name.lowercase()}s yet."
-}
-
-/** A list row's leading thumbnail: [UploadPreview] in a [Grid.leadingColumn] box. */
-@Composable
-private fun UploadThumbnail(upload: Upload, density: Float) {
-    val side = Grid.leadingColumn
-    Box(Modifier.size(side).clip(RoundedCornerShape(MediaPreviewRadius))) {
-        UploadPreview(upload, FiberImageLoader.maxPixel(side.value, density), side)
+    if (deleting) ConfirmMediaDelete("${selection.size} items", { deleting = false }) { deleting = false; remove(selection) }
+    inspect?.let { item ->
+        UploadPreviewScreen(media, item, onClose = { inspect = null }, changed = { refresh++ },
+            insert = { if (insert(it)) { inspect = null; onBack(); true } else false })
     }
 }
-
-/** The share sheet for a link. */
-internal fun shareLink(url: String): Intent =
-    Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)

@@ -90,13 +90,15 @@ class SessionActions(
         api.beforeCredentialLoss()
         unregisterPush()
         api.deleteAccount().onFailure { return Result.failure(it) }
+        var purged = true
         if (service != null) {
-            runCatching { service.deleteLocalStateForDeletedAccount() }
-                .onFailure { Log.e(TAG, "local encryption state not removed after account deletion", it) }
-            if (userId != null) forgetDrafts(service.apiOrigin, userId)
+            purged = runCatching { service.deleteLocalStateForDeletedAccount() }
+                .onFailure { Log.e(TAG, "local encryption state not removed after account deletion", it) }.isSuccess
+            if (userId != null && forgetDrafts(service.apiOrigin, userId).isFailure) purged = false
         }
-        forgetAccount(service, userId)
-        showLogin("Your account was deleted.")
+        if (!forgetAccount(service, userId)) purged = false
+        showLogin(if (purged) "Your account was deleted." else
+            "Account deleted. Some local encryption data could not be removed. Clear this app’s storage in Android settings.")
         return Result.success(Unit)
     }
 
@@ -105,12 +107,13 @@ class SessionActions(
             .onFailure { Log.e(TAG, "pending encrypted drafts not removed", it) }
     }
 
-    private suspend fun forgetAccount(service: E2eeService?, userId: String?) {
-        if (service != null && userId != null) {
-            withContext(Dispatchers.IO) { runCatching { E2eePolicySnapshots.remove(context, service.apiOrigin, userId) } }
+    private suspend fun forgetAccount(service: E2eeService?, userId: String?): Boolean {
+        val removed = service == null || userId == null || withContext(Dispatchers.IO) {
+            runCatching { E2eePolicySnapshots.remove(context, service.apiOrigin, userId) }.isSuccess
         }
         stores.resetAccount()
         ConversationShortcuts.clearAll(context)
+        return removed
     }
 
     private companion object {

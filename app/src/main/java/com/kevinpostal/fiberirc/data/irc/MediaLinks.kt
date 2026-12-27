@@ -8,6 +8,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** Reserve worst-case nick!user@host, PRIVMSG framing and tag margin, as in the shared converter. */
+internal fun IrcClient.artLineBudget(target: String): Int =
+    ((isupport["LINELEN"]?.toIntOrNull()?.takeIf { it > 0 } ?: 512) - 135 - target.toByteArray().size).coerceAtLeast(80)
+
 /**
  * An inline preview under a chat line: an image, a YouTube thumbnail, a text snippet or an uploaded file (ports
  * `MediaItem`, `ios/UI/Media/MediaLinks.swift:4-9`). [url] is the link the preview stands for — the image, the
@@ -19,6 +23,8 @@ sealed class MediaItem {
 
     data class Image(override val url: String) : MediaItem()
     data class YouTube(val id: String, override val url: String) : MediaItem()
+    data class Klipy(val slug: String, override val url: String) : MediaItem()
+    data class Post(val id: String, override val url: String) : MediaItem()
     data class Paste(val id: String, override val url: String) : MediaItem()
     data class File(override val url: String, val name: String) : MediaItem()
 }
@@ -107,6 +113,18 @@ object MediaLinks {
         val https = c.copy(scheme = "https", host = host)
         val id = youtubeId(https)
         if (id != null) return MediaItem.YouTube(id, youtubeWatchUrl(id, youtubeStart(https)))
+        if (host == "klipy.com" || host == "www.klipy.com") {
+            Pattern.klipy.matchEntire(https.rawPath)?.let {
+                val slug = it.groupValues[1].lowercase()
+                return MediaItem.Klipy(slug, "https://klipy.com/gifs/$slug")
+            }
+        }
+        if (host.removePrefix("www.").removePrefix("mobile.") in setOf("x.com", "twitter.com")) {
+            Pattern.post.matchEntire(https.rawPath)?.let {
+                val post = it.groupValues[1]
+                return MediaItem.Post(post, "https://x.com/i/web/status/$post")
+            }
+        }
         return imageUrl(https)?.let { MediaItem.Image(it) }
     }
 
@@ -151,6 +169,9 @@ object MediaLinks {
     private fun siteItem(c: Parts, site: Site): MediaItem? {
         val path = c.rawPath
         val query = c.rawQuery
+        captures(Pattern.rawPaste, path)?.firstOrNull()?.let { id ->
+            return MediaItem.Paste(id, MediaUrls.pasteUrl(id, site.base))
+        }
         if ((path.isEmpty() || path == "/") && query != null) {
             val encoded = captures(Pattern.pasteQuery, query)?.get(0)
             val id = encoded?.let { percentDecode(it) }
@@ -303,6 +324,9 @@ object MediaLinks {
         val otherScheme = Regex("""^[a-z][a-z0-9+.-]*:(?!\d)""", RegexOption.IGNORE_CASE)
         val looseAscii = Regex("""[ |{}^"<>`]""")
         val pasteQuery = Regex("""^/pastebin=([^&]+)""")
+        val rawPaste = Regex("""^/api/pastebins/([a-zA-Z0-9_-]{8,128})/raw$""")
+        val klipy = Regex("""/gifs/([a-z0-9][a-z0-9-]{0,127})/?""", RegexOption.IGNORE_CASE)
+        val post = Regex("""/(?:[a-zA-Z0-9_]{1,15}|i/web)/status(?:es)?/([0-9]{1,19})(?:/.*)?""", RegexOption.IGNORE_CASE)
         val imageExtension = Regex("""\.(?:jpe?g|gif|png|webp)$""", RegexOption.IGNORE_CASE)
         val dropboxHost = Regex("""^(?:www\.)?dropbox\.com$""")
         val dropboxPath = Regex("""^/s/([^/&]+)/([^/&]+)/?$""")
@@ -464,20 +488,24 @@ object InlineMedia {
      * (`<site>/uploads/…`) and Inline Pastes, and whether media may load on this network ([network]: Embed Using
      * Mobile Data, or the network isn't metered).
      */
-    data class Policy(val images: Boolean, val files: Boolean, val pastes: Boolean, val network: Boolean) {
+    data class Policy(val images: Boolean, val files: Boolean, val pastes: Boolean, val network: Boolean,
+                      val videos: Boolean = images, val social: Boolean = images) {
         fun allows(item: MediaItem, siteBase: String): Boolean {
             if (!network) return false
             return when (item) {
                 is MediaItem.Image -> if (isUpload(item.url, siteBase)) files else images
-                is MediaItem.YouTube -> images
+                is MediaItem.YouTube -> videos
+                is MediaItem.Klipy -> images
+                is MediaItem.Post -> social
                 is MediaItem.Paste -> pastes
                 is MediaItem.File -> files
             }
         }
 
         companion object {
-            fun of(images: Boolean, files: Boolean, pastes: Boolean, embedOnCellular: Boolean, pathExpensive: Boolean) =
-                Policy(images, files, pastes, embedOnCellular || !pathExpensive)
+            fun of(images: Boolean, files: Boolean, pastes: Boolean, embedOnCellular: Boolean, pathExpensive: Boolean,
+                   videos: Boolean = images, social: Boolean = images) =
+                Policy(images, files, pastes, embedOnCellular || !pathExpensive, videos, social)
         }
     }
 
@@ -519,7 +547,7 @@ object InlineMedia {
         is MediaItem.Image -> if (isSite(item.url, siteBase)) item.url else MediaUrls.imageProxyUrl(item.url, siteBase)
         is MediaItem.YouTube -> MediaUrls.imageProxyUrl(youtubeThumbnail(item.id), siteBase)
         is MediaItem.Paste -> MediaUrls.pasteRawUrl(item.id, siteBase)
-        is MediaItem.File -> null
+        is MediaItem.File, is MediaItem.Post, is MediaItem.Klipy -> null
     }
 
     /**
@@ -541,7 +569,7 @@ object InlineMedia {
             1 -> "Text snippet · 1 line"
             else -> "Text snippet · $pasteLines lines"
         }
-        is MediaItem.File -> null
+        is MediaItem.File, is MediaItem.Post, is MediaItem.Klipy -> null
     }
 
     /**

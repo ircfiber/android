@@ -92,7 +92,7 @@ data class LoginUiState(
  * The connections to start arrive on [session]; the host shows the shell and calls [sessionShown].
  */
 class LoginViewModel(
-    private val api: SiteApi,
+    internal val api: SiteApi,
     private val stores: AccountStores,
     private val deviceSettings: DeviceSettingsStore,
     private val deviceId: () -> String,
@@ -144,6 +144,23 @@ class LoginViewModel(
     fun setPassword(value: String) = _state.update { it.copy(password = value) }
 
     fun setEmail(value: String) = _state.update { it.copy(email = value) }
+
+    internal fun acceptInvite(action: com.kevinpostal.fiberirc.ui.shell.AccountLink, email: String, password: String) {
+        if (_state.value.busy || _state.value.mode != LoginMode.SIGN_IN) return
+        setBusy(true)
+        show("Creating account…")
+        viewModelScope.launch {
+            try {
+                invalidateSignupWork(cancelPost = true).forEach { it.cancelAndJoin() }
+                api.acceptInvite(action.token, email, password).fold(onSuccess = { me ->
+                    com.kevinpostal.fiberirc.ui.shell.AppRouter.pendingAccount.compareAndSet(action, null)
+                    connect(me)
+                }, onFailure = {
+                    show(if (it is java.io.IOException) "The server didn’t answer. Try signing in before using the invitation again." else describe(it), error = true)
+                })
+            } finally { setBusy(false) }
+        }
+    }
 
     fun signIn() {
         val s = _state.value
@@ -259,6 +276,8 @@ class LoginViewModel(
             show("Username, email and password are required", error = true)
             return
         }
+        if (p.length < 8) { show("Password must be at least 8 characters", error = true); return }
+        if (!e.contains('@') || e.any(Char::isWhitespace)) { show("Enter a valid email address", error = true); return }
         val stale = invalidateSignupWork(cancelPost = false)
         val gen = signupGeneration
         setBusy(true)

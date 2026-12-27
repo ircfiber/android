@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries>
+        <intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>
+    </queries>
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -15,7 +19,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" tools:replace="android:maxSdkVersion" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <!-- Voice rooms and calls publish the front camera when the room allows it; screen share is view-only. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- Image viewer Save to Photos / Save to Camera Roll on API 26-28 only; API 29+ MediaStore needs none. -->
@@ -37,7 +41,8 @@
             android:name=".data.voice.VoiceConnectionService"
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
-        <service android:name="io.livekit.android.room.track.screencapture.ScreenCaptureService" tools:node="remove" />
+        <service android:name="io.livekit.android.room.track.screencapture.ScreenCaptureService"
+            android:exported="false" android:foregroundServiceType="mediaProjection" />
         <!-- Firebase starts by hand (data/push/Firebase.kt) only when fiberirc.fcmApiKey is set (M12). -->
         <meta-data
             android:name="firebase_messaging_auto_init_enabled"
@@ -48,6 +53,7 @@
             android:value="false" />
         <activity
             android:name=".MainActivity"
+            android:supportsPictureInPicture="true"
             android:exported="true"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
@@ -84,13 +90,17 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="ircfiber.com" android:pathPrefix="/irc" />
+                <data android:path="/" />
+                <data android:path="/invite" />
+                <data android:path="/unsubscribe" />
+                <data android:path="/notifications/unsubscribe" />
             </intent-filter>
             <!-- Sharing shortcuts (Direct Share, M13/M14): <share-target> → ui.share.ShareTargetActivity. -->
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
-        <!-- System share sheet target (M13): one file and/or text to a channel or conversation. -->
+        <!-- System share sheet: attachments and/or text to a channel or conversation. -->
         <activity
             android:name=".ui.share.ShareTargetActivity"
             android:exported="true"
@@ -107,7 +117,6 @@
                 <data android:mimeType="video/*" />
                 <data android:mimeType="*/*" />
             </intent-filter>
-            <!-- Only the first attachment is sent (iOS takes at most one file). -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />

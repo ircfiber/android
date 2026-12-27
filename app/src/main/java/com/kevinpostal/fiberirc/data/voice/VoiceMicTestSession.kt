@@ -21,7 +21,7 @@ internal class VoiceMicTestSession(
         level(0f)
         job = scope.launch {
             try {
-                withTimeout(10_000) {
+                withTimeout(30_000) {
                     while (isActive && capture === input) {
                         val value = input.readLevel()
                         if (capture !== input) break
@@ -30,7 +30,7 @@ internal class VoiceMicTestSession(
                     }
                 }
             } catch (_: TimeoutCancellationException) {
-                // A test always has a fixed ten-second lifetime.
+                // Never leave the local monitor running unattended.
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { failed(e) }
             finally { if (capture === input) stop() }

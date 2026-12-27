@@ -74,7 +74,9 @@
     <string name="voice_microphone_follows_route">The microphone follows the audio route. Choose a wired or Bluetooth headset above to use its microphone.</string>
     <string name="voice_test_microphone">Test microphone</string>
     <string name="voice_test_stop">Stop microphone test</string>
-    <string name="voice_test_duration">Listening for 10 seconds. Nothing is published or played back.</string>
+    <string name="voice_test_duration">Testing locally for 30 seconds. Nothing is published.</string>
+    <string name="voice_stop_camera">Stop video</string>
+    <string name="voice_stop_screen">Stop screen share</string>
     <string name="voice_test_join">Join a room to test your microphone</string>
     <string name="voice_test_mute">Mute your microphone before testing</string>
     <string name="voice_test_undeafen">Undeafen before testing your microphone</string>

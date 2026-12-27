@@ -17,6 +17,12 @@ import com.kevinpostal.fiberirc.data.api.IrcAccountStatus
 import com.kevinpostal.fiberirc.data.api.Me
 import com.kevinpostal.fiberirc.data.api.SessionBootstrap
 import com.kevinpostal.fiberirc.data.api.SiteApi
+import com.kevinpostal.fiberirc.data.api.SignInMethods
+import com.kevinpostal.fiberirc.data.api.AuthProvider
+import com.kevinpostal.fiberirc.data.api.SignInMethod
+import com.kevinpostal.fiberirc.data.api.SiteApiError
+import com.kevinpostal.fiberirc.data.api.signInMethods
+import com.kevinpostal.fiberirc.ui.shell.SessionActions
 import com.kevinpostal.fiberirc.data.api.decodeAs
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.async
@@ -31,7 +37,7 @@ private enum class IrcRow { ACCOUNT, PASSWORD, SERVER, STATUS, RETRY }
  * registration failed). Calls GET /api/me, GET /api/me/irc-account, POST /api/me/irc-account/retry.
  */
 @Composable
-fun AccountScreen(api: SiteApi, onChangePassword: () -> Unit, onBack: () -> Unit) {
+fun AccountScreen(api: SiteApi, actions: SessionActions, onChangePassword: () -> Unit, onSessions: () -> Unit, onBack: () -> Unit) {
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -41,12 +47,42 @@ fun AccountScreen(api: SiteApi, onChangePassword: () -> Unit, onBack: () -> Unit
     var showsPassword by remember { mutableStateOf(false) }
     var retrying by remember { mutableStateOf(false) }
     var passwordMenu by remember { mutableStateOf(false) }
+    var methods by remember { mutableStateOf<SignInMethods?>(null) }
+    var providers by remember { mutableStateOf<List<AuthProvider>>(emptyList()) }
+    var pending by remember { mutableStateOf<SignInMethod?>(null) }
+    var updating by remember { mutableStateOf(false) }
+    var refresh by remember { mutableStateOf(0) }
+    var editingProfile by remember { mutableStateOf(false) }
+    var avatar by remember { mutableStateOf(false) }
+    if (avatar) AvatarSettings(api) { avatar = false }
+    var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var confirmation by remember { mutableStateOf<Confirmation?>(null) }
+    val alerts = rememberAlertState()
 
-    LaunchedEffect(Unit) {
+    fun unlink(method: SignInMethod) {
+        if (updating) return
+        updating = true
+        scope.launch {
+            api.deletePath(listOf("api", "me", "sign-in-methods", method.ref)).fold(onSuccess = {
+                methods = methods?.let { old -> old.copy(methods = old.methods.filterNot { it.ref == method.ref }) }
+                refresh++
+            }, onFailure = { if (it == SiteApiError.ReauthRequired) pending = method else alerts.show("Method not unlinked", it) })
+            updating = false
+        }
+    }
+    pending?.let { method -> methods?.let { linked ->
+        AccountProof(api, linked, onCancel = { pending = null }, onConfirmed = { pending = null; unlink(method) })
+    } }
+    LaunchedEffect(refresh) {
         coroutineScope {
+            val available = async { api.authProviders() }
             val account = async { api.me() }
             val nickserv = async { api.ircAccount().decodeAs(IrcAccount.serializer()) }
-            account.await().onSuccess { me = it }
+            val linked = async { api.signInMethods() }
+            account.await().onSuccess { me = it }.onFailure { alerts.show("Couldn’t load account", it) }
+            linked.await().onSuccess { methods = it }.onFailure { alerts.show("Couldn’t load sign-in methods", it) }
+            available.await().onSuccess { providers = it }.onFailure { alerts.show("Couldn’t load providers", it) }
             nickserv.await().fold(onSuccess = { irc = it; ircError = null }, onFailure = { ircError = it })
         }
     }
@@ -75,20 +111,53 @@ fun AccountScreen(api: SiteApi, onChangePassword: () -> Unit, onBack: () -> Unit
         }
     }
 
-    SettingsScaffold(title = "Account", onBack = onBack) {
+    val allowance = historyAllowance(me?.historyPlan)
+    SettingsScaffold(title = appLabel("Account"), onBack = onBack) {
         settingsSection(
             key = "profile",
             header = "Profile",
             rows = listOf(
-                { SettingsRow("Username", value = me?.username ?: "…") },
+                { SettingsRow("Username", value = me?.username ?: "…", onClick = if (me != null) ({ renaming = true }) else null, trailing = { Chevron() }) },
+                { SettingsRow("Edit profile", onClick = if (me != null) ({ editingProfile = true }) else null, trailing = { Chevron() }) },
+                { SettingsRow("Profile picture", subtitle = "Change avatar or reuse a saved picture", onClick = { avatar = true }, trailing = { Chevron() }) },
                 { SettingsRow("Email", value = me?.let { m -> m.email.ifEmpty { "None" } } ?: "…") },
             ),
         )
-        settingsSection(
-            key = "password",
-            header = "Password",
-            rows = listOf { SettingsRow("Change Password", onClick = onChangePassword, trailing = { Chevron() }) },
-        )
+        if (allowance != null && me != null) settingsSection(key = "allowance", rows = listOf({
+            SettingsRow("Chat history allowance", subtitle = allowance)
+        }))
+        settingsSection(key = "password", header = "Sign-in methods", rows = listOf<@Composable () -> Unit>(
+            { SettingsRow(if (methods?.hasPassword == false) "Set a password" else "Change Password", onClick = onChangePassword, trailing = { Chevron() }) },
+            { SettingsRow("Review sessions", onClick = onSessions, trailing = { Chevron() }) },
+        ) + methods?.methods.orEmpty().map { method ->
+            @Composable {
+                val canRemove = methods?.hasPassword == true || (methods?.methods?.size ?: 0) > 1
+                SettingsRow(method.label, subtitle = method.history(), value = if (canRemove) "Unlink" else "Only sign-in method",
+                    onClick = if (!canRemove || updating) null else ({
+                        confirmation = Confirmation("Unlink ${method.label}?", "${method.display} will no longer sign you in.", "Unlink") { unlink(method) }
+                    }))
+            }
+        } + providers.filter { provider -> methods?.methods?.none { it.provider == provider.name } == true && provider.name != "apple" }.map { provider ->
+            @Composable {
+                SettingsRow(provider.label, subtitle = "Not linked", value = "Link", onClick = {
+                    confirmation = Confirmation("Link ${provider.label}?", "In the browser, check that you’re signed in as ${me?.username.orEmpty()}, then choose Link next to ${provider.label}. Return here and refresh sign-in methods.", "Open Account") {
+                        openWebAccount(context, api)
+                    }
+                })
+            }
+        })
+        item { SettingsRow("Refresh sign-in methods", onClick = if (updating) null else ({ refresh++ })) }
+        settingsSection(key = "delete", rows = listOf({
+            SettingsRow("Delete Account…", titleColor = c.error, onClick = if (deleting) null else ({
+                confirmation = deleteConfirmation {
+                    deleting = true
+                    scope.launch {
+                        actions.deleteAccount().onFailure { alerts.show("Account not deleted", it) }
+                        deleting = false
+                    }
+                }
+            }))
+        }))
         settingsSection(
             key = "irc",
             header = "IRC Account",
@@ -133,4 +202,14 @@ fun AccountScreen(api: SiteApi, onChangePassword: () -> Unit, onBack: () -> Unit
             },
         )
     }
+    me?.let { account ->
+        if (editingProfile) EditProfile(api, account, { editingProfile = false }) {
+            me = it; editingProfile = false; alerts.show("Profile saved", "Your profile has been updated.")
+        }
+        if (renaming) RenameAccount(api, account, { renaming = false }) { updated, notice ->
+            me = updated; renaming = false; alerts.show("Username", notice)
+        }
+    }
+    ConfirmDialog(confirmation) { confirmation = null }
+    ErrorDialog(alerts)
 }

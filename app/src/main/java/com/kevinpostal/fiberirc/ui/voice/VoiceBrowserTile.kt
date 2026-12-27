@@ -103,7 +103,7 @@ private const val TYPE_KEEP = 500
  * picture: the bot is never named or opened like a person.
  */
 @Composable
-internal fun VoiceBrowserTile(owner: VoiceRoomOwner, sessionId: String, browser: VoiceBrowserState?, modifier: Modifier = Modifier) {
+internal fun VoiceBrowserTile(owner: VoiceRoomOwner, sessionId: String, browser: VoiceBrowserState?, modifier: Modifier = Modifier, controls: Boolean = true) {
     val c = LocalFiberIrcColors.current
     val shape = RoundedCornerShape(12.dp)
     val label = browser?.let { stringResource(R.string.voice_browser_tile, it.starterUsername) }.orEmpty()
@@ -130,7 +130,7 @@ internal fun VoiceBrowserTile(owner: VoiceRoomOwner, sessionId: String, browser:
             .testTag("voiceTile.$sessionId.screen")
             .then(if (browser != null) Modifier.semantics { contentDescription = label } else Modifier),
     ) {
-        val steering = browser != null && browser.canControl && browser.running && maxWidth >= BROWSER_CONTROLS_MIN_WIDTH
+        val steering = controls && browser != null && browser.botSessionId == sessionId && browser.canControl && browser.running && maxWidth >= BROWSER_CONTROLS_MIN_WIDTH
         val send: (JsonObject) -> Unit = owner::queueBrowser
         val typing = remember { FocusRequester() }
         val keyboard = LocalSoftwareKeyboardController.current
@@ -148,6 +148,7 @@ internal fun VoiceBrowserTile(owner: VoiceRoomOwner, sessionId: String, browser:
                 if (steering) BrowserTypeField(typing, send)
             }
             if (steering && this@BoxWithConstraints.maxHeight >= Grid.tapTarget + BROWSER_PAGE_MIN_HEIGHT) {
+                if (browser != null) BrowserAddress(owner, browser, send)
                 BrowserBar(
                     label,
                     send,

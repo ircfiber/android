@@ -209,6 +209,10 @@ class BufferActionCallbacks(
     val onSendFeedback: () -> Unit = {},
     val onSignOut: () -> Unit = {},
     val onEncryption: () -> Unit = {},
+    val onClearBacklog: (() -> Unit)? = null,
+    val onCopyChannel: (() -> Unit)? = null,
+    val onVersions: (() -> Unit)? = null,
+    val onMembers: (() -> Unit)? = null,
 ) {
     fun perform(item: BufferActionItem) = when (item) {
         BufferActionItem.PIN -> onPin()
@@ -260,7 +264,7 @@ fun BufferActionSheet(
     fun Rows(items: List<BufferActionItem>) {
         for (item in items.asReversed()) {
             DropdownMenuItem(
-                text = { Text(item.title) },
+                text = { Text(if (context.kind == IrcBufferKind.QUERY && item == BufferActionItem.ARCHIVE) "Close conversation" else item.title) },
                 onClick = {
                     onDismissRequest()
                     callbacks.perform(item)
@@ -285,6 +289,14 @@ fun BufferActionSheet(
             )
             MenuSeparator()
             Rows(groups.common)
+            @Composable fun extra(title: String, action: (() -> Unit)?) {
+                if (action != null) DropdownMenuItem(text = { Text(title) }, onClick = { onDismissRequest(); action() })
+            }
+            extra("Show members", callbacks.onMembers)
+            extra("Copy channel name", callbacks.onCopyChannel)
+            extra("Request client versions…", callbacks.onVersions)
+            extra("Clear backlog…", callbacks.onClearBacklog)
+            if (context.kind == IrcBufferKind.CHANNEL && context.joined) extra("Delete…", callbacks.onDelete)
             return@DropdownMenu
         }
         Rows(groups.last)

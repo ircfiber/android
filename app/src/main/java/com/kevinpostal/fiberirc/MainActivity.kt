@@ -15,6 +15,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -40,6 +43,39 @@ import kotlinx.coroutines.launch
  */
 class MainActivity : ComponentActivity() {
     private val deps: Deps get() = (application as FiberIrcApp).deps
+    private var talkKey: Int? = null
+    internal val voicePip = androidx.compose.runtime.mutableStateOf(false)
+    internal var pipSource: com.kevinpostal.fiberirc.data.voice.VideoTileKey? = null
+
+    override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
+        voicePip.value = inPictureInPictureMode
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) { talkKey = null; deps.voice.releaseTalk(true) }
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode == talkKey) {
+            if (event.action == android.view.KeyEvent.ACTION_UP) { talkKey = null; deps.voice.releaseTalk(event.isCanceled) }
+            return true
+        }
+        // Never intercept typing, activated controls, modified keys, or key repeats.
+        if (super.dispatchKeyEvent(event)) return true
+        val state = deps.voice.state.value
+        if (!hasWindowFocus() || !state.media.pushToTalk || state.muted || event.repeatCount != 0 ||
+            !event.hasNoModifiers() || event.action != android.view.KeyEvent.ACTION_DOWN ||
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.isAcceptingText == true) return false
+        val wanted = when (state.media.key) {
+            "V" -> android.view.KeyEvent.KEYCODE_V
+            "B" -> android.view.KeyEvent.KEYCODE_B
+            else -> android.view.KeyEvent.KEYCODE_SPACE
+        }
+        if (event.keyCode != wanted) return false
+        talkKey = wanted; deps.voice.pressTalk(); return true
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,7 +87,12 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) AppRouter.handle(intent)
         handleCallExtras(intent)
         if (intent.getBooleanExtra(com.kevinpostal.fiberirc.data.voice.VoiceConnectionService.OPEN_AUDIO, false)) deps.voice.openAudio()
-        setContent { FiberIrcRoot(deps) }
+        setContent {
+            androidx.compose.foundation.layout.Box {
+                FiberIrcRoot(deps)
+                if (voicePip.value) com.kevinpostal.fiberirc.ui.voice.VoicePip(deps.voice, pipSource)
+            }
+        }
     }
 
     /**
@@ -73,6 +114,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        (deps.session.value as? IrcSessionState.Session)?.manager?.e2ee?.activityNow()
+    }
+
     override fun onResume() {
         super.onResume()
         deps.resumeIrcConnections()
@@ -91,6 +137,27 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun FiberIrcRoot(deps: Deps) {
+    val language by deps.accountSettings.language.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val system = LocalConfiguration.current
+    val resources = remember(language, system, context) {
+        val tag = language.ifBlank {
+            (0 until system.locales.size()).firstNotNullOfOrNull { i ->
+                val locale = system.locales[i]
+                val code = if (locale.language == "pt") "pt-BR" else if (locale.language == "in") "id" else locale.language
+                code.takeIf { it.isNotBlank() && it in com.kevinpostal.fiberirc.data.prefs.AccountSettingsStore.languages }
+            } ?: "en"
+        }
+        val config = android.content.res.Configuration(system).apply { setLocale(java.util.Locale.forLanguageTag(tag)) }
+        context.createConfigurationContext(config).resources
+    }
+    CompositionLocalProvider(LocalResources provides resources, LocalConfiguration provides resources.configuration) {
+        SessionRoot(deps)
+    }
+}
+
+@Composable
+private fun SessionRoot(deps: Deps) {
     val appearance by deps.displaySettings.appearance.collectAsStateWithLifecycle()
     val state by deps.session.collectAsStateWithLifecycle()
     FiberIrcTheme(appearance = appearance) {
@@ -107,6 +174,9 @@ private fun FiberIrcRoot(deps: Deps) {
                     }
                     SessionHost(deps, screen.manager, actions)
                 }
+            }
+            com.kevinpostal.fiberirc.ui.shell.SubscriptionAction(deps.api, state is IrcSessionState.Session) {
+                deps.api.me().onSuccess { deps.notificationPolicy.load(it) }
             }
             UpdateNoticeHost(deps.appUpdates, deps.playUpdateFlow)
         }

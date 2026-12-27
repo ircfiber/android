@@ -87,6 +87,7 @@ fun SettingsScaffold(
     refreshing: Boolean? = null,
     onRefresh: () -> Unit = {},
     message: String? = null,
+    listState: androidx.compose.foundation.lazy.LazyListState? = null,
     content: LazyListScope.() -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -95,6 +96,7 @@ fun SettingsScaffold(
         val list: @Composable () -> Unit = {
             Box(Modifier.fillMaxSize()) {
                 LazyColumn(
+                    state = listState ?: androidx.compose.foundation.lazy.rememberLazyListState(),
                     modifier = Modifier.fillMaxSize().imePadding(),
                     contentPadding = PaddingValues(
                         start = Grid.margin,

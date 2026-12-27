@@ -36,7 +36,29 @@ data class NetworkInfo(
     val connectedAtMs: Long? = null,
     /** Our own `nick!user@host` on that connection as others see it; absent until the site knows it. */
     val ownPrefix: String? = null,
+    val services: NetworkServices? = null,
+    val autoJoinDelaySeconds: Int = 0,
+    val operUsername: String? = null,
+    val routing: JsonObject? = null,
+    val iconUrl: String? = null,
+    val avatarUrl: String? = null,
+    val disconnectReason: String? = null,
+    val failType: String? = null,
 )
+
+@Serializable
+data class ServicePin(val nick: String = "", val ident: String = "", val host: String = "")
+
+@Serializable
+data class NetworkServices(
+    val provider: String = "disabled",
+    val server: String = "",
+    val pins: Map<String, ServicePin> = emptyMap(),
+) {
+    fun trusted(key: String): ServicePin? = pins[key]?.takeIf {
+        provider != "disabled" && server.isNotBlank() && it.nick.isNotBlank() && it.ident.isNotBlank() && it.host.isNotBlank()
+    }
+}
 
 /** GET /api/networks. */
 suspend fun SiteApi.networks(): Result<List<NetworkInfo>> =

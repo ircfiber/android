@@ -44,12 +44,13 @@ import kotlin.math.roundToInt
 
 /** `VoiceParticipantsListViewController`: who is in the room and what their microphone is doing. */
 @Composable
-internal fun VoiceParticipantsScreen(owner: VoiceRoomOwner, roomId: String, onOpen: (VoiceParticipant) -> Unit, onBack: () -> Unit) {
+internal fun VoiceParticipantsScreen(owner: VoiceRoomOwner, roomId: String, onOpen: (VoiceParticipant) -> Unit, onBack: () -> Unit,
+                                     client: com.kevinpostal.fiberirc.data.irc.IrcClient?, baseUrl: String) {
     BackHandler(onBack = onBack)
     val state by owner.state.collectAsState()
     val c = LocalFiberIrcColors.current
     val room = state.snapshot?.rooms?.firstOrNull { it.id == roomId }
-    val people = room?.humans().orEmpty()
+    val people = room?.participants.orEmpty()
     Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
         NavBar(stringResource(R.string.voice_participants), leading = { NavBackButton(onBack) })
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = LocalBottomBarInset.current)) {
@@ -58,11 +59,10 @@ internal fun VoiceParticipantsScreen(owner: VoiceRoomOwner, roomId: String, onOp
             }
             items(people, key = { it.sessionId }) { person ->
                 val speaking = person.sessionId in state.speakers
-                // Your own row has a page only when you may moderate yourself.
-                val opens = person.sessionId != state.session?.id || room?.canModerate == true
+                val opens = person.accountId != owner.accountId && (!person.bot || room?.canModerate == true)
                 Column(Modifier.background(c.groupedCell)) {
                     SettingsRow(
-                        title = person.username,
+                        title = person.username + if (person.bot) " · Bot" else "",
                         modifier = Modifier.testTag("voiceParticipant.${person.accountId}"),
                         subtitle = stringResource(
                             when {
@@ -90,18 +90,27 @@ internal fun VoiceParticipantsScreen(owner: VoiceRoomOwner, roomId: String, onOp
                     Separator(start = Grid.margin)
                 }
             }
+            if (room != null && client != null) item { ChannelInvites(room, client, baseUrl, owner) }
         }
     }
 }
 
 /** `VoiceParticipantVolumeViewController`: how loud one participant plays here, and moderating them. */
 @Composable
-internal fun VoiceParticipantScreen(owner: VoiceRoomOwner, roomId: String, person: VoiceParticipant, onBack: () -> Unit) {
+internal fun VoiceParticipantScreen(owner: VoiceRoomOwner, roomId: String, person: VoiceParticipant, onBack: () -> Unit,
+                                    message: ((VoiceParticipant) -> Unit)?) {
     val state by owner.state.collectAsState()
     val session = state.session
     var moderating by remember { mutableStateOf(false) }
     VoicePage(person.username, onBack) {
-        if (session?.ownedByThisClient == true && session.roomId == roomId && state.phase == "connected" && person.sessionId != session.id) {
+        if (person.accountId == owner.accountId) return@VoicePage
+        if (!person.bot && message != null && person.username.isNotBlank()) LinkButton("Message "+person.username) { message(person) }
+        if (!person.bot && session?.ownedByThisClient == true && session.roomId == roomId && state.phase == "connected" && person.sessionId != session.id) {
+            val muted = person.accountId in state.media.mutedAccounts
+            LinkButton(if (muted) "Unmute for me" else "Mute for me") {
+                val set = state.media.mutedAccounts
+                owner.updateMedia(state.media.copy(mutedAccounts = if (muted) set - person.accountId else set + person.accountId))
+            }
             val gain = state.participantVolumes[person.accountId] ?: 1f
             val description = stringResource(R.string.voice_participant_volume)
             Text("${(gain * 100).roundToInt()}%", color = LocalFiberIrcColors.current.textPrimary, style = MaterialTheme.typography.bodyLarge)

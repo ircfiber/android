@@ -103,10 +103,13 @@ fun LoginScreen(
     onSession: (SessionStart) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    InviteDialog(viewModel, state)
     val session by viewModel.session.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     var moreOpen by remember { mutableStateOf(false) }
+    var fund by remember { mutableStateOf(false) }
+    if (fund) com.kevinpostal.fiberirc.ui.shell.FundDialog(viewModel.api, signedIn = false) { fund = false }
     val c = LocalFiberIrcColors.current
 
     LaunchedEffect(session) {
@@ -253,6 +256,7 @@ fun LoginScreen(
                                     Text("Continue with GitHub")
                                 }
                             }
+                            TextButton(onClick = { fund = true }, enabled = enabled) { Text("Community fund") }
                             if (state.otherProviders.isNotEmpty()) {
                                 TextButton(
                                     onClick = { if (!state.busy) moreOpen = true },
@@ -325,7 +329,7 @@ fun LoginScreen(
             title = { Text("Community Guidelines") },
             text = {
                 AlertMessage(
-                    "IRC Fiber has zero tolerance for objectionable content and abusive users. By continuing you " +
+                    "This device asks once before opening chat. Cancel signs you out. IRC Fiber has zero tolerance for objectionable content and abusive users. By continuing you " +
                         "agree to the Terms of Use. Long-press any message, or tap a member, to report or block.",
                 )
             },

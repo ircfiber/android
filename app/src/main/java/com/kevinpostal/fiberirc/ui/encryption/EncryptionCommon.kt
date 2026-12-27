@@ -197,7 +197,7 @@ fun UnlockDialog(service: E2eeService, onDismiss: () -> Unit) {
  * [PageSheet] with its own bar and Save.
  */
 @Composable
-fun AudienceSheet(service: E2eeService, networkId: String, buffer: IrcBuffer, ownNick: String, revision: Long, onDismiss: () -> Unit) {
+fun AudienceSheet(service: E2eeService, api: com.kevinpostal.fiberirc.data.api.SiteApi, networkId: String, buffer: IrcBuffer, ownNick: String, revision: Long, onDismiss: () -> Unit) {
     val c = LocalFiberIrcColors.current
     val scope = rememberCoroutineScope()
     var audience by remember { mutableStateOf<E2eeAudience?>(null) }
@@ -218,9 +218,20 @@ fun AudienceSheet(service: E2eeService, networkId: String, buffer: IrcBuffer, ow
         buffer.members.filter { !it.nick.equals(ownNick, ignoreCase = true) && !it.account.equals(self, ignoreCase = true) }
     }
     val a = audience
-    val accounts = members.map { it.account }.filter { it.isNotEmpty() && it != "*" }
+    var query by remember { mutableStateOf("") }
+    val state by service.state.collectAsState()
+    val ready = remember(networkId, buffer) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val candidates = members.map { it.account.lowercase() }.filter { it.isNotBlank() && it != "*" }.distinct()
+    val trusted = (state as? E2eeServiceState.Running)?.status?.ktAlarm == false
+    LaunchedEffect(candidates, trusted) {
+        ready.keys.retainAll(candidates.toSet())
+        if (!trusted) ready.clear() else for (account in candidates) {
+            if (account !in ready) ready[account] = com.kevinpostal.fiberirc.ui.shell.readyReader(api, account)
+        }
+    }
+    val accounts = candidates.filter { trusted && ready[it] == true }
     val readers = if (a == null) emptySet() else E2eeAudience.readers(accounts, a, self)
-    val total = maxOf(members.size + 1, readers.size)
+    val total = members.size + 1
     val nobody = a != null && a.mode == E2eeAudience.Mode.ONLY && readers.size <= 1
 
     fun save() {
@@ -228,6 +239,10 @@ fun AudienceSheet(service: E2eeService, networkId: String, buffer: IrcBuffer, ow
         saving = true
         scope.launch {
             try {
+                check((service.state.value as? E2eeServiceState.Running)?.status?.ktAlarm == false &&
+                    chosen.accounts.all { account -> ready[account] == true && buffer.members.any { it.account.equals(account, true) } }) {
+                    "A selected account is no longer ready. Check the selection."
+                }
                 service.setAudience(networkId, buffer.name, if (chosen.mode == E2eeAudience.Mode.EVERYONE) E2eeAudience.EVERYONE else chosen)
                 onDismiss()
             } catch (e: CancellationException) {
@@ -257,12 +272,17 @@ fun AudienceSheet(service: E2eeService, networkId: String, buffer: IrcBuffer, ow
                 )
                 return@Column
             }
+            androidx.compose.material3.OutlinedTextField(query, { query = it }, singleLine = true,
+                label = { Text("Search nick or account") }, modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin))
+            Text("${readers.size} of $total can read · ${accounts.size} verified accounts", Modifier.padding(Grid.margin), color = c.textSecondary)
             LazyColumn(Modifier.fillMaxSize()) {
                 item(key = "modes") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = Grid.margin)) {
                         for (mode in E2eeAudience.Mode.entries) {
                             Row(
-                                Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).clickable { audience = current.copy(mode = mode) },
+                                Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).clickable {
+                                    if (mode != current.mode) audience = E2eeAudience(mode, emptyList())
+                                },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(mode.title, color = c.chatText, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
@@ -272,7 +292,15 @@ fun AudienceSheet(service: E2eeService, networkId: String, buffer: IrcBuffer, ow
                         }
                     }
                 }
-                if (current.mode != E2eeAudience.Mode.EVERYONE) {
+                if (current.mode == E2eeAudience.Mode.EVERYONE) {
+                    items(members.filter { it.nick.contains(query, true) || it.account.contains(query, true) }, key = { it.nick }) { member ->
+                        val verified = member.account.lowercase() in accounts
+                        Text("${member.nick} · ${if (verified) "Ready" else "Not verified"}", color = c.chatText,
+                            modifier = Modifier.fillMaxWidth().clickable(enabled = verified && ready.size == candidates.size) {
+                                audience = E2eeAudience(E2eeAudience.Mode.ONLY, accounts - member.account.lowercase())
+                            }.padding(Grid.margin))
+                    }
+                } else {
                     item(key = "membersHeader") {
                         Text(
                             if (current.mode == E2eeAudience.Mode.ONLY) "Only These Accounts" else "Everyone Except",
@@ -281,8 +309,8 @@ fun AudienceSheet(service: E2eeService, networkId: String, buffer: IrcBuffer, ow
                             modifier = Modifier.padding(start = Grid.margin, end = Grid.margin, top = Grid.section, bottom = Grid.gutter),
                         )
                     }
-                    items(members, key = { it.nick }) { m ->
-                        val account = m.account.lowercase().takeIf { it.isNotEmpty() && it != "*" }
+                    items(members.filter { it.nick.contains(query, true) || it.account.contains(query, true) }, key = { it.nick }) { m ->
+                        val account = m.account.lowercase().takeIf { it in accounts }
                         val checked = account != null && account in current.accounts
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).clickable(enabled = account != null) {
@@ -302,7 +330,7 @@ fun AudienceSheet(service: E2eeService, networkId: String, buffer: IrcBuffer, ow
                             Column(Modifier.weight(1f)) {
                                 Text(m.nick, color = c.chatText)
                                 Text(
-                                    account ?: "not on ircfiber — can't read encrypted messages",
+                                    account ?: "No verified encryption device",
                                     color = c.textSecondary,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
@@ -314,7 +342,7 @@ fun AudienceSheet(service: E2eeService, networkId: String, buffer: IrcBuffer, ow
                 item(key = "footer") {
                     Column(Modifier.fillMaxWidth().padding(Grid.margin)) {
                         Text(
-                            if (nobody) "No one selected can read this" else "$total can read",
+                            if (nobody) "No one selected can read this" else "${readers.size} of $total can read",
                             color = if (nobody) c.error else c.textSecondary,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.testTag("audienceCount"),

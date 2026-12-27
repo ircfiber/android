@@ -34,6 +34,10 @@ data class NetworkForm(
     val commands: String = "",
     val storedTLS: String? = null,
     val storedSASL: String? = null,
+    val delay: String = "0",
+    val operUsername: String = "",
+    val operPassword: String = "",
+    val routing: JsonObject? = null,
 ) {
     /** Why the form can't be saved yet (the web's wording), null when it can. */
     val validationError: String?
@@ -41,6 +45,9 @@ data class NetworkForm(
             if (host.trim().isEmpty() || nick.trim().isEmpty()) return "Please provide a hostname and nickname"
             val p = port.trim().toIntOrNull()
             if (p == null || p !in 1..65535) return "Port must be a number from 1 to 65535"
+            if ((delay.toIntOrNull() ?: -1) !in 0..300) return "Auto-join delay must be 0–300 seconds"
+            if (operPassword.isNotBlank() && operUsername.isBlank()) return "Enter an Oper username"
+            if (host.any { it.isWhitespace() || it in "/?#@" }) return "Enter a valid IRC host"
             return null
         }
 
@@ -64,7 +71,10 @@ data class NetworkForm(
                 "nspass" to JsonPrimitive(nspass),
                 "autoJoinChannels" to JsonArray(channels(autoJoin).map(::JsonPrimitive)),
                 "commands" to JsonPrimitive(commands),
-            )
+                "autoJoinDelaySeconds" to JsonPrimitive(delay.toIntOrNull() ?: 0),
+                "operUsername" to JsonPrimitive(operUsername.trim()),
+                "operPassword" to JsonPrimitive(operPassword),
+            ) + (routing?.let { mapOf("routing" to it) } ?: emptyMap())
         }
 
     /** `POST /api/networks` body. */
@@ -73,7 +83,14 @@ data class NetworkForm(
     /** `PATCH /api/networks/<id>` body: the keys whose value differs from [original]'s. */
     fun changes(original: NetworkForm): JsonObject {
         val before = original.values
-        return JsonObject(values.filter { (k, v) -> before[k] != v })
+        return JsonObject(values.filter { (k, v) ->
+            when (k) {
+                "serverPass", "nspass", "commands" -> v != JsonPrimitive("") && before[k] != v
+                "saslPassword" -> sasl && saslPassword.isNotEmpty() && before[k] != v
+                "operUsername", "operPassword" -> operPassword.isNotEmpty()
+                else -> before[k] != v
+            }
+        })
     }
 
     companion object {
@@ -103,6 +120,9 @@ data class NetworkForm(
             nspass = n.nspass ?: "",
             autoJoin = (n.autoJoinChannels ?: emptyList()).joinToString(", "),
             commands = n.commands ?: "",
+            delay = n.autoJoinDelaySeconds.toString(),
+            operUsername = n.operUsername.orEmpty(),
+            routing = n.routing,
         )
 
         /** The channels of a comma- (or space-) separated list, each with a channel prefix (`#` added when it has none). */

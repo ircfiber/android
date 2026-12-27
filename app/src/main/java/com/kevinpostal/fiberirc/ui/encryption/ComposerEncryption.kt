@@ -88,6 +88,14 @@ fun rememberComposerEncryption(
     }
 }
 
+@Composable
+internal fun ConfirmPlaintext(target: String, cancel: () -> Unit, confirm: () -> Unit) {
+    androidx.compose.material3.AlertDialog(onDismissRequest = cancel, title = { Text("Turn off encryption?") },
+        text = { Text("Future messages to $target will be sent unencrypted until you turn encryption back on.") },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = cancel) { Text("Cancel") } },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = confirm) { Text("Turn off") } })
+}
+
 /** The lock button first in the composer row: off → turns encryption on; otherwise a menu of the buffer's options. */
 @Composable
 fun ComposerLockControl(enc: ComposerEncryption, onDetails: () -> Unit, onAudience: () -> Unit, onUnlock: () -> Unit, onError: (String) -> Unit) {
@@ -95,6 +103,8 @@ fun ComposerLockControl(enc: ComposerEncryption, onDetails: () -> Unit, onAudien
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     val lock = enc.lock
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var confirm by remember(enc.buffer) { mutableStateOf(false) }
 
     fun setLock(on: Boolean) = scope.launch {
         try {
@@ -106,6 +116,7 @@ fun ComposerLockControl(enc: ComposerEncryption, onDetails: () -> Unit, onAudien
         }
     }
 
+    if (confirm) ConfirmPlaintext(enc.buffer.name, { confirm = false }) { confirm = false; setLock(false) }
     val (label, tint) = when (lock) {
         ComposerLock.Off -> "Encryption off" to c.textSecondary
         ComposerLock.On -> "Encrypted" to c.submitGreen
@@ -132,7 +143,17 @@ fun ComposerLockControl(enc: ComposerEncryption, onDetails: () -> Unit, onAudien
             if (lock is ComposerLock.Pending && lock.cancellable) {
                 DropdownMenuItem(text = { Text("Cancel Encryption Setup") }, onClick = { menu = false; setLock(false) })
             } else if (lock != ComposerLock.Off) {
-                DropdownMenuItem(text = { Text("Turn Off Encryption") }, onClick = { menu = false; setLock(false) })
+                DropdownMenuItem(text = { Text(if (lock == ComposerLock.NoPeer) "Send unencrypted…" else "Turn Off Encryption") }, onClick = {
+                    menu = false; if (enc.channel || lock == ComposerLock.NoPeer) confirm = true else setLock(false)
+                })
+            }
+            if (!enc.channel && (lock == ComposerLock.NoPeer || lock is ComposerLock.Unavailable)) {
+                DropdownMenuItem(text = { Text("Retry discovery") }, onClick = { menu = false; setLock(true) })
+                DropdownMenuItem(text = { Text("Copy invite link") }, onClick = {
+                    menu = false
+                    com.kevinpostal.fiberirc.ui.actions.copyText(context, "Invite link", "${enc.service.apiOrigin}/?invite=${android.net.Uri.encode(enc.buffer.name)}")
+                })
+                DropdownMenuItem(text = { Text("Use OpenPGP interop…") }, onClick = { menu = false; onDetails() })
             }
             if (enc.channel && lock != ComposerLock.Off) {
                 DropdownMenuItem(text = { Text("Who Can Read…") }, onClick = { menu = false; onAudience() })

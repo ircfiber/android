@@ -25,6 +25,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kevinpostal.fiberirc.data.Deps
 import com.kevinpostal.fiberirc.data.api.NetworkInfo
+import com.kevinpostal.fiberirc.data.irc.artLineBudget
 import com.kevinpostal.fiberirc.data.irc.InlineMedia
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcClient
@@ -79,7 +80,7 @@ private sealed interface SessionRoute {
     class Reorder(val title: String, val items: List<Pair<String, String>>, val save: suspend (List<String>) -> Unit) :
         SessionRoute
     data class BanList(val client: IrcClient, val buffer: IrcBuffer) : SessionRoute
-    data class Search(val client: IrcClient, val buffer: IrcBuffer) : SessionRoute
+    data class Search(val client: IrcClient, val buffer: IrcBuffer, val initial: String = "") : SessionRoute
     data object BlockedUsers : SessionRoute
     data class ConversationEncryption(val client: IrcClient, val buffer: IrcBuffer) : SessionRoute
     data class Audio(val roomId: String? = null) : SessionRoute
@@ -100,14 +101,26 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
     val context = LocalContext.current
     val router = remember(manager) { HubRouter(context.getSharedPreferences(ShellController.PREFS_FILE, Context.MODE_PRIVATE)) }
     val routes = remember(manager) { mutableStateListOf<OpenRoute>() }
+    MessengerSounds(manager, deps)
     fun open(route: SessionRoute) {
         routes += OpenRoute(route, router.tab)
+    }
+    val pendingSettings by AppRouter.pendingSettings.collectAsState()
+    LaunchedEffect(pendingSettings) {
+        val requested = pendingSettings ?: return@LaunchedEffect
+        if (AppRouter.pendingSettings.compareAndSet(requested, null)) {
+            val start = if (requested == SettingsRoute.ENCRYPTION && sessionActions.e2ee == null) SettingsRoute.ROOT else requested
+            open(SessionRoute.Settings(start))
+        }
     }
     var viewer by remember(manager) { mutableStateOf<MediaTap.Viewer?>(null) }
 
     val navigation = remember(manager) {
         ShellNavigation(
             openSettings = { open(SessionRoute.Settings()) },
+            appearance = { open(SessionRoute.Settings(SettingsRoute.DISPLAY)) },
+            findSender = { client, buffer, nick -> open(SessionRoute.Search(client, buffer, "from:$nick")) },
+            messengerSettings = { open(SessionRoute.Settings(SettingsRoute.MESSENGER)) },
             openHighlightWords = { open(SessionRoute.Settings(SettingsRoute.HIGHLIGHTS)) },
             addNetwork = { prefill -> open(SessionRoute.Network(null, prefill)) },
             editNetwork = { info -> open(SessionRoute.Network(info, null)) },
@@ -136,7 +149,14 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
         if (voiceState.openAudio) { open(SessionRoute.Audio()); deps.voice.audioOpened() }
     }
     VoicePermissionHost(deps.voice)
-    CompositionLocalProvider(LocalVoiceOverlay provides {
+    val voiceLink = remember(manager, router) {
+        com.kevinpostal.fiberirc.ui.voice.VoiceChannel(manager) { id ->
+            router.select(HubTab.VOICE); router.push(HubRoute.Room(id))
+        }
+    }
+    com.kevinpostal.fiberirc.ui.voice.VoiceChannelLink(voiceLink, deps.voice, deps.apiBaseUrl)
+    CompositionLocalProvider(com.kevinpostal.fiberirc.ui.voice.LocalChannel provides voiceLink,
+        com.kevinpostal.fiberirc.ui.voice.LocalVoiceDeps provides deps, LocalVoiceOverlay provides {
         VoiceDock(
             deps.voice,
             calls = deps.callCenter,
@@ -166,11 +186,16 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
 
     val metered by remember(context) { MediaNetwork.get(context).isMetered }.collectAsState()
     val device by deps.deviceSettings.settings.collectAsState()
+    LaunchedEffect(manager, device.markAwayWhenInactive, device.awayAfterMinutes) {
+        manager.e2ee?.idlePolicy(device.markAwayWhenInactive, device.awayAfterMinutes)
+    }
     val mediaLinks = remember(manager) { LruCache<String, List<MediaItem>>(MEDIA_CACHE_SIZE) }
     // The site the session's API talks to: inline previews' image proxy, snippet text and "is this a site upload".
     val siteBase = deps.apiBaseUrl
     val scope = rememberCoroutineScope()
     val uploads = remember(manager) { Uploads(deps.media, scope) }
+    val player = remember(manager) { com.kevinpostal.fiberirc.ui.media.ChatPlayer() }
+    val mediaRoute by AppRouter.pendingMedia.collectAsState()
 
     val slots = ChatSlots(
         composer = { shown, thread ->
@@ -191,23 +216,42 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
         media = { client, buffer, line ->
             val links = mediaLinks.get(line.text) ?: MediaLinks.items(line.text, siteBase).also { mediaLinks.put(line.text, it) }
             val policy = InlineMedia.Policy.of(
-                images = controller.effective(BufferPrefsStore.Key.INLINE_IMAGES, client, buffer),
-                files = controller.effective(BufferPrefsStore.Key.INLINE_FILES, client, buffer),
-                pastes = controller.effective(BufferPrefsStore.Key.INLINE_PASTES, client, buffer),
+                images = device.embedExternalMedia && controller.effective(BufferPrefsStore.Key.INLINE_IMAGES, client, buffer),
+                files = device.embedUploads && controller.effective(BufferPrefsStore.Key.INLINE_FILES, client, buffer),
+                pastes = device.embedExternalMedia && device.embedPastes &&
+                    controller.effective(BufferPrefsStore.Key.INLINE_PASTES, client, buffer),
+                social = device.inlineTweets && controller.effective(BufferPrefsStore.Key.INLINE_SOCIAL, client, buffer),
                 embedOnCellular = device.embedOnCellular,
                 pathExpensive = metered,
+                videos = device.embedVideos && deps.bufferPrefs.value(BufferPrefsStore.Key.INLINE_IMAGES, client.settings.networkId, buffer.name) != false,
             )
-            InlineMedia.visible(links, siteBase, buffer.hiddenMedia, policy)
+            val visible = InlineMedia.visible(links, siteBase, buffer.hiddenMedia, policy)
+            if (device.embedExternalMedia) visible else visible.filterNot { it is MediaItem.Image }
         },
-        mediaContent = { _, row, textWidth ->
+        mediaContent = { shown, row, textWidth ->
+            val closed = LocalPreviewClosed.current
             InlineMediaCard(
                 item = row.item,
-                textWidth = textWidth,
+                rowKey = row.parent.id + row.item.url,
+                channel = shown.buffer.name,
+                postedAt = row.parent.time.toEpochMilli(),
+                autoplay = device.autoplayMedia,
+                inlineText = device.embedExternalMedia && device.embedPastes,
+                onClose = { shown.buffer.hiddenMedia.add(row.item.url); closed() },
+                onGo = {
+                    routes.clear()
+                    controller.show(shown.buffer, shown.client)
+                    controller.reveal(row.parent)
+                },
+                hideExternal = device.blurExternal,
+                textWidth = textWidth * when (device.previewSize) { "small" -> 0.55f; "medium" -> 0.82f; else -> 1f },
                 media = deps.media,
                 onOpen = { item ->
                     when (val tap = mediaTap(item, device.imagesInBrowser, siteBase)) {
                         is MediaTap.Viewer -> viewer = tap
-                        is MediaTap.Link -> LinkOpener.open(context, tap.url, device.openLinksInApp)
+                        is MediaTap.Link -> if (!AppRouter.openAccount(tap.url, siteBase) && !AppRouter.openMedia(tap.url, siteBase)) {
+                            LinkOpener.open(context, tap.url, device.openLinksInApp, device.removeTrackers)
+                        }
                     }
                 },
                 siteBase = siteBase,
@@ -223,6 +267,8 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
     // A screen opened from a sheet stays on it, so everything from the first sheet up is presented.
     val firstSheet = routes.indexOfFirst { it.route.isSheet }.let { if (it < 0) routes.size else it }
     val pushed = routes.subList(0, firstSheet).lastOrNull { it.tab == router.tab }
+    CompositionLocalProvider(com.kevinpostal.fiberirc.ui.media.LocalPlayer provides player) {
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
     HubScaffold(
         controller, deps.api, deps.accountStores, deps.deviceSettings, slots, deps.voice, siteBase, deps.push.pendingBadges,
         deps.people, deps.callCenter, router,
@@ -234,10 +280,27 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
         },
         onPopToRoot = { tab -> routes.removeAll { it.tab == tab && !it.route.isSheet } },
     )
+        com.kevinpostal.fiberirc.ui.media.PlayerOverlay(player)
+    }
+    }
+    com.kevinpostal.fiberirc.ui.media.TransferCenter(uploads)
+    val styleRoute by AppRouter.pendingStyle.collectAsState()
+    if (styleRoute) {
+        val target = remember { controller.current }
+        val seed = remember { target?.buffer?.draft.orEmpty().takeUnless { it.trimStart().startsWith('/') }.orEmpty() }
+        com.kevinpostal.fiberirc.ui.chat.style.StyleStudioSheet(deps.deviceSettings, seed,
+            target?.let { it.client.artLineBudget(it.buffer.name) } ?: 400) { AppRouter.pendingStyle.value = false }
+    }
+    mediaRoute?.let { route ->
+        key(route) { com.kevinpostal.fiberirc.ui.media.LinkedViewer(deps.media, route) { AppRouter.pendingMedia.compareAndSet(route, null) } }
+    }
     for (entry in routes.subList(firstSheet, routes.size).toList()) {
         key(entry) { PageSheet(onDismiss = { routes.remove(entry) }) { Screen(entry) } }
     }
     viewer?.let { v -> ImageViewerScreen(v.url, v.source, deps.media, onClose = { viewer = null }) }
+    if (routes.isEmpty() && viewer == null) GettingStarted(deps.api, deps.accountSettings.welcome,
+        onNetwork = { navigation.addNetwork(null) }, onVoice = { router.select(HubTab.VOICE) },
+        onEncryption = if (sessionActions.e2ee != null) ({ navigation.encryptionSettings() }) else null)
     EncryptionSessionHost(
         manager = manager,
         controller = controller,
@@ -276,6 +339,7 @@ private fun RouteScreen(
             }
         }
         is SessionRoute.Settings -> SettingsFlow(
+            manager = controller.manager,
             api = deps.api,
             baseUrl = deps.apiBaseUrl,
             accountSettings = deps.accountSettings,
@@ -283,6 +347,7 @@ private fun RouteScreen(
             displaySettings = deps.displaySettings,
             notificationPrefs = deps.notificationPrefs,
             notificationPolicy = deps.notificationPolicy,
+            bufferPrefs = deps.bufferPrefs,
             blockList = deps.blockList,
             sessionActions = sessionActions,
             appUpdates = deps.appUpdates,
@@ -295,6 +360,7 @@ private fun RouteScreen(
             onSaved = controller::networksChanged,
             onClose = pop,
             prefill = route.prefill,
+            client = route.info?.id?.let(controller.manager::client),
         )
         is SessionRoute.BrowseChannels -> ChannelListScreen(route.client, onClose = pop)
         is SessionRoute.Whois -> WhoisScreen(
@@ -307,10 +373,13 @@ private fun RouteScreen(
         is SessionRoute.ChannelInfo -> ChannelInfoScreen(
             route.client,
             route.buffer,
+            api = deps.api,
             onClose = pop,
             onOpenLink = { link ->
                 when (link) {
-                    is ChatLink.Url -> LinkOpener.open(context, link.url, deps.deviceSettings.settings.value.openLinksInApp)
+                    is ChatLink.Url -> if (!AppRouter.openStyle(link.url, deps.apiBaseUrl) && !AppRouter.openMedia(link.url, deps.apiBaseUrl)) deps.deviceSettings.settings.value.let {
+                        LinkOpener.open(context, link.url, it.openLinksInApp, it.removeTrackers)
+                    }
                     is ChatLink.Channel -> controller.open(BufferLink.Join(route.client.settings.networkId, link.name))
                 }
             },
@@ -318,6 +387,8 @@ private fun RouteScreen(
         is SessionRoute.Reorder -> ReorderScreen(route.title, route.items, onSave = route.save, onClose = pop)
         is SessionRoute.BanList -> ChannelModeListScreen(route.client, route.buffer, 'b', onBack = pop)
         is SessionRoute.Search -> BufferSearchScreen(
+            initial = route.initial,
+            api = deps.api,
             client = route.client,
             buffer = route.buffer,
             blockList = deps.blockList,
@@ -326,6 +397,11 @@ private fun RouteScreen(
             onSelect = { line ->
                 pop()
                 controller.reveal(line)
+            },
+            onLive = { name ->
+                val target = route.client.buffer(name)
+                if (target == null) controller.prompt = ShellPrompt.Error("Channel unavailable", "Join $name before returning to live chat.")
+                else { pop(); controller.show(target, route.client) }
             },
             onClose = pop,
         )

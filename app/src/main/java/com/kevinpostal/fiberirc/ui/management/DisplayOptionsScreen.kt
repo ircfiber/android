@@ -42,6 +42,9 @@ object DisplayOptions {
         BufferToggle("Collapse Joins, Parts, Quits", Key.EXPAND_JOIN_PART, inverted = true),
         BufferToggle("Collapse Replies", Key.REPLY_COLLAPSE),
         BufferToggle("Show Typing", Key.TYPING),
+        BufferToggle("Show away status", Key.SHOW_AWAY),
+        BufferToggle("Show avatars", Key.SHOW_AVATARS),
+        BufferToggle("Embed X / Twitter posts", Key.INLINE_SOCIAL),
         BufferToggle("Embed Uploaded Files", Key.INLINE_FILES),
         BufferToggle("Embed External Media", Key.INLINE_IMAGES),
         BufferToggle("Embed Text Snippets", Key.INLINE_PASTES),
@@ -109,6 +112,7 @@ fun DisplayOptionsScreen(
 
     fun effective(k: Key): Boolean {
         stored // recompose on any stored change
+        if (k == Key.SHOW_AVATARS) return bufferPrefs.value(k, networkId, buffer.name) ?: display.showUserIcons
         return bufferPrefs.effective(k, networkId, buffer.name, device, display.formatColors)
     }
 
@@ -136,6 +140,19 @@ fun DisplayOptionsScreen(
             ),
         )
         if (showBuffer) {
+            val previews = listOf(Key.INLINE_FILES, Key.INLINE_IMAGES, Key.INLINE_PASTES, Key.INLINE_SOCIAL)
+            settingsSection(key = "media-presets", header = "Media previews", rows = listOf({
+                val current = when {
+                    previews.all { bufferPrefs.value(it, networkId, buffer.name) == null } -> 0
+                    previews.all { bufferPrefs.value(it, networkId, buffer.name) == (it == Key.INLINE_FILES) } -> 1
+                    previews.all { bufferPrefs.value(it, networkId, buffer.name) == false } -> 2
+                    else -> -1
+                }
+                SegmentedControl(listOf("App default", "Uploads only", "Links only"), current, { choice ->
+                    if (choice == 0) save { bufferPrefs.setValues(previews.associate { it.wire to com.kevinpostal.fiberirc.data.api.BufferPrefValue.Inherit }, networkId, buffer.name) }
+                    else saveBuffer(previews.associateWith { choice == 1 && it == Key.INLINE_FILES })
+                }, Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter))
+            }))
             settingsSection(
                 key = "buffer",
                 header = if (buffer.kind == IrcBufferKind.CHANNEL) "This Channel" else "This Conversation",
@@ -151,12 +168,24 @@ fun DisplayOptionsScreen(
                 header = "Notifications",
                 rows = listOf(
                     {
+                        val parent = bufferPrefs.networkDefaults(networkId)
+                        val own = bufferPrefs.value(Key.MUTE, networkId, buffer.name) != null ||
+                            bufferPrefs.value(Key.NOTIFY_ALL, networkId, buffer.name) != null
+                        if (parent != null || own) com.kevinpostal.fiberirc.ui.settings.SettingsRow(
+                            if (parent == null) "Account default" else "Network default",
+                            subtitle = when (parent) { "all" -> "All messages"; "muted" -> "Muted"; else -> "Mentions only" },
+                            value = if (own) "Reset" else "In use",
+                            onClick = if (!own) null else ({ save { bufferPrefs.resetNotifications(networkId, buffer.name) } }),
+                        )
                         val current = DisplayOptions.Notifications.of(effective(Key.MUTE), effective(Key.NOTIFY_ALL))
                         val all = DisplayOptions.Notifications.entries
                         SegmentedControl(
                             all.map { it.title },
                             all.indexOf(current),
-                            { i -> saveBuffer(all[i].changes) },
+                            { i -> save {
+                                bufferPrefs.set(all[i].changes, networkId, buffer.name)
+                                if (all[i] == DisplayOptions.Notifications.MUTED) buffer.highlightCount = 0
+                            } },
                             modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter)
                                 .testTag("displayOptions.notifications"),
                         )

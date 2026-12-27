@@ -199,6 +199,34 @@ class E2eeService(
         },
     )
     private val events = E2eeEvents(httpClient, api.baseUrl, settingsDeviceId, EventsListener())
+    // The gateway attributes idle reports to the existing authenticated /ws connection, not an IRC nickname.
+    private var idleDelay = 0L
+    private var idleJob: Job? = null
+    private var sentIdle = false
+    private var lastInput = 0L
+
+    internal fun idlePolicy(enabled: Boolean, minutes: Int) {
+        idleDelay = if (enabled) minutes * 60_000L else 0L
+        activityNow()
+    }
+
+    internal fun activityNow() {
+        if (stopped) return
+        if (sentIdle) events.send("""{"cmd":"idle_away","idle":false}""")
+        sentIdle = false
+        lastInput = android.os.SystemClock.elapsedRealtime()
+        if (idleDelay == 0L) { idleJob?.cancel(); idleJob = null; return }
+        if (idleJob?.isActive == true) return
+        idleJob = scope.launch {
+            while (foreground.isForeground && !stopped && idleDelay > 0) {
+                val remaining = lastInput + idleDelay - android.os.SystemClock.elapsedRealtime()
+                if (remaining > 0) kotlinx.coroutines.delay(remaining) else {
+                    sentIdle = events.send("""{"cmd":"idle_away","idle":true}""")
+                    break
+                }
+            }
+        }
+    }
 
     private val _state = MutableStateFlow<E2eeServiceState>(E2eeServiceState.Idle)
     val state: StateFlow<E2eeServiceState> = _state.asStateFlow()
@@ -446,6 +474,7 @@ class E2eeService(
     @MainThread
     private fun onForeground() {
         backgroundDeferred = false
+        activityNow()
         if (stopped || sessionExpired) return
         // Whatever happened while away isn't reflected until a reconnect context commits: nothing is off till then.
         contextSettled = false
@@ -472,6 +501,9 @@ class E2eeService(
             backgroundDeferred = true
             return
         }
+        idleJob?.cancel()
+        idleJob = null
+        sentIdle = false
         events.stop()
         val rt = runtime ?: return
         contextChanged()
@@ -531,6 +563,9 @@ class E2eeService(
 
     private inner class EventsListener : E2eeEvents.Listener {
         override fun onOpen() {
+            if (idleDelay > 0 && android.os.SystemClock.elapsedRealtime() - lastInput >= idleDelay) {
+                sentIdle = events.send("""{"cmd":"idle_away","idle":true}""")
+            }
             // Pub/sub events since the last connection are lost: reconcile held groups, then resubmit rows.
             scheduleContext(0, reconnect = true, resubmit = true)
         }

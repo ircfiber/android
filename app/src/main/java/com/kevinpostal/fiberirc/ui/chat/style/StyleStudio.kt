@@ -43,6 +43,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -89,7 +93,7 @@ import kotlinx.coroutines.withContext
  * Text / Colour / Font / Gallery sections under a floating tab bar.
  */
 @Composable
-fun StyleStudioSheet(deviceSettings: DeviceSettingsStore, sampleText: String, onDismiss: () -> Unit) {
+fun StyleStudioSheet(deviceSettings: DeviceSettingsStore, sampleText: String, budget: Int = 400, onDismiss: () -> Unit) {
     val settings by deviceSettings.settings.collectAsState()
     val draft = remember(sampleText) {
         ComposeStyleDraft(sampleText, ComposeStyleDraft.seedFor(settings), settings.composeStyleRecents)
@@ -98,7 +102,7 @@ fun StyleStudioSheet(deviceSettings: DeviceSettingsStore, sampleText: String, on
         if (applied) deviceSettings.update { draft.computeApply(it) }
         onDismiss()
     }
-    PageSheet(onDismiss = draft::requestCancel, canDismiss = { !draft.isDirty }) { StudioBody(draft) }
+    PageSheet(onDismiss = draft::requestCancel, canDismiss = { !draft.isDirty }) { StudioBody(draft, budget) }
     if (draft.confirmingDiscard) {
         AlertDialog(
             onDismissRequest = { draft.confirmingDiscard = false },
@@ -117,10 +121,22 @@ fun StyleStudioSheet(deviceSettings: DeviceSettingsStore, sampleText: String, on
 }
 
 @Composable
-private fun StudioBody(draft: ComposeStyleDraft) {
+private fun StudioBody(draft: ComposeStyleDraft, budget: Int) {
     val c = LocalFiberIrcColors.current
     val searching = draft.searchQuery.trim { it.isWhitespace() }.isNotEmpty()
-    Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Column(Modifier.fillMaxSize().background(c.groupedBackground)
+        .onPreviewKeyEvent { e ->
+            when {
+                e.type != KeyEventType.KeyDown || draft.confirmingDiscard -> false
+                e.key == Key.Escape -> { draft.requestCancel(); true }
+                (e.isCtrlPressed || e.isMetaPressed) && (e.key == Key.Enter || e.key == Key.NumPadEnter) -> {
+                    draft.finish(true); true
+                }
+                else -> false
+            }
+        }.focusRequester(focus).focusable()) {
         NavBar(
             title = "Text Style",
             leading = { NavCloseButton(onClick = draft::requestCancel) },
@@ -142,7 +158,7 @@ private fun StudioBody(draft: ComposeStyleDraft) {
                 )
             },
         )
-        HeroPreview(draft)
+        HeroPreview(draft, budget)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -170,11 +186,11 @@ private fun StudioBody(draft: ComposeStyleDraft) {
 // region Hero preview
 
 @Composable
-private fun HeroPreview(draft: ComposeStyleDraft) {
+private fun HeroPreview(draft: ComposeStyleDraft, budget: Int) {
     val c = LocalFiberIrcColors.current
     var preview by remember { mutableStateOf(StylePreview(emptyList(), 0, 0)) }
-    LaunchedEffect(draft.style, draft.previewText) {
-        preview = withContext(Dispatchers.Default) { previewFor(draft.style, draft.previewText) }
+    LaunchedEffect(draft.style, draft.previewText, budget) {
+        preview = withContext(Dispatchers.Default) { previewFor(draft.style, draft.previewText, budget) }
     }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = Grid.margin).padding(top = 4.dp, bottom = 10.dp),
@@ -207,7 +223,7 @@ private fun HeroPreview(draft: ComposeStyleDraft) {
             )
             if (preview.over > 0) {
                 Text(
-                    " · ${preview.over} over 400 B, engine will wrap",
+                    " · ${preview.over} over $budget B · send as snippet",
                     color = Brand.amber,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,

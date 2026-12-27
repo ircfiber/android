@@ -23,7 +23,25 @@ data class LoginSession(
     val userAgent: String = "",
     val current: Boolean = false,
     val clientCount: Int = 0,
+    val newLocation: Boolean = false,
+    val geoCity: String = "",
+    val geoCountryCode: String = "",
+    val clients: List<LoginClient> = emptyList(),
 )
+
+@Serializable
+data class LoginClient(val ref: String, val connectedAt: Long, val clientIp: String, val userAgent: String, val current: Boolean = false)
+
+@Serializable
+data class Revocation(val revoked: Int = 1, val failed: Int = 0, val clientsDropped: Int? = null)
+
+@Serializable
+data class SignInMethod(val ref: String, val provider: String, val label: String, val display: String, val linkedAt: Long, val lastUsedAt: Long)
+
+@Serializable
+data class SignInMethods(val hasPassword: Boolean, val methods: List<SignInMethod> = emptyList())
+
+suspend fun SiteApi.signInMethods() = getJson("api/me/sign-in-methods").decodeAs(SignInMethods.serializer())
 
 /** GET /api/me/sessions answer; [now] is the server clock (ms). */
 @Serializable
@@ -67,6 +85,11 @@ data class MeDevice(
     val lastSeenAt: Long = 0,
     val push: PushStatus = PushStatus(),
     val bouncer: BouncerStatus? = null,
+    val kind: String = "app",
+    val name: String = "",
+    val autoName: String = "",
+    val current: Boolean = false,
+    val lastIp: String = "",
 ) {
     /** Push registration; `environment`/`bundleId`/`lastSeenAt` present when [on]. */
     @Serializable
@@ -81,7 +104,7 @@ data class MeDevice(
     data class BouncerStatus(val online: Boolean = false, val networks: List<NetworkStatus> = emptyList())
 
     @Serializable
-    data class NetworkStatus(val networkId: String, val networkName: String = "")
+    data class NetworkStatus(val networkId: String, val networkName: String = "", val cursor: Long = 0)
 }
 
 @Serializable
@@ -97,7 +120,14 @@ suspend fun SiteApi.loginSessions(): Result<LoginSessions> =
     getJson(ME + "sessions").decodeAs(LoginSessions.serializer())
 
 /** DELETE /api/me/sessions/<ref> — signs that login out (the server refuses the current one). */
-suspend fun SiteApi.revokeSession(ref: String): Result<Unit> = deletePath(ME + listOf("sessions", ref))
+suspend fun SiteApi.revokeSession(ref: String): Result<Revocation> {
+    require(ref.isNotBlank())
+    val result = request("DELETE", ME + listOf("sessions", ref))
+    return if (result.getOrNull() == JsonNull) Result.success(Revocation()) else result.decodeAs(Revocation.serializer())
+}
+
+suspend fun SiteApi.revokeOthers(): Result<Revocation> =
+    request("DELETE", ME + "sessions").decodeAs(Revocation.serializer())
 
 /** POST /api/me/password `{oldPassword,newPassword}` — the number of other sessions signed out. */
 suspend fun SiteApi.changePassword(current: String, new: String): Result<Int> =
@@ -119,7 +149,7 @@ suspend fun SiteApi.bouncerClients(): Result<BouncerClients> =
 suspend fun SiteApi.disconnectBouncerClient(sid: String): Result<Unit> =
     request("POST", ME + listOf("bouncer", "clients", sid, "disconnect")).map { }
 
-/** DELETE /api/me/bouncer/devices/<clientId> — forgets the device's replay cursors. */
+/** Forget the device's replay cursors and private views. Replay alone uses the separate /replay endpoint. */
 suspend fun SiteApi.resetBouncerDevice(clientId: String): Result<Unit> =
     deletePath(ME + listOf("bouncer", "devices", clientId))
 
@@ -191,6 +221,7 @@ suspend fun SiteApi.saveBouncerConfig(
     networkId: String? = null,
     channel: String? = null,
     clientId: String? = null,
+    module: String? = null,
 ): Result<BouncerConfig> =
     postJson(
         ME + listOf("bouncer", "config"),
@@ -199,6 +230,7 @@ suspend fun SiteApi.saveBouncerConfig(
             networkId?.let { put("networkId", it) }
             channel?.let { put("channel", it) }
             clientId?.let { put("clientId", it) }
+            module?.let { put("module", it) }
             put("expectedRevision", expectedRevision)
             putJsonObject("fields") { for ((k, v) in fields) put(k, v ?: JsonNull) }
         },

@@ -131,7 +131,8 @@ internal fun activityDetail(a: BouncerActivity, whenText: String): String =
  * GET+POST /api/me/bouncer/config (typed scope contract), GET+POST /api/me/bouncer/certificates.
  */
 @Composable
-fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
+fun BouncerScreen(api: SiteApi, onBack: () -> Unit, manager: com.kevinpostal.fiberirc.data.irc.IrcSessionManager? = null) {
+    var activityFilter by remember { mutableStateOf("IRC apps") }
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -222,13 +223,30 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
         "Disconnect This Client?", cl.clientId.ifEmpty { cl.nick }, "Disconnect", "Client not disconnected",
     ) { api.disconnectBouncerClient(cl.sid) }
 
-    fun reset(d: BouncerDevice) = confirm("Reset Backlog?", d.clientId, "Reset", "Device not reset") {
-        api.resetBouncerDevice(d.clientId)
+    fun replay(d: BouncerDevice) = confirm("Replay recent messages next connect?", d.clientId, "Replay", "Replay not requested") {
+        api.request("POST", listOf("api", "me", "bouncer", "devices", d.id, "replay"))
     }
 
+    fun passwordAccess(allow: Boolean) {
+        if (allow) { updateAccess(allowPasswordAuth = true); return }
+        val sessions = clients.filter { it.accessMethod == "password" }
+        confirm("Refuse login passwords?", "Disconnect password sessions: ${sessions.joinToString { clientName(it) }.ifEmpty { "none" }}. Certificate and app-token sessions stay connected.",
+            "Refuse and disconnect", "Access change incomplete") {
+            api.updateBouncerAccess(allowPasswordAuth = false).mapCatching {
+                val current = api.bouncerClients().getOrThrow().clients
+                for (session in current.filter { isExternal(it.kind) && it.accessMethod == "password" && sessions.any { old -> old.sid == it.sid } })
+                    api.disconnectBouncerClient(session.sid).getOrThrow()
+            }
+        }
+    }
+
+    fun back() {
+        if (advanced.module != null) advanced.backToModules(api) else advanced.leaveScreen(onBack)
+    }
+    androidx.activity.compose.BackHandler(enabled = advanced.module != null || advanced.hasChanges || advanced.busy) { back() }
     SettingsScaffold(
         title = "Bouncer",
-        onBack = onBack,
+        onBack = ::back,
         refreshing = refreshing,
         onRefresh = { refreshing = true; scope.launch { load() } },
         message = message,
@@ -236,6 +254,10 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
         if (!enabled) return@SettingsScaffold
         val b = bouncer
         val password = b?.password?.takeIf { it.isNotEmpty() }
+        val impact = clients.filter { it.accessMethod == "token" }.joinToString { clientName(it) }.ifEmpty { "none reported" }
+        if (b != null) settingsSection(key = "connections", header = "Connections", rows = listOf({ BouncerSetup(b) }, {
+            SettingsRow("Check connection", subtitle = "Refresh connected apps and activity", onClick = { scope.launch { load() } })
+        }))
         settingsSection(
             key = "password",
             header = "Password",
@@ -266,7 +288,7 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                                     passwordMenu = false
                                     confirm(
                                         "Regenerate Password?",
-                                        "Any other client using the current password is disconnected. The IRC Fiber app is unaffected.",
+                                        "Dedicated-password sessions disconnect: $impact. Certificates and the IRC Fiber app are unaffected.",
                                         "Regenerate", "Password not regenerated",
                                     ) { api.createBouncerToken() }
                                 },
@@ -278,7 +300,7 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                                     passwordMenu = false
                                     confirm(
                                         "Revoke Password?",
-                                        "Every other client using it is disconnected. The IRC Fiber app is unaffected.",
+                                        "Dedicated-password sessions disconnect: $impact. Certificates and the IRC Fiber app are unaffected.",
                                         "Revoke", "Password not revoked",
                                     ) { api.revokeBouncerPassword() }
                                 },
@@ -313,7 +335,7 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
             if (endpoint.isNotEmpty()) {
                 settingsSection(
                     key = "setup",
-                    header = "Connect",
+                    header = "Networks",
                     footer = "Point the other client at this server, then log in with your username. " +
                         "The IRC Fiber app itself needs none of this.",
                     rows = buildList<@Composable () -> Unit> {
@@ -333,6 +355,7 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                                             "\nAs ${net.nick.ifEmpty { b.username }} on ${net.host.ifEmpty { "this network" }}" +
                                             (if (net.managed) " · managed" else ""),
                                     )
+                                    androidx.compose.runtime.key(net.id) { BouncerIdentity(api, manager, b, net, ::load) }
                                 }
                             }
                             add {
@@ -360,7 +383,7 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
         }
         settingsSection(
             key = "connected",
-            header = "Connected",
+            header = "Your apps · Connected",
             // An empty Connected section still shows one row saying so.
             rows = if (clients.isEmpty()) {
                 listOf { SettingsRow("No clients connected through the bouncer right now.", titleColor = c.textSecondary) }
@@ -380,16 +403,19 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
         if (devices.isNotEmpty()) {
             settingsSection(
                 key = "devices",
-                header = "Devices",
-                footer = "A device with a client id replays only what it missed. Resetting makes its next connection " +
-                    "replay the history buffer instead.",
+                header = "Your apps · Devices",
+                footer = "Replay keeps hidden channels and private views. Forget removes those views and replay cursors.",
                 rows = devices.map { d ->
                     {
-                        SwipeActionRow("Reset", c.accent, onSwipe = { reset(d) }) {
-                            SettingsRow(
-                                title = deviceName(d),
-                                subtitle = d.networks.joinToString(" · ") { "${it.networkName}: ${it.cursor}" }.ifEmpty { null },
-                            )
+                        Column {
+                            SettingsRow(title = deviceName(d),
+                                subtitle = d.networks.joinToString(" · ") { "${it.networkName}: ${it.cursor}" }.ifEmpty { null })
+                            TextButton(onClick = { replay(d) }) { Text("Replay recent messages next connect") }
+                            TextButton(onClick = {
+                                confirm("Forget ${d.clientId}?", "Remove replay cursors and private channel views.", "Forget", "App not forgotten") {
+                                    api.resetBouncerDevice(d.id)
+                                }
+                            }) { Text("Forget app") }
                         }
                     }
                 },
@@ -401,7 +427,13 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                 key = "activity",
                 header = "Activity",
                 footer = "The latest attach, detach and reject events on this account.",
-                rows = activity.map { a ->
+                rows = listOf<@Composable () -> Unit>({
+                    PopUpRow("Activity", listOf("IRC apps", "All apps", "Refused"), activityFilter, { it }) { activityFilter = it }
+                }) + activity.filter { when (activityFilter) {
+                    "Refused" -> it.event == "reject"
+                    "All apps" -> true
+                    else -> it.accessMethod != "app"
+                } }.map<BouncerActivity, @Composable () -> Unit> { a ->
                     {
                         SettingsRow(
                             title = activityTitle(a),
@@ -428,11 +460,11 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                     SettingsRow(
                         "Allow Login Password",
                         subtitle = "Also accept the account's login password from bouncer clients.",
-                        onClick = { updateAccess(allowPasswordAuth = !(b?.allowPasswordAuth ?: false)) },
+                        onClick = { passwordAccess(!(b?.allowPasswordAuth ?: false)) },
                     ) {
                         Switch(
                             checked = b?.allowPasswordAuth ?: false,
-                            onCheckedChange = { updateAccess(allowPasswordAuth = it) },
+                            onCheckedChange = { passwordAccess(it) },
                         )
                     }
                 }
@@ -477,13 +509,27 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                         value = draft,
                         onValueChange = { cidrDraft = it },
                         placeholder = "Any address",
-                        note = "IPs or CIDR ranges, separated by commas. Empty means any address.",
+                        note = "IPs or CIDR ranges, separated by commas. Empty means any address. Excluded apps cannot reconnect.",
                         problem = problem,
                         enabled = !accessBusy,
                     ) {
+                        val current = clients.map { cl ->
+                            val peer = cl.peer
+                            when {
+                                peer.startsWith("[") -> peer.substringAfter('[').substringBefore(']')
+                                peer.count { it == ':' } == 1 -> peer.substringBefore(':')
+                                else -> peer
+                            }
+                        }.filter { it.isNotBlank() && cidrListProblem(listOf(it)) == null }
+                        if (current.isNotEmpty()) TextButton(onClick = { cidrDraft = (values + current).distinct().joinToString(", ") }) { Text("Add current addresses") }
                         if (dirty && problem == null) {
                             TextButton(
-                                onClick = { saveAccessText(allowedCidrs = values) },
+                                onClick = {
+                                    if (values.isEmpty()) saveAccessText(allowedCidrs = values)
+                                    else confirmation = Confirmation("Restrict client addresses?", "Only ${values.joinToString()} may reconnect. Current addresses: ${current.joinToString()}.", "Save") {
+                                        saveAccessText(allowedCidrs = values)
+                                    }
+                                },
                                 enabled = !accessBusy,
                             ) { Text("Save Addresses") }
                         }
@@ -511,27 +557,28 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit) {
                 }
             },
         )
-        if (b != null && bouncerSupportsConfig(b)) {
-            advancedSection(api, b, advanced)
-        }
         if (b != null && bouncerSupportsCertificates(b)) {
             certificatesSection(api, b, alerts, certsUi, skew)
+        }
+        if (b != null && bouncerSupportsConfig(b)) {
+            advancedSection(api, b, advanced)
         }
     }
     ConfirmDialog(confirmation) { confirmation = null }
     ErrorDialog(alerts)
     AdvancedActionDialog(api, advanced)
+    ConfirmDialog(advanced.saveReview) { advanced.saveReview = null }
     CertificatesConfirmDialog(certsUi)
     CertificatesPasswordDialog(certsUi)
 }
 
 /**
  * State for the Advanced editors, hoisted like [AlertState]: the lazy rows stay plain list entries while every
- * load, save and action runs here. Drafts belong to one answer and clear when the scope or module changes; a 409
- * keeps them and offers refresh instead of retrying blindly.
+ * load, save and action runs here. Module drafts survive navigation in memory only. Each is restored solely to
+ * its account/network and module and must still match the server revision when reopened.
  */
 @Stable
-private class AdvancedUiState {
+internal class AdvancedUiState {
     var io: CoroutineScope? = null
     var open by mutableStateOf(false)
     var scopeSel by mutableStateOf("account")
@@ -539,6 +586,10 @@ private class AdvancedUiState {
     var channel by mutableStateOf("")
     var client by mutableStateOf("")
     var module by mutableStateOf<String?>(null)
+    var modulesOnly by mutableStateOf(false)
+    var search by mutableStateOf("")
+    var activeOnly by mutableStateOf(false)
+    var saveReview by mutableStateOf<Confirmation?>(null)
     var config by mutableStateOf<BouncerConfig?>(null)
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -548,6 +599,56 @@ private class AdvancedUiState {
     var argDrafts by mutableStateOf<Map<String, String>>(emptyMap())
     var busy by mutableStateOf(false)
     var pendingAction by mutableStateOf<PendingAction?>(null)
+    var setupEdits by mutableStateOf(emptyList<kotlinx.serialization.json.JsonObject>())
+    var rule by mutableStateOf("")
+    var ruleInputs by mutableStateOf(emptyMap<String, String>())
+    private data class Target(val scope: String, val network: String?, val name: String)
+    private data class Draft(
+        val revision: String, val fields: Map<String, JsonElement>, val invalid: Map<String, String>,
+        val arguments: Map<String, String>, val edits: List<kotlinx.serialization.json.JsonObject>,
+        val rule: String, val inputs: Map<String, String>,
+    )
+    private val parked = androidx.compose.runtime.mutableStateMapOf<Target, Draft>()
+    var restoredRevision by mutableStateOf<String?>(null)
+        private set
+    private val dirty get() = setupEdits.isNotEmpty() || drafts.isNotEmpty() || invalid.isNotEmpty() ||
+        ruleInputs.values.any { it.isNotEmpty() } || argDrafts.values.any { it.isNotEmpty() }
+    val hasChanges get() = dirty || parked.isNotEmpty()
+    private val waiting get() = busy || loading || saveReview != null || pendingAction != null
+    fun hasDraft(name: String) = Target(scopeSel, network, name) in parked
+
+    fun resetDraft() {
+        setupEdits = emptyList()
+        drafts = emptyMap()
+        invalid = emptyMap()
+        argDrafts = emptyMap()
+        rule = ""
+        ruleInputs = emptyMap()
+        restoredRevision = null
+    }
+
+    fun leaveScreen(next: () -> Unit) {
+        if (waiting) return
+        if (!hasChanges) next() else saveReview = Confirmation(
+            "Discard unsaved changes?", "Unsaved drafts are only kept while Bouncer is open.", "Discard",
+        ) { resetDraft(); parked.clear(); next() }
+    }
+
+    fun backToModules(api: SiteApi) = leave { module = null; clearAndReload(api) }
+
+    fun leave(next: () -> Unit) {
+        if (waiting) return
+        val name = module
+        val current = config
+        if (dirty && name != null && current != null) {
+            parked[Target(scopeSel, network, name)] = Draft(restoredRevision ?: current.revision, drafts, invalid,
+                argDrafts, setupEdits, rule, ruleInputs)
+            resetDraft()
+        }
+        if (!dirty) next() else saveReview = Confirmation(
+            "Discard unsaved changes?", "Your draft for $scopeSel has not been applied.", "Discard",
+        ) { resetDraft(); next() }
+    }
 
     fun attach(io: CoroutineScope) {
         this.io = io
@@ -563,7 +664,7 @@ private class AdvancedUiState {
 
     fun load(api: SiteApi, keepDrafts: Boolean = false) {
         error = null
-        if (!targetReady()) return
+        if (!targetReady() || loading || busy) return
         val io = io ?: return
         loading = true
         conflict = false
@@ -578,9 +679,17 @@ private class AdvancedUiState {
                 onSuccess = {
                     config = it
                     if (!keepDrafts) {
-                        drafts = emptyMap()
-                        invalid = emptyMap()
-                        argDrafts = emptyMap()
+                        resetDraft()
+                        val saved = module?.let { name -> parked.remove(Target(scopeSel, network, name)) }
+                        if (saved != null) {
+                            drafts = saved.fields
+                            invalid = saved.invalid
+                            argDrafts = saved.arguments
+                            setupEdits = saved.edits
+                            rule = saved.rule
+                            ruleInputs = saved.inputs
+                            if (saved.revision != it.revision) restoredRevision = saved.revision
+                        }
                     }
                 },
                 onFailure = { error = it.message },
@@ -590,15 +699,22 @@ private class AdvancedUiState {
     }
 
     fun clearAndReload(api: SiteApi) {
-        drafts = emptyMap()
-        invalid = emptyMap()
-        argDrafts = emptyMap()
+        resetDraft()
         config = null
         load(api)
     }
 
     fun save(api: SiteApi, fields: Map<String, JsonElement?>, onSaved: () -> Unit = {}) {
         val current = config ?: return
+        if (busy || loading || saveReview != null) return
+        if (setupEdits.isNotEmpty()) { error = "Finish or undo the setup draft before changing fields."; return }
+        val target = listOfNotNull(current.scope, network, module, channel.ifBlank { null }, client.ifBlank { null }).joinToString(" · ")
+        saveReview = Confirmation("Review changes", "$target\n${fields.keys.joinToString()}\nValues are hidden for privacy.", "Save") {
+            if (config === current && !busy) commitFields(api, current, fields, onSaved)
+        }
+    }
+
+    private fun commitFields(api: SiteApi, current: BouncerConfig, fields: Map<String, JsonElement?>, onSaved: () -> Unit) {
         val io = io ?: return
         busy = true
         io.launch {
@@ -606,12 +722,14 @@ private class AdvancedUiState {
                 scope = current.scope,
                 expectedRevision = current.revision,
                 fields = fields,
+                module = module,
                 networkId = network,
                 channel = channel.ifEmpty { null }?.takeIf { current.scope == "channel" },
                 clientId = client.ifEmpty { null }?.takeIf { current.scope == "device" },
             ).fold(
                 onSuccess = {
                     config = it
+                    drafts = drafts - fields.keys
                     onSaved()
                     error = null
                     conflict = false
@@ -662,16 +780,18 @@ private class AdvancedUiState {
     }
 
     fun askAction(api: SiteApi, action: BouncerAction) {
+        if (busy || loading || saveReview != null) return
+        if (setupEdits.isNotEmpty()) { error = "Finish or undo the setup draft before running actions."; return }
         val effects = listOfNotNull(
             "reconnects attached clients".takeIf { action.reconnect },
             "cannot be undone".takeIf { action.destructive },
         ).joinToString(" and ")
-        if (effects.isEmpty()) {
+        if (effects.isEmpty() && module == null) {
             runAction(api, action)
             return
         }
         // Destructive/reconnecting actions confirm here; the argument draft is kept so a retry needs no retyping.
-        pendingAction = PendingAction(action, effects)
+        pendingAction = PendingAction(action, effects.ifEmpty { "changes the saved setup for $module" })
     }
 }
 
@@ -682,38 +802,53 @@ private fun rememberAdvancedUiState(): AdvancedUiState {
     return ui
 }
 
-private data class PendingAction(val action: BouncerAction, val effects: String)
+internal data class PendingAction(val action: BouncerAction, val effects: String)
 
 /** The Advanced editors as lazy rows; mounted only when the server advertises the typed config contract. */
 private fun LazyListScope.advancedSection(api: SiteApi, bouncer: Bouncer, ui: AdvancedUiState) {
     val networks = bouncer.networks
     settingsSection(
         key = "advanced",
-        header = "Advanced",
+        header = "ZNC options & Modules",
         footer = "The same settings IRC and the web edit, scoped to the account, one network, channel or device. " +
             "Account saves apply a whole group at once; network, channel and device saves apply one field at a time.",
         rows = buildList<@Composable () -> Unit> {
             add {
                 SettingsRow(
-                    if (ui.open) "Hide Advanced Settings" else "Show Advanced Settings",
+                    if (ui.open && !ui.modulesOnly) "Hide ZNC options" else "ZNC options",
                     subtitle = if (ui.open) null else "Per-network rules, modules, playback and channel filters.",
                     onClick = {
-                        ui.open = !ui.open
-                        if (ui.open) ui.load(api)
+                        ui.leave {
+                            ui.open = !ui.open || ui.modulesOnly
+                            ui.modulesOnly = false
+                            ui.module = null
+                            if (ui.open) ui.clearAndReload(api)
+                        }
                     },
                 )
+            }
+            add {
+                SettingsRow("Modules", subtitle = "Find a task or module by name", onClick = {
+                    ui.leave {
+                        if (ui.scopeSel !in listOf("account", "network")) { ui.scopeSel = "account"; ui.network = null }
+                        ui.modulesOnly = true; ui.open = true; ui.module = null; ui.clearAndReload(api)
+                    }
+                })
             }
             if (!ui.open) return@buildList
             add {
                 PopUpRow(
                     title = "Scope",
-                    options = listOf("account", "network", "channel", "device"),
+                    options = if (ui.modulesOnly) listOf("account", "network") else listOf("account", "network", "channel", "device"),
                     selected = ui.scopeSel,
                     label = ::scopeLabel,
                     choose = {
-                        ui.scopeSel = it
-                        ui.module = null
-                        ui.clearAndReload(api)
+                        ui.leave {
+                            ui.scopeSel = it
+                            if (it == "account") ui.network = null
+                            ui.module = null
+                            ui.clearAndReload(api)
+                        }
                     },
                 )
             }
@@ -726,24 +861,26 @@ private fun LazyListScope.advancedSection(api: SiteApi, bouncer: Bouncer, ui: Ad
                         label = { id -> networks.firstOrNull { it.id == id }?.name ?: "Choose…" },
                         subtitle = { id -> networks.firstOrNull { it.id == id }?.host },
                         choose = {
-                            ui.network = it.ifEmpty { null }
-                            ui.module = null
-                            ui.clearAndReload(api)
+                            ui.leave {
+                                ui.network = it.ifEmpty { null }
+                                ui.module = null
+                                ui.clearAndReload(api)
+                            }
                         },
                     )
                 }
             }
             if (ui.scopeSel == "channel") {
                 add {
-                    NamedField("Channel", ui.channel, { ui.channel = it }, placeholder = "#channel", singleLine = true) {
-                        TextButton(onClick = { ui.load(api) }, enabled = !ui.loading && ui.targetReady()) { Text("Load Channel") }
+                    NamedField("Channel", ui.channel, { ui.leave { ui.channel = it; ui.config = null } }, placeholder = "#channel", singleLine = true) {
+                        TextButton(onClick = { ui.leave { ui.load(api) } }, enabled = !ui.loading && ui.targetReady()) { Text("Load Channel") }
                     }
                 }
             }
             if (ui.scopeSel == "device") {
                 add {
-                    NamedField("Client Id", ui.client, { ui.client = it }, placeholder = "laptop", singleLine = true) {
-                        TextButton(onClick = { ui.load(api) }, enabled = !ui.loading && ui.targetReady()) { Text("Load Device") }
+                    NamedField("Client Id", ui.client, { ui.leave { ui.client = it; ui.config = null } }, placeholder = "laptop", singleLine = true) {
+                        TextButton(onClick = { ui.leave { ui.load(api) } }, enabled = !ui.loading && ui.targetReady()) { Text("Load Device") }
                     }
                 }
             }
@@ -756,31 +893,58 @@ private fun LazyListScope.advancedSection(api: SiteApi, bouncer: Bouncer, ui: Ad
                     SettingsRow(ui.error ?: "Couldn't load settings", titleColor = LocalFiberIrcColors.current.error)
                 }
                 current != null -> {
-                    if (ui.module == null) {
-                        for (module in current.modules.orEmpty()) {
+                    if (ui.module == null && ui.modulesOnly) {
+                        add {
+                            NamedField("Find modules", ui.search, { ui.search = it }, singleLine = true) {}
+                            SettingsSwitchRow("Active only", ui.activeOnly) { ui.activeOnly = it }
+                        }
+                        val matches = current.modules.orEmpty().filter {
+                            it.availability == "installed" && (!ui.activeOnly || it.enabled) &&
+                                (it.name.contains(ui.search, true) || it.description.contains(ui.search, true))
+                        }
+                        if (matches.isEmpty()) add { Text("No matching modules for this scope.") }
+                        for (module in matches) {
                             add {
-                                val reason = moduleReason(module)
+                                val reason = listOfNotNull(moduleReason(module), module.description.takeIf { it.isNotBlank() },
+                                    "Inherited".takeIf { module.inherited }).distinct().joinToString(" · ")
                                 SettingsRow(
-                                    title = module.name,
+                                    title = if (ui.hasDraft(module.name)) "${module.name} · Unsaved draft" else module.name,
                                     value = if (module.enabled) "On" else "Off",
                                     subtitle = reason,
                                     onClick = if (module.availability == "installed") ({
-                                        ui.module = module.name
-                                        ui.clearAndReload(api)
+                                        ui.leave { ui.module = module.name; ui.clearAndReload(api) }
                                     }) else null,
                                 )
                             }
                         }
-                    } else {
+                        return@buildList
+                    } else if (ui.module != null) {
                         add {
                             SettingsRow(
                                 "‹ Modules",
                                 subtitle = ui.module,
-                                onClick = {
-                                    ui.module = null
-                                    ui.clearAndReload(api)
-                                },
+                                onClick = { ui.backToModules(api) },
                             )
+                        }
+                    }
+                    if (ui.restoredRevision != null) {
+                        add {
+                            SettingsRow("Settings changed while this draft was closed",
+                                subtitle = "Your draft cannot be applied to the new revision. Discard it to load current values.",
+                                onClick = {
+                                    ui.saveReview = Confirmation("Discard this draft?", ui.module, "Discard") { ui.resetDraft() }
+                                })
+                        }
+                        return@buildList
+                    }
+                    if (ui.module != null && current.setup != null) add {
+                        androidx.compose.runtime.key(ui.module, current.revision, ui.network) {
+                            ModuleSetupEditor(api, current, ui.network, ui.module.orEmpty(), ui) { saved ->
+                                ui.setupEdits = emptyList()
+                                ui.config = saved
+                                ui.error = null
+                                ui.conflict = false
+                            }
                         }
                     }
                     val grouped = LinkedHashMap<String, MutableList<BouncerField>>()
@@ -1156,7 +1320,7 @@ private fun LazyListScope.certificatesSection(
 ) {
     settingsSection(
         key = "certificates",
-        header = "Certificates",
+        header = "Access · Certificates",
         footer = "Log in over TLS and run *certauth Add on that connection first; confirm its fingerprint here to " +
             "finish enrolling it. The outbound identity is per network: staging a replacement leaves the active " +
             "fingerprint working until you activate it — register the new fingerprint with network services " +
@@ -1206,6 +1370,7 @@ private fun LazyListScope.certificatesSection(
                                         "expires ${relativeTime(cert.expiresMs, skew)}".takeIf { cert.expiresMs > 0 },
                                     ).filterNotNull().joinToString(" · ").ifEmpty { null },
                                 )
+                                CopyFingerprint(cert.fingerprint)
                                 if (cert.status == "pending") {
                                     TextButton(
                                         onClick = {
@@ -1260,6 +1425,7 @@ private fun LazyListScope.certificatesSection(
                                     subtitle = "${active.fingerprint}\nexpires ${relativeTime(active.expiresMs, skew)}"
                                         .takeIf { active.expiresMs > 0 } ?: active.fingerprint,
                                 )
+                                CopyFingerprint(active.fingerprint)
                             }
                         }
                         val pending = outbound.pending
@@ -1270,6 +1436,7 @@ private fun LazyListScope.certificatesSection(
                                     subtitle = "Register ${pending.fingerprint} with network services first, " +
                                         "then activate. The active fingerprint keeps working until then.",
                                 )
+                                CopyFingerprint(pending.fingerprint)
                             }
                             add {
                                 TextButton(
@@ -1359,6 +1526,14 @@ private fun LazyListScope.certificatesSection(
 }
 
 /** The pending certificate change's confirmation, at the screen root. */
+@Composable
+private fun CopyFingerprint(fingerprint: String) {
+    val context = LocalContext.current
+    if (fingerprint.isNotBlank()) TextButton(onClick = { copySensitive(context, "Fingerprint", fingerprint) }) {
+        Text("Copy fingerprint")
+    }
+}
+
 @Composable
 private fun CertificatesConfirmDialog(ui: CertificatesUiState) {
     val confirmation = ui.confirmation ?: return

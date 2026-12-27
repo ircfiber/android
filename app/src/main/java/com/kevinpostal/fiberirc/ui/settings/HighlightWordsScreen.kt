@@ -106,8 +106,13 @@ fun HighlightWordsScreen(accountSettings: AccountSettingsStore, notificationPoli
         actions = {
             NavButton(Icons.Filled.Add, "Add Highlight Word", onClick = { draft = ""; adding = true })
         },
-        message = if (words.isEmpty()) "No custom highlight words set. Your nickname is highlighted by default." else null,
     ) {
+        policyView?.policy?.highlight?.let { highlight ->
+            item(key = "highlight-matching") {
+                HighlightSettings(highlight) { change -> perform { notificationPolicy.patchPolicy(change) } }
+            }
+        }
+        if (words.isEmpty()) item { Text("No custom highlight words set. Your nickname is highlighted by default.") }
         if (words.isNotEmpty()) {
             settingsSection(
                 key = "words",

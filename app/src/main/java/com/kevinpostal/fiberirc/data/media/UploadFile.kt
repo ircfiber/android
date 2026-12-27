@@ -97,31 +97,34 @@ object UploadFile {
     /** A new empty file under `cacheDir/uploads` (shared through the app's FileProvider's cache root). */
     fun cacheFile(context: Context, ext: String): File {
         val dir = File(context.cacheDir, "uploads").apply { mkdirs() }
-        return File(dir, "${UUID.randomUUID()}.$ext")
+        val safeExtension = ext.takeIf { it.length in 1..20 && it.all(Char::isLetterOrDigit) } ?: "bin"
+        return File(dir, "${UUID.randomUUID()}.$safeExtension")
     }
 
     /** Copies [uri] into the cache, refusing more than [MAX_BYTES] even when the provider didn't report a size. */
     fun copyToCache(context: Context, uri: Uri, ext: String): File {
         val out = cacheFile(context, ext)
         val input = context.contentResolver.openInputStream(uri) ?: throw IOException("Couldn't open the file")
-        input.use { src ->
-            out.outputStream().use { dst ->
-                val buf = ByteArray(64 * 1024)
-                var total = 0L
-                while (true) {
-                    val n = src.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (isTooLarge(total)) {
-                        dst.close()
-                        out.delete()
-                        throw FileTooLarge()
+        var complete = false
+        try {
+            input.use { src ->
+                out.outputStream().use { dst ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (isTooLarge(total)) throw FileTooLarge()
+                        dst.write(buf, 0, n)
                     }
-                    dst.write(buf, 0, n)
                 }
             }
+            complete = true
+            return out
+        } finally {
+            if (!complete) out.delete()
         }
-        return out
     }
 
     /** A video's bytes, named `VID_<date>.<ext>` (`videoPayload`). */
@@ -235,8 +238,31 @@ object Snippet {
     /** The highlighters the editor offers (the server's `syntax` names). */
     val syntaxes = listOf(
         "text", "python", "javascript", "typescript", "bash", "json", "yaml", "markdown", "sql", "xml", "css",
-        "swift", "go", "rust", "ruby", "php", "java", "cpp", "csharp",
+        "swift", "go", "rust", "ruby", "php", "java", "cpp", "csharp", "html", "kotlin", "c", "lua", "toml",
     )
+
+    private val modes = buildMap {
+        for (mode in syntaxes) put(mode, mode)
+        for ((mode, aliases) in listOf(
+            "markdown" to "md mdown mkd", "javascript" to "js mjs cjs jsx", "typescript" to "ts tsx mts cts",
+            "python" to "py pyw pyi", "ruby" to "rb gemspec rake gemfile rakefile podfile", "cpp" to "h hpp hh cc cxx",
+            "csharp" to "cs", "rust" to "rs", "kotlin" to "kt kts", "html" to "htm xhtml", "yaml" to "yml",
+            "bash" to "sh zsh fish ksh", "xml" to "svg", "css" to "scss sass less stylus", "json" to "json5",
+            "text" to "txt log csv ini conf cfg properties pl pm perl scala sc clj cljs cljc ex exs eex dart r rmd jl hs lhs erl hrl elm vue svelte astro tf hcl nix nginx htaccess bat cmd ps1 psm1 tex latex diff patch prql proto zig nim coffee pug jade handlebars hbs liquid twig dockerfile containerfile makefile gnumakefile mk graphql gql graphqls pgsql mysql",
+        )) for (ext in aliases.split(' ')) put(ext, mode)
+    }
+
+    fun syntax(name: String): String = modes[name.substringAfterLast('.').lowercase()] ?: "text"
+
+    fun isText(name: String, mime: String): Boolean =
+        name.substringAfterLast('.').lowercase() in modes || mime.startsWith("text/", true) ||
+            mime.substringBefore(';').lowercase() in textTypes
+
+    private val textTypes = setOf("application/javascript", "application/json", "application/xml", "application/xhtml+xml",
+        "application/atom+xml", "application/ecmascript", "application/rdf+xml", "application/rss+xml")
+
+    fun eligible(payload: UploadPayload): Boolean = payload.filename.isNotBlank() &&
+        payload.size in 1L..15_728_640L && isText(payload.filename, payload.mime)
 
     /** A message longer than this (UTF-16 units, as IRCCloud counts) is offered as a snippet. */
     const val LONG_MESSAGE_LENGTH = 1080

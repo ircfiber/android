@@ -32,6 +32,7 @@ class NetworkLayoutStore(
         },
     )
 
+    internal val hub = HubPrefs(prefs)
     private val _collapsed = MutableStateFlow((prefs.getStringList(KEY_COLLAPSED) ?: emptyList()).toSet())
     /** Ids of the collapsed networks. */
     val collapsed: StateFlow<Set<String>> = _collapsed.asStateFlow()
@@ -46,6 +47,7 @@ class NetworkLayoutStore(
 
     /** Adopts `/api/me`'s layout (only `true` collapse entries count); absent fields and saves in flight keep the cache. */
     fun load(me: Me) {
+        hub.load(me)
         if (inFlight != 0) return
         val nextCollapsed = me.collapsed?.filterValues { it }?.keys?.toSet() ?: _collapsed.value
         val nextOrder = me.networkOrder ?: _networkOrder.value
@@ -94,6 +96,7 @@ class NetworkLayoutStore(
 
     /** Sign-out and account deletion: nothing of the account stays cached. */
     fun reset() {
+        hub.reset()
         for (id in collapseRevisions.keys.toList()) collapseRevisions[id] = collapseRevisions.getValue(id) + 1
         orderRevision++
         _collapsed.value = emptySet()

@@ -47,6 +47,8 @@ import com.kevinpostal.fiberirc.data.media.MediaApi
 import com.kevinpostal.fiberirc.data.media.MediaUrls
 import com.kevinpostal.fiberirc.data.media.Snippet
 import com.kevinpostal.fiberirc.data.media.UploadFile
+import androidx.compose.ui.input.key.*
+import com.kevinpostal.fiberirc.ui.actions.canPost
 import com.kevinpostal.fiberirc.ui.components.Button
 import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
 import com.kevinpostal.fiberirc.ui.components.DropdownMenu
@@ -78,8 +80,10 @@ fun SnippetEditorScreen(
     initialBody: String,
     onDismiss: () -> Unit,
     onSent: () -> Unit = {},
+    initialName: String = Snippet.DEFAULT_NAME,
+    snippetOnly: Boolean = false,
 ) {
-    PageSheet(onDismiss) { SnippetEditorContent(client, buffer, media, initialBody, onDismiss, onSent) }
+    PageSheet(onDismiss) { SnippetEditorContent(client, buffer, media, initialBody, onDismiss, onSent, initialName, snippetOnly) }
 }
 
 @Composable
@@ -90,15 +94,18 @@ private fun SnippetEditorContent(
     initialBody: String,
     onDismiss: () -> Unit,
     onSent: () -> Unit,
+    initialName: String,
+    snippetOnly: Boolean,
 ) {
     val c = LocalFiberIrcColors.current
     val scope = rememberCoroutineScope()
     val alert = rememberAlertState()
     val focus = LocalFocusManager.current
     val bodyFocus = remember { FocusRequester() }
-    var name by rememberSaveable { mutableStateOf(Snippet.DEFAULT_NAME) }
-    var syntax by rememberSaveable { mutableStateOf(Snippet.syntaxes[0]) }
-    var body by rememberSaveable { mutableStateOf(initialBody) }
+    var name by rememberSaveable { mutableStateOf(initialName) }
+    var syntax by rememberSaveable { mutableStateOf(Snippet.syntax(initialName)) }
+    // A picked document may be much larger than an Android saved-state transaction.
+    var body by remember { mutableStateOf(initialBody) }
     var message by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var syntaxMenu by remember { mutableStateOf(false) }
@@ -109,10 +116,24 @@ private fun SnippetEditorContent(
         onDismiss()
     }
 
+    fun sendLines() {
+        if (!client.canPost(buffer)) {
+            alert.show("Couldn't send messages", IllegalStateException("Join a connected chat before sending."))
+            return
+        }
+        for (line in Snippet.messageLines(body)) client.sendInput(line, buffer)
+        finish()
+    }
+
     BackHandler(onBack = onDismiss)
     LaunchedEffect(Unit) { if (initialBody.isEmpty()) runCatching { bodyFocus.requestFocus() } }
 
-    Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
+    Column(Modifier.fillMaxSize().background(c.groupedBackground).onPreviewKeyEvent {
+        if (!snippetOnly && hasText && !busy && it.type == KeyEventType.KeyDown && it.isCtrlPressed && it.key == Key.Enter) {
+            sendLines()
+            true
+        } else false
+    }) {
         NavBar(title = "Text Snippet", leading = { NavCloseButton(onDismiss) })
         Column(
             Modifier.fillMaxSize().imePadding().padding(Grid.margin),
@@ -173,17 +194,18 @@ private fun SnippetEditorContent(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Grid.gutter)) {
-                OutlinedButton(
+                if (!snippetOnly) OutlinedButton(
                     enabled = hasText && !busy,
-                    onClick = {
-                        for (line in Snippet.messageLines(body)) client.sendInput(line, buffer)
-                        finish()
-                    },
+                    onClick = ::sendLines,
                     modifier = Modifier.weight(1f).heightIn(min = Grid.tapTarget).testTag("snippetSendLinesButton"),
                 ) { Text("Send as Messages") }
                 Button(
                     enabled = hasText && !busy,
                     onClick = {
+                        if (!client.canPost(buffer)) {
+                            alert.show("Couldn't post the snippet", IllegalStateException("Join a connected chat before posting."))
+                            return@Button
+                        }
                         busy = true
                         val trimmed = name.trim()
                         scope.launch {
@@ -194,7 +216,12 @@ private fun SnippetEditorContent(
                                 networkId = client.settings.networkId,
                                 buffer = buffer.name,
                             ).onSuccess { paste ->
-                                client.sendInput(UploadFile.message(message, MediaUrls.pasteUrl(paste.id, media.siteBase)), buffer)
+                                if (!client.canPost(buffer)) {
+                                    busy = false
+                                    alert.show("Snippet saved", IllegalStateException("Chat disconnected. Insert the link from File Uploads after reconnecting."))
+                                    return@onSuccess
+                                }
+                                client.sendMessage(UploadFile.message(message, MediaUrls.pasteUrl(paste.id, media.siteBase)), buffer, action = false)
                                 finish()
                             }.onFailure {
                                 busy = false

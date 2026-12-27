@@ -19,7 +19,7 @@ import com.kevinpostal.fiberirc.data.prefs.PinListStore
  * isolation should clear it in `@Before`/`@After`.
  */
 fun testAccountStores(app: Application, api: SiteApi): AccountStores = AccountStores(
-    accountSettings = AccountSettingsStore(app, api),
+    accountSettings = AccountSettingsStore(app, api, com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore(app)),
     notificationPrefs = NotificationPrefsStore(app, api),
     notificationPolicy = NotificationPolicyStore(app, api),
     pinList = PinListStore(app, api),

@@ -616,7 +616,7 @@ private fun DevicesScreen(service: E2eeService, onBack: () -> Unit) {
  * backup is encrypted on this device before upload; nothing is uploaded without the user choosing to.
  */
 @Composable
-private fun BackupScreen(service: E2eeService, onBack: () -> Unit) {
+internal fun BackupScreen(service: E2eeService, onBack: () -> Unit) {
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -826,13 +826,22 @@ private fun BackupScreen(service: E2eeService, onBack: () -> Unit) {
         )
     }
     if (confirmDelete) {
+        var acknowledged by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete Backup?") },
-            text = { AlertMessage("The encrypted backup is deleted from the server. History on this device and linked devices stays.") },
+            text = {
+                Column {
+                    AlertMessage("The encrypted backup is deleted from the server. Only these devices will retain your history; losing them means losing your history.")
+                    Row {
+                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                        Text("I understand that losing my devices means losing my history.")
+                    }
+                }
+            },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
             confirmButton = {
-                TextButton(destructive = true, onClick = {
+                TextButton(enabled = acknowledged, destructive = true, onClick = {
                     confirmDelete = false
                     op("Backup not deleted") {
                         service.deleteBackup()

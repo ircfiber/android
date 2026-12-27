@@ -37,7 +37,17 @@ fun BlockedUsersScreen(blockList: BlockListStore, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val alerts = rememberAlertState()
     val masks by blockList.masks.collectAsStateWithLifecycle()
-    val nicks = masks.mapNotNull(BlockListStore::nickPattern)
+    val shell = com.kevinpostal.fiberirc.ui.shell.LocalHubPeople.current?.shell
+    val revision = shell?.manager?.revision?.collectAsStateWithLifecycle()?.value
+    val counts = remember(masks, revision) {
+        masks.associateWith { mask -> shell?.clients.orEmpty().sumOf { client -> client.buffers.sumOf { buffer ->
+            buffer.lines.count { line -> line.sender?.let { nick ->
+                BlockListStore.nickPattern(mask)?.let { BlockListStore.glob(it, nick) }
+                    ?: BlockListStore.glob(mask, "$nick!${line.senderMask.orEmpty()}")
+            } == true }
+        } } }
+    }
+    var removed by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
 
@@ -59,23 +69,24 @@ fun BlockedUsersScreen(blockList: BlockListStore, onBack: () -> Unit) {
     fun add() {
         val nick = draft.trim()
         if (nick.isEmpty() || saving) return
-        if (!IrcClient.isValidNick(nick)) {
-            alerts.show("Couldn't block $nick", "Not a valid nickname.")
-            return
-        }
-        run("Couldn't block $nick") {
-            blockList.block(nick)
+        run("Couldn't ignore $nick") {
+            blockList.changeMask(nick, remove = false)
             draft = ""
         }
     }
 
-    SettingsScaffold(title = "Blocked Users", onBack = onBack) {
+    SettingsScaffold(title = "Ignore list", onBack = onBack) {
+        removed?.let { mask -> item(key = "undo") {
+            TextButton(enabled = !saving, onClick = {
+                run("Couldn't undo") { blockList.changeMask(mask, remove = false); removed = null }
+            }) { Text("Undo removal of $mask") }
+        } }
         item(key = "add") {
             Row(Modifier.fillMaxWidth().padding(top = Grid.section), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
-                    placeholder = { Text("Nickname") },
+                    placeholder = { Text("Nickname or nick!user@host") },
                     singleLine = true,
                     enabled = !saving,
                     keyboardOptions = KeyboardOptions(
@@ -89,15 +100,18 @@ fun BlockedUsersScreen(blockList: BlockListStore, onBack: () -> Unit) {
                 TextButton(onClick = ::add, enabled = !saving && draft.isNotBlank()) { Text("Add") }
             }
         }
-        if (nicks.isEmpty()) {
+        if (masks.isEmpty()) {
             item(key = "empty") { SettingsRow("No blocked users", titleColor = c.textSecondary, centered = true) }
         } else {
             settingsSection(
                 key = "nicks",
-                rows = nicks.map { nick ->
+                rows = masks.map { mask ->
                     {
-                        SwipeActionRow("Unblock", c.error, onSwipe = { run("Couldn't unblock $nick") { blockList.unblock(nick) } }) {
-                            SettingsRow(nick)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (shell == null) mask else "$mask · ${counts[mask]} matches", Modifier.weight(1f))
+                            TextButton(enabled = !saving, onClick = {
+                                run("Couldn't unignore $mask") { blockList.changeMask(mask, remove = true); removed = mask }
+                            }) { Text("Unignore") }
                         }
                     }
                 },

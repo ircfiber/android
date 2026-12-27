@@ -86,10 +86,9 @@ object Completion {
             }
         }
         val prefix = (if (w.startsWith("@")) w.substring(1) else w).lowercase()
-        if (prefix.isEmpty()) return emptyList()
         val out = ArrayList<CompletionSuggestion>()
 
-        val first = prefix[0]
+        val first = prefix.firstOrNull()
         if (first == '#' || first == '&') {
             val seen = HashSet<String>()
             val names = (if (buffer.kind == IrcBufferKind.CHANNEL) listOf(buffer.name) else emptyList()) + channels
@@ -116,7 +115,8 @@ object Completion {
                 if (ra != rb) ra.compareTo(rb) else String.CASE_INSENSITIVE_ORDER.compare(a, b)
             }
         for (nick in nicks) {
-            out.add(CompletionSuggestion(nick + if (word.atStart) ": " else " ", nick, range, CompletionKind.NICK))
+            val text = if (w.startsWith('@')) "@$nick " else nick + if (word.atStart) ": " else " "
+            out.add(CompletionSuggestion(text, nick, range, CompletionKind.NICK))
         }
         return out.take(MAX_SUGGESTIONS)
     }
@@ -179,6 +179,7 @@ class ComposerCompletion {
 
     /** Recomputes the chips for the word at the cursor (`updateSuggestions`); the selection starts over. */
     fun refresh(value: TextFieldValue, suggest: (Completion.Word) -> List<CompletionSuggestion>) {
+        original = null
         val w = if (value.selection.collapsed) Completion.word(value.text, value.selection.start) else null
         range = w?.range
         suggestions = w?.let(suggest) ?: emptyList()
@@ -198,11 +199,19 @@ class ComposerCompletion {
      * Hardware Tab (`completeWithTab`): the next chip's text replaces the word (or the previous Tab's choice). Null
      * when there's nothing to complete. The chips stay until the user edits or moves the cursor.
      */
-    fun tab(value: TextFieldValue, suggest: (Completion.Word) -> List<CompletionSuggestion>): TextFieldValue? {
+    fun tab(value: TextFieldValue, suggest: (Completion.Word) -> List<CompletionSuggestion>, reverse: Boolean = false): TextFieldValue? {
+        if (!value.selection.collapsed || value.composition != null) return null
         if (suggestions.isEmpty()) refresh(value, suggest)
+        if (range == null) {
+            val cursor = value.selection.start
+            val empty = Completion.Word(cursor until cursor, "", cursor == 0)
+            range = empty.range
+            suggestions = suggest(empty)
+        }
+        if (suggestions.isEmpty()) return null
         val r = range ?: return null
-        val next = cycleCompletion(suggestions, selection)
-        if (next < 0) return null
+        if (selection == null) original = value
+        val next = if (reverse) ((selection ?: 0) - 1).mod(suggestions.size) else cycleCompletion(suggestions, selection)
         selection = next
         val s = suggestions[next]
         range = r.first until r.first + s.insertText.length
@@ -222,7 +231,12 @@ class ComposerCompletion {
     }
 
     /** The field was emptied after a send (`clear()`). */
+    private var original: TextFieldValue? = null
+
+    fun cancel(): TextFieldValue? = original?.also { clear() }
+
     fun clear() {
+        original = null
         range = null
         suggestions = emptyList()
         selection = null

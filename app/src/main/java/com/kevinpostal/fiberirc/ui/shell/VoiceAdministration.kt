@@ -61,6 +61,8 @@ import kotlinx.serialization.json.put
 private enum class Moderation(val command: String, @StringRes val label: Int, val destructive: Boolean = false) {
     MUTE("server_mute", R.string.voice_mod_mute),
     CLEAR_MUTE("clear_server_mute", R.string.voice_mod_clear_mute),
+    STOP_CAMERA("stop_camera", R.string.voice_stop_camera),
+    STOP_SCREEN("stop_screen_share", R.string.voice_stop_screen),
     REMOVE("remove", R.string.voice_mod_remove, destructive = true),
     BAN("ban", R.string.voice_mod_ban, destructive = true),
     UNBAN("unban", R.string.voice_mod_unban),
@@ -72,6 +74,15 @@ private enum class Moderation(val command: String, @StringRes val label: Int, va
  */
 @Composable
 fun VoiceModeration(owner: VoiceRoomOwner, room: String, account: String, name: String, onDismiss: () -> Unit) {
+    val state by owner.state.collectAsState()
+    val target = state.snapshot?.rooms?.firstOrNull { it.id == room && it.canModerate }
+    val person = target?.participants?.firstOrNull { it.accountId == account }
+    if (account == owner.accountId || target == null) {
+        AlertDialog(onDismissRequest = onDismiss, title = { Text("Moderation unavailable") },
+            text = { Text("You cannot moderate yourself or a room you do not moderate.") },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } })
+        return
+    }
     var picked by remember(account) { mutableStateOf<Moderation?>(null) }
     val command = picked
     if (command == null) {
@@ -79,7 +90,14 @@ fun VoiceModeration(owner: VoiceRoomOwner, room: String, account: String, name: 
         ActionSheet(
             title = name,
             subtitle = account.takeIf { it != name },
-            actions = Moderation.entries.map { m -> SheetAction(stringResource(m.label), destructive = m.destructive) { chosen = m } },
+            actions = Moderation.entries.filter { when (it) {
+                Moderation.STOP_CAMERA -> person?.camera == true
+                Moderation.STOP_SCREEN -> person?.screenShare == true
+                Moderation.MUTE -> person?.serverMuted != true
+                Moderation.CLEAR_MUTE -> person?.serverMuted != false
+                Moderation.UNBAN -> person == null
+                else -> true
+            } }.map { m -> SheetAction(stringResource(m.label), destructive = m.destructive) { chosen = m } },
             onDismiss = { if (chosen == null) onDismiss() else picked = chosen },
         )
         return
@@ -92,10 +110,7 @@ fun VoiceModeration(owner: VoiceRoomOwner, room: String, account: String, name: 
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.voice_cancel)) } },
         confirmButton = {
             TextButton(onClick = {
-                owner.perform {
-                    owner.controlApi.moderate(room, account, command.command)
-                    owner.refresh()
-                }
+                owner.moderate(room, account, command.command)
                 onDismiss()
             }) { Text(stringResource(R.string.voice_confirm)) }
         },
@@ -123,7 +138,18 @@ fun VoiceAdministration(owner: VoiceRoomOwner, start: VoiceAdminPage, onBack: ()
     val back = { if (pages.size > 1) pages = pages.dropLast(1) else onBack() }
     val state by owner.state.collectAsState()
     val rooms = state.snapshot?.rooms.orEmpty()
-    key(pages.size) {
+    val id = when (val active = pages.last()) {
+        is VoiceAdminPage.Member -> active.roomId
+        is VoiceAdminPage.Members -> active.roomId
+        is VoiceAdminPage.Editor -> active.roomId
+        else -> null
+    }
+    if (state.snapshot?.canManage != true || id != null && rooms.none { it.id == id && it.canManage }) {
+        SettingsScaffold(title = "Voice administration", onBack = back, message = "Administration access unavailable.") {}
+        return
+    }
+    var reload by remember { mutableStateOf(0) }
+    key(pages.size, reload) {
         val page = remember { pages.last() }
         when (page) {
             VoiceAdminPage.Rooms -> VoiceSettingsForm(owner, rooms, onOpen = { open(VoiceAdminPage.Editor(it)) }, onBack = back)
@@ -137,7 +163,7 @@ fun VoiceAdministration(owner: VoiceRoomOwner, start: VoiceAdminPage, onBack: ()
                         message = stringResource(R.string.voice_missing_room),
                     ) {}
                 } else {
-                    VoiceRoomEditor(owner = owner, room = room, onMembers = { open(VoiceAdminPage.Members(it)) }, onBack = back)
+                    VoiceRoomEditor(owner, room, { open(VoiceAdminPage.Members(it)) }, back, { owner.perform { owner.refreshNow(); reload++ } })
                 }
             }
             is VoiceAdminPage.Members -> VoiceMembersList(owner, page.roomId, onSelect = { account, member -> open(VoiceAdminPage.Member(page.roomId, account, member)) }, onBack = back)
@@ -156,6 +182,8 @@ private fun VoiceForm(
     alerts: AlertState,
     onBack: () -> Unit,
     enabled: Boolean = true,
+    dirty: Boolean = false,
+    refresh: (() -> Unit)? = null,
     /** Asked before saving. */
     confirmation: Pair<String, String>? = null,
     below: (LazyListScope.() -> Unit)? = null,
@@ -165,6 +193,14 @@ private fun VoiceForm(
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
     var confirming by remember { mutableStateOf(false) }
+    var discard by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun navigate(action: () -> Unit) { if (!saving) { if (dirty) discard = action else action() } }
+    discard?.let { action ->
+        AlertDialog(onDismissRequest = { discard = null }, title = { Text("Discard changes?") },
+            text = { Text("Your unsaved changes will be lost.") },
+            confirmButton = { TextButton(onClick = { discard = null; action() }) { Text("Discard") } },
+            dismissButton = { TextButton(onClick = { discard = null }) { Text("Keep editing") } })
+    }
     fun commit() {
         scope.launch {
             saving = true
@@ -183,8 +219,9 @@ private fun VoiceForm(
     }
     SettingsScaffold(
         title = title,
-        onBack = onBack,
+        onBack = { navigate(onBack) },
         actions = {
+            if (refresh != null) NavTextButton("Refresh", onClick = { navigate(refresh) }, enabled = !saving)
             NavTextButton(
                 stringResource(R.string.voice_save),
                 onClick = { if (confirmation == null) commit() else confirming = true },
@@ -279,7 +316,9 @@ private fun VoiceSettingsForm(owner: VoiceRoomOwner, rooms: List<VoiceRoom>, onO
     var settings by remember { mutableStateOf<VoiceSettings?>(null) }
     var mode by remember { mutableStateOf("") }
     var pilots by remember { mutableStateOf("") }
-    LaunchedEffect(owner) {
+    var reload by remember { mutableStateOf(0) }
+    val limits = owner.state.collectAsState().value.snapshot?.limits
+    LaunchedEffect(owner, reload) {
         try {
             val value = owner.controlApi.settings()
             settings = value
@@ -294,12 +333,18 @@ private fun VoiceSettingsForm(owner: VoiceRoomOwner, rooms: List<VoiceRoom>, onO
     val modes = choices(R.string.voice_mode_off to "off", R.string.voice_mode_pilot to "pilot", R.string.voice_mode_on to "on")
     VoiceForm(
         title = stringResource(R.string.voice_settings),
-        footer = stringResource(R.string.voice_settings_footer),
+        footer = stringResource(R.string.voice_settings_footer) + "\nUp to "+limits?.maxRoomCapacity+" per room, "+limits?.maxParticipants+" total. Refresh if settings changed elsewhere.",
+        refresh = { settings = null; owner.refresh(); reload++ },
+        dirty = settings?.let { it.mode != mode || it.pilotAccountIds.joinToString(", ") != pilots } == true,
         owner = owner,
         alerts = alerts,
         onBack = onBack,
         enabled = settings != null,
-        confirmation = stringResource(R.string.voice_mode_confirm) to (modes.firstOrNull { it.second == mode }?.first ?: mode),
+        confirmation = stringResource(R.string.voice_mode_confirm) to when (mode) {
+            "off" -> "Off disconnects all voice sessions immediately."
+            "pilot" -> "Only these accounts may use voice: $pilots. Accounts removed from the pilot will be disconnected."
+            else -> "All authenticated accounts may join. No one will rejoin automatically."
+        },
         save = { api ->
             val ids = pilots.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             require(ids.all { runCatching { UUID.fromString(it) }.isSuccess }) { resources.getString(R.string.voice_pilot_invalid) }
@@ -318,7 +363,7 @@ private fun VoiceSettingsForm(owner: VoiceRoomOwner, rooms: List<VoiceRoom>, onO
             settingsSection(
                 key = "rooms",
                 header = resources.getString(R.string.voice_rooms),
-                rows = rooms.map<_, @Composable () -> Unit> { room ->
+                rows = rooms.filter { it.canManage }.map<_, @Composable () -> Unit> { room ->
                     { SettingsRow(room.name, subtitle = room.slug, onClick = { onOpen(room.id) }, trailing = { Chevron() }) }
                 },
             )
@@ -332,7 +377,7 @@ private fun VoiceSettingsForm(owner: VoiceRoomOwner, rooms: List<VoiceRoom>, onO
 
 /** `VoiceRoomEditorViewController`: a room's fields, its access list, and Delete under the card. */
 @Composable
-private fun VoiceRoomEditor(owner: VoiceRoomOwner, room: VoiceRoom?, onMembers: (String) -> Unit, onBack: () -> Unit) {
+private fun VoiceRoomEditor(owner: VoiceRoomOwner, room: VoiceRoom?, onMembers: (String) -> Unit, onBack: () -> Unit, reload: () -> Unit) {
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val alerts = rememberAlertState()
@@ -347,14 +392,29 @@ private fun VoiceRoomEditor(owner: VoiceRoomOwner, room: VoiceRoom?, onMembers: 
     var speakPolicy by remember { mutableStateOf(room?.speakPolicy?.name?.lowercase() ?: "members") }
     var closed by remember { mutableStateOf((room?.closed == true).toString()) }
     var deleting by remember { mutableStateOf(false) }
+    var camera by remember { mutableStateOf((room?.cameraAllowed ?: true).toString()) }
+    var screen by remember { mutableStateOf((room?.screenShareAllowed ?: true).toString()) }
+    var channel by remember { mutableStateOf(room?.textChannel.orEmpty()) }
+    var autoJoin by remember { mutableStateOf((room?.joinTextChannel ?: true).toString()) }
+    var bubbles by remember { mutableStateOf((room?.chatBubbles ?: true).toString()) }
+    var announce by remember { mutableStateOf((room?.announceVoiceActivity ?: false).toString()) }
+    val draft = listOf(name, slug, description, capacity, visibility, joinPolicy, speakPolicy, closed, camera, screen, channel, autoJoin, bubbles, announce)
+    val dirty = draft != remember { draft }
+    var discardForMembers by remember { mutableStateOf(false) }
+    if (discardForMembers && room != null) AlertDialog(onDismissRequest = { discardForMembers = false },
+        title = { Text("Discard room changes?") }, text = { Text("Save the room before opening Members to keep these edits.") },
+        confirmButton = { TextButton(onClick = { onMembers(room.id) }) { Text("Discard") } },
+        dismissButton = { TextButton(onClick = { discardForMembers = false }) { Text("Keep editing") } })
     VoiceForm(
         title = stringResource(if (room == null) R.string.voice_create_room else R.string.voice_edit_room),
-        footer = null,
+        footer = if (visibility == "private" && channel.isNotBlank()) "A linked IRC channel can reveal private room activity to channel members." else "Refresh to reload the room after a revision conflict.",
+        dirty = dirty, refresh = reload.takeIf { room != null },
         owner = owner,
         alerts = alerts,
         onBack = onBack,
         save = { api ->
             val places = capacity.toIntOrNull()
+            require(name.isNotBlank() && (channel.isBlank() || com.kevinpostal.fiberirc.ui.voice.validVoiceChannel(channel.trim()).isNotEmpty())) { "Enter a room name and a valid #channel or leave the channel empty." }
             require(places != null && places in 1..maxCapacity && name.length in 1..64 && description.length <= 500) {
                 resources.getString(R.string.voice_room_invalid)
             }
@@ -366,6 +426,9 @@ private fun VoiceRoomEditor(owner: VoiceRoomOwner, room: VoiceRoom?, onMembers: 
                 put("visibility", visibility)
                 put("joinPolicy", joinPolicy)
                 put("speakPolicy", speakPolicy)
+                put("cameraAllowed", camera.toBoolean()); put("screenShareAllowed", screen.toBoolean())
+                put("textChannel", channel.trim()); put("joinTextChannel", autoJoin.toBoolean())
+                put("chatBubbles", bubbles.toBoolean()); put("announceVoiceActivity", announce.toBoolean())
                 if (room != null) put("closed", closed == "true")
             }
             api.awaitResult(
@@ -377,7 +440,7 @@ private fun VoiceRoomEditor(owner: VoiceRoomOwner, room: VoiceRoom?, onMembers: 
             if (room != null) {
                 settingsSection(
                     key = "members",
-                    rows = listOf({ SettingsRow(stringResource(R.string.voice_members), onClick = { onMembers(room.id) }, trailing = { Chevron() }) }),
+                    rows = listOf({ SettingsRow(stringResource(R.string.voice_members), onClick = { if (dirty) discardForMembers = true else onMembers(room.id) }, trailing = { Chevron() }) }),
                 )
                 if (!room.isDefault) {
                     item(key = "delete") {
@@ -419,6 +482,15 @@ private fun VoiceRoomEditor(owner: VoiceRoomOwner, room: VoiceRoom?, onMembers: 
                 )
             }
             if (room != null) add { FormRow(stringResource(R.string.voice_room_closed_row), closed, { closed = it }, yesNo()) }
+            add { FormRow("Allow cameras", camera, { camera = it }, yesNo()) }
+            add { FormRow("Allow screen sharing", screen, { screen = it }, yesNo()) }
+            add { FormRow("Linked IRC channel", channel, { channel = it }) }
+            if (visibility == "public" && channel.isBlank() && slug.isNotBlank()) add {
+                SettingsRow("Use #$slug", onClick = { channel = "#$slug" })
+            }
+            add { FormRow("Join channel with voice", autoJoin, { autoJoin = it }, yesNo()) }
+            add { FormRow("Chat bubbles", bubbles, { bubbles = it }, yesNo()) }
+            add { FormRow("Announce joins and leaves", announce, { announce = it }, yesNo()) }
         },
     )
     if (deleting && room != null) {
@@ -570,6 +642,9 @@ private fun VoiceMemberForm(owner: VoiceRoomOwner, page: VoiceAdminPage.Member, 
     VoiceForm(
         title = page.account.username,
         footer = page.account.accountId,
+        dirty = listOf(role, mayJoin, maySpeak, banned, serverMuted) != remember { listOf(role, mayJoin, maySpeak, banned, serverMuted) },
+        confirmation = "Save access for "+page.account.username+"?" to
+            "Role: $role · Join: $mayJoin · Speak: $maySpeak · Banned: $banned · Server muted: $serverMuted. Access restrictions can disconnect this person immediately. Clearing a mute does not turn their microphone on.",
         owner = owner,
         alerts = rememberAlertState(),
         onBack = onBack,

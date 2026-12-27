@@ -198,7 +198,8 @@ class SettingsLogicTest {
 
     @Test
     fun fontScaleSnapsToTenPercent() {
-        assertEquals(1.1, snapFontScale(107f), 1e-9)
+        assertEquals(1.05, snapFontScale(107f), 1e-9)
+        assertEquals(1.1, snapFontScale(108f), 1e-9)
         assertEquals(0.8, snapFontScale(80f), 1e-9)
         assertEquals("140%", percent(1.4))
     }

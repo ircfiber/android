@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_label_settings">Pengaturan</string>
+    <string name="app_label_account">Akun</string>
+    <string name="app_label_login_sessions">Sesi masuk</string>
+    <string name="app_label_this_device">Perangkat ini</string>
+    <string name="app_label_encryption">Enkripsi</string>
+    <string name="app_label_display">Tampilan</string>
+    <string name="app_label_notifications">Notifikasi</string>
+    <string name="app_label_highlight_words">Kata sorotan</string>
+    <string name="app_label_blocked_users">Pengguna yang diblokir</string>
+    <string name="app_label_search_settings">Cari pengaturan</string>
+    <string name="app_label_language">Bahasa</string>
+    <string name="app_label_display_language">Bahasa tampilan</string>
+    <string name="app_label_appearance">Tampilan</string>
+    <string name="app_label_text_size">Ukuran teks</string>
+    <string name="app_label_reset_text">Atur ulang ukuran teks</string>
+    <string name="app_label_undo">Urungkan</string>
+    <string name="app_label_home">Beranda</string>
+    <string name="app_label_people">Kontak</string>
+    <string name="app_label_voice">Suara</string>
+    <string name="app_label_activity">Aktivitas</string>
+</resources>

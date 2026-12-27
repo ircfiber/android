@@ -41,6 +41,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -81,7 +86,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /** Every Settings screen, for [SettingsFlow]'s back stack. */
-enum class SettingsRoute { ROOT, ACCOUNT, CHANGE_PASSWORD, SESSIONS, BOUNCER, THIS_DEVICE, DISPLAY, NOTIFICATIONS, HIGHLIGHTS, BLOCKED, ENCRYPTION }
+enum class SettingsRoute { ROOT, ACCOUNT, CHANGE_PASSWORD, SESSIONS, DEVICES, BOUNCER, THIS_DEVICE, DISPLAY, NOTIFICATIONS, HIGHLIGHTS, BLOCKED, ENCRYPTION, SERVICES, IRC_ACCOUNT, MESSENGER }
 
 /**
  * Gear → Settings as one self-contained flow: the root list and every screen it pushes, with Back popping
@@ -104,9 +109,12 @@ fun SettingsFlow(
     onClose: () -> Unit,
     /** The first screen: Settings' root, or one screen pushed over it (Back still returns to the root). */
     start: SettingsRoute = SettingsRoute.ROOT,
+    manager: com.kevinpostal.fiberirc.data.irc.IrcSessionManager? = null,
+    bufferPrefs: com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore? = null,
 ) {
     var stack by rememberSaveable { mutableStateOf(if (start == SettingsRoute.ROOT) listOf(start) else listOf(SettingsRoute.ROOT, start)) }
-    val push: (SettingsRoute) -> Unit = { stack = stack + it }
+    var section by rememberSaveable { mutableStateOf<String?>(null) }
+    val push: (SettingsRoute) -> Unit = { section = null; stack = stack + it }
     val pop: () -> Unit = { if (stack.size > 1) stack = stack.dropLast(1) else onClose() }
     val openLinksInApp = { deviceSettings.settings.value.openLinksInApp }
     val policyView by notificationPolicy.view.collectAsStateWithLifecycle()
@@ -114,26 +122,39 @@ fun SettingsFlow(
         SettingsRoute.ROOT -> SettingsScreen(
             api, baseUrl, accountSettings, deviceSettings, displaySettings, notificationPrefs, notificationPolicy, blockList,
             sessionActions, appUpdates, onNavigate = push, onClose = pop,
+            onJump = { route, label -> push(route); section = label },
         )
-        SettingsRoute.ACCOUNT -> AccountScreen(api, onChangePassword = { push(SettingsRoute.CHANGE_PASSWORD) }, onBack = pop)
+        SettingsRoute.ACCOUNT -> AccountScreen(api, sessionActions, onChangePassword = { push(SettingsRoute.CHANGE_PASSWORD) },
+            onSessions = { push(SettingsRoute.SESSIONS) }, onBack = pop)
         SettingsRoute.CHANGE_PASSWORD -> ChangePasswordScreen(api, baseUrl, openLinksInApp(), onBack = pop)
-        SettingsRoute.SESSIONS -> LoginSessionsScreen(api, onBack = pop)
-        SettingsRoute.BOUNCER -> BouncerScreen(api, onBack = pop)
+        SettingsRoute.SESSIONS -> LoginSessionsScreen(api, onDevices = { push(SettingsRoute.DEVICES) }, onBack = pop)
+        SettingsRoute.DEVICES -> DevicesScreen(api, { me ->
+            accountSettings.load(me)
+            notificationPrefs.load(me)
+            notificationPolicy.load(me)
+        }, onBack = pop)
+        SettingsRoute.BOUNCER -> BouncerScreen(api, onBack = pop, manager = manager)
+        SettingsRoute.SERVICES, SettingsRoute.IRC_ACCOUNT -> ServicesScreen(api, manager, stack.last() == SettingsRoute.IRC_ACCOUNT, pop)
         SettingsRoute.THIS_DEVICE -> ThisDeviceScreen(api, onBack = pop)
-        SettingsRoute.DISPLAY -> DisplaySettingsScreen(displaySettings, accountSettings, deviceSettings, onBack = pop)
+        SettingsRoute.DISPLAY -> DisplaySettingsScreen(displaySettings, accountSettings, deviceSettings, onBack = pop, startSection = section)
         SettingsRoute.NOTIFICATIONS -> if (policyView != null) {
             val highlightWords by accountSettings.highlightWords.collectAsStateWithLifecycle()
             NotificationPolicyScreen(
                 notificationPolicy,
+                api = api,
                 highlightWordCount = highlightWords.size,
                 baseUrl = baseUrl,
                 openLinksInApp = openLinksInApp(),
                 onOpenHighlightWords = { push(SettingsRoute.HIGHLIGHTS) },
+                bufferPrefs = bufferPrefs,
+                onOpenSessions = { push(SettingsRoute.SESSIONS) },
+                startSection = section,
                 onBack = pop,
             )
         } else {
             NotificationSettingsScreen(notificationPrefs, onBack = pop)
         }
+        SettingsRoute.MESSENGER -> MessengerSettings(api, accountSettings, deviceSettings, pop)
         SettingsRoute.HIGHLIGHTS -> HighlightWordsScreen(accountSettings, notificationPolicy, onBack = pop)
         SettingsRoute.BLOCKED -> BlockedUsersScreen(blockList, onBack = pop)
         SettingsRoute.ENCRYPTION -> EncryptionSettingsScreen(sessionActions.e2ee, api, deviceSettings, onBack = pop)
@@ -142,21 +163,26 @@ fun SettingsFlow(
 
 private enum class Destination(val title: String, val icon: ImageVector, val route: SettingsRoute) {
     SESSIONS("Login Sessions", Icons.Filled.Devices, SettingsRoute.SESSIONS),
+    DEVICES("Manage devices", Icons.Filled.Devices, SettingsRoute.DEVICES),
     BOUNCER("Bouncer", Icons.Filled.SettingsInputAntenna, SettingsRoute.BOUNCER),
+    SERVICES("Services", Icons.Filled.SettingsInputAntenna, SettingsRoute.SERVICES),
+    IRC_ACCOUNT("IRC account", Icons.Filled.Lock, SettingsRoute.IRC_ACCOUNT),
     THIS_DEVICE("This Device", Icons.Filled.PhoneAndroid, SettingsRoute.THIS_DEVICE),
     ENCRYPTION("Encryption", Icons.Filled.Lock, SettingsRoute.ENCRYPTION),
     DISPLAY("Display", Icons.Filled.FormatSize, SettingsRoute.DISPLAY),
+    MESSENGER("Messenger", Icons.Filled.NotificationsActive, SettingsRoute.MESSENGER),
     NOTIFICATIONS("Notifications", Icons.Filled.NotificationsActive, SettingsRoute.NOTIFICATIONS),
     HIGHLIGHTS("Highlight Words", Icons.Filled.BorderColor, SettingsRoute.HIGHLIGHTS),
     BLOCKED("Blocked Users", Icons.Filled.PanTool, SettingsRoute.BLOCKED);
 
     fun tint(c: FiberIrcColors): Color = when (this) {
-        SESSIONS -> c.accent
-        BOUNCER -> c.violet
+        SESSIONS, DEVICES -> c.accent
+        BOUNCER, SERVICES, IRC_ACCOUNT -> c.violet
         THIS_DEVICE -> c.submitGreen
         ENCRYPTION -> c.online
         DISPLAY -> c.fiber
         NOTIFICATIONS -> c.error
+        MESSENGER -> c.fiber
         HIGHLIGHTS -> Brand.amber
         BLOCKED -> Brand.teal
     }
@@ -165,10 +191,13 @@ private enum class Destination(val title: String, val icon: ImageVector, val rou
 }
 
 private enum class FooterItem(val title: String, val icon: ImageVector?) {
-    SUPPORT("Contact Support", Icons.AutoMirrored.Filled.HelpOutline),
+    GETTING_STARTED("Getting started", Icons.AutoMirrored.Filled.HelpOutline),
+    SUPPORT("Help & Feedback", Icons.AutoMirrored.Filled.HelpOutline),
+    FUND("Community fund", Icons.AutoMirrored.Filled.Article),
     TERMS("Terms of Use", Icons.AutoMirrored.Filled.Article),
     PRIVACY("Privacy Policy", Icons.Filled.PrivacyTip),
     DIAGNOSTICS("Export Diagnostics", Icons.Filled.IosShare),
+    CHANGELOG("Changelog", Icons.AutoMirrored.Filled.Article),
     VERSION("Version", null),
     CHECK_FOR_UPDATES(UpdateTexts.CHECK_TITLE, Icons.Filled.SystemUpdate),
 }
@@ -182,7 +211,7 @@ private sealed interface Profile {
 fun Appearance.title(): String = when (this) {
     Appearance.SYSTEM -> "System"
     Appearance.LIGHT -> "Light"
-    Appearance.DARK -> "Dark"
+    Appearance.DARK -> "Original"
     Appearance.GRUVBOX -> "Gruvbox"
     Appearance.MONOKAI -> "Monokai"
     Appearance.DRACULA -> "Dracula"
@@ -190,6 +219,15 @@ fun Appearance.title(): String = when (this) {
 }
 
 /** Case- and diacritic-insensitive "contains" (`.caseInsensitive, .diacriticInsensitive`). */
+private val displaySearch = listOf(
+    "Appearance" to "Theme Original Light Gruvbox Monokai Dracula mIRC", "Language" to "Display language Automatic",
+    "Text size" to "Font scale reset", "Message layout" to "Inline Separate Compact Comfortable",
+    "Messages" to "Timestamps grouping avatars member prefixes format colours monospace mode indicators",
+    "Chat & embeds" to "Images videos uploads autoplay pastes typing trackers blur privacy",
+    "Typing & presence" to "Idle away preview size sidebar tooltips device defaults",
+    "Local history" to "Scrollback 24 hours preload", "Seasonal cards" to "Holiday themes", "Photo sharing" to "Image size",
+)
+
 internal fun foldedContains(text: String, query: String): Boolean = fold(text).contains(fold(query))
 
 private fun fold(s: String): String =
@@ -215,6 +253,7 @@ fun SettingsScreen(
     appUpdates: AppUpdates,
     onNavigate: (SettingsRoute) -> Unit,
     onClose: () -> Unit,
+    onJump: (SettingsRoute, String) -> Unit,
 ) {
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
@@ -253,7 +292,7 @@ fun SettingsScreen(
         Destination.DISPLAY -> appearance.title()
         Destination.NOTIFICATIONS -> notificationsAllowed?.let { if (it) "Allowed" else "Off" }
         Destination.HIGHLIGHTS -> highlightWords.size.toString()
-        Destination.BLOCKED -> masks.mapNotNull(BlockListStore::nickPattern).size.toString()
+        Destination.BLOCKED -> masks.size.toString()
         Destination.ENCRYPTION -> when (e2eeState) {
             is E2eeServiceState.Running -> if (e2eeState.status.locked) "Locked" else if (e2eeState.status.ready) "On" else "Setup"
             is E2eeServiceState.Unavailable, is E2eeServiceState.RecoveryRequired -> "Problem"
@@ -264,15 +303,19 @@ fun SettingsScreen(
 
     fun openSite(path: String) = LinkOpener.open(context, "${baseUrl.trimEnd('/')}/$path", deviceSettings.settings.value.openLinksInApp)
 
+    val hub = com.kevinpostal.fiberirc.ui.shell.LocalHubPeople.current
     fun select(item: FooterItem) {
         when (item) {
-            FooterItem.SUPPORT -> openSite("support")
+            FooterItem.SUPPORT -> if (hub != null) hub.shell.hubPage = "support" else openSite("support")
+            FooterItem.FUND -> if (hub != null) hub.shell.hubPage = "fund"
+            FooterItem.GETTING_STARTED -> { accountSettings.welcome.open(); onClose() }
             FooterItem.TERMS -> openSite("terms")
             FooterItem.PRIVACY -> openSite("privacy")
             FooterItem.DIAGNOSTICS -> scope.launch {
                 Diagnostics.export(context, Diagnostics.header(context, appearance, accountSettings.display.value.showUserIcons))
                     .onFailure { alerts.show("Couldn't export diagnostics", it) }
             }
+            FooterItem.CHANGELOG -> openSite("changelog")
             FooterItem.VERSION -> Unit
             // The caller's scope only waits: the shared check outlives Settings and the root host shows the result.
             FooterItem.CHECK_FOR_UPDATES -> scope.launch { appUpdates.check(manual = true) }
@@ -282,27 +325,66 @@ fun SettingsScreen(
     val trimmed = query.trim()
     val searching = trimmed.isNotEmpty()
     fun matches(title: String) = !searching || foldedContains(title, trimmed)
-    val destinations = Destination.entries.filter { (it != Destination.ENCRYPTION || sessionActions.e2ee != null) && matches(it.title) }
+    val destinations = mutableListOf<Destination>()
+    for (item in Destination.entries) {
+        if (item == Destination.ENCRYPTION && sessionActions.e2ee == null) continue
+        val terms = when (item) {
+            Destination.DISPLAY -> "Appearance Text size Theme Language Timestamp Chat Embeds " + appLabel("Language")
+            Destination.MESSENGER -> "New message alerts Sign-on Sign-off Sound Away Friends"
+            Destination.NOTIFICATIONS -> "Sound Push Quiet hours Snooze Email Privacy Channel network overrides Grouping Delivery test Why was I notified"
+            Destination.HIGHLIGHTS -> "Mention Keyword Urgent"
+            Destination.BLOCKED -> "Ignore Masks"
+            else -> ""
+        }
+        if (matches(item.title) || matches(appLabel(item.title)) || matches(terms)) destinations.add(item)
+    }
     val footerItems = FooterItem.entries.filter { matches(it.title) }
     val signOutTitle = "Sign Out"
     val deleteTitle = "Delete Account…"
     val destructive = listOf(signOutTitle, deleteTitle).filter { matches(it) }
-    val noResults = searching && destinations.isEmpty() && footerItems.isEmpty() && destructive.isEmpty()
+    val accountMatch = matches("Account Username Sign-in methods Password Profile Chat history allowance") || matches(appLabel("Account"))
+    val shortcuts = if (!searching) emptyList() else buildList<Pair<SettingsRoute, String>> {
+        for ((name, terms) in displaySearch) if (matches("$name $terms") || matches(appLabel(name))) add(SettingsRoute.DISPLAY to name)
+        if (notificationPolicy.view.value != null) for (panel in DeliveryPanel.entries) {
+            if (matches(panel.label)) add(SettingsRoute.NOTIFICATIONS to panel.label)
+        }
+        if (matches("Set a password Change Password")) add(SettingsRoute.CHANGE_PASSWORD to "Password")
+    }.take(8)
+    var cursor by remember(trimmed) { mutableStateOf(0) }
+    fun choose() {
+        val selected = shortcuts.getOrNull(cursor)
+        if (selected != null) onJump(selected.first, selected.second)
+        else if (accountMatch && profile is Profile.SignedIn) onNavigate(SettingsRoute.ACCOUNT)
+        else destinations.firstOrNull()?.let { onNavigate(it.route) }
+    }
+    val noResults = searching && shortcuts.isEmpty() && !accountMatch && destinations.isEmpty() && footerItems.isEmpty() && destructive.isEmpty()
 
     SettingsScaffold(
-        title = "Settings",
-        onBack = onClose,
+        title = appLabel("Settings"),
+        onBack = { if (searching) query = "" else onClose() },
         below = {
             SearchField(
                 query,
                 { query = it },
-                "Search Settings",
-                modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter),
+                appLabel("Search Settings"),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter).onPreviewKeyEvent { event ->
+                    if (!searching || event.type != KeyEventType.KeyDown || shortcuts.isEmpty()) false else when (event.key) {
+                        Key.DirectionDown -> { cursor = (cursor + 1) % shortcuts.size; true }
+                        Key.DirectionUp -> { cursor = (cursor + shortcuts.lastIndex) % shortcuts.size; true }
+                        Key.Enter -> { choose(); true }
+                        Key.Escape -> { query = ""; true }
+                        else -> false
+                    }
+                },
+                onSearch = { if (searching) choose() },
             )
         },
         message = if (noResults) "No results" else null,
     ) {
-        if (!searching) {
+        if (shortcuts.isNotEmpty()) settingsSection("matchingSections", header = "Jump to", rows = shortcuts.mapIndexed { i, (route, label) ->
+            { SettingsRow(appLabel(label), titleColor = if (cursor == i) c.accent else null, onClick = { onJump(route, label) }) }
+        })
+        if (accountMatch) {
             settingsSection(
                 key = "profile",
                 rows = listOf {
@@ -328,7 +410,7 @@ fun SettingsScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(Grid.gutter)) {
                             for (d in row) {
                                 DestinationTile(
-                                    title = d.title,
+                                    title = appLabel(d.title),
                                     icon = d.icon,
                                     tint = d.tint(c),
                                     glyph = d.glyph,
@@ -370,7 +452,11 @@ fun SettingsScreen(
                             SettingsRow(
                                 title = item.title,
                                 leading = item.icon?.let { icon -> { Icon(icon, contentDescription = null, tint = c.link) } },
-                                value = if (item == FooterItem.VERSION) "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})" else null,
+                                value = when (item) {
+                                    FooterItem.VERSION -> "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                                    FooterItem.SUPPORT -> hub?.shell?.supportUnread?.takeIf { it > 0 }?.let { "$it unread" }
+                                    else -> null
+                                },
                                 onClick = if (item == FooterItem.VERSION || busy) null else ({ select(item) }),
                             )
                         }
@@ -398,12 +484,7 @@ fun SettingsScreen(
                                         busy = false
                                     }
                                 } else {
-                                    confirmation = Confirmation(
-                                        title = "Delete Account",
-                                        message = "Delete your IRC Fiber account? This permanently erases your account, networks, " +
-                                            "history and NickServ registration on every device.",
-                                        button = "Delete",
-                                    ) {
+                                    confirmation = deleteConfirmation {
                                         busy = true
                                         scope.launch {
                                             sessionActions.deleteAccount().onFailure { alerts.show("Account not deleted", it) }

@@ -100,7 +100,17 @@ object ChannelInfoText {
  * screen: [onClose] runs, then [onOpenLink].
  */
 @Composable
-fun ChannelInfoScreen(client: IrcClient, buffer: IrcBuffer, onClose: () -> Unit, onOpenLink: (ChatLink) -> Unit) {
+fun ChannelInfoScreen(client: IrcClient, buffer: IrcBuffer, onClose: () -> Unit, onOpenLink: (ChatLink) -> Unit,
+    api: com.kevinpostal.fiberirc.data.api.SiteApi? = null) {
+    var panel by remember(buffer) { mutableStateOf("") }
+    if (api != null && panel.isNotEmpty()) {
+        val close = { panel = "" }
+        when (panel) {
+            "access" -> com.kevinpostal.fiberirc.ui.actions.SavedAccess(api, client, buffer, emptyList(), "access", false, close)
+            "live" -> ChannelTools(api, client, buffer, close)
+            else -> com.kevinpostal.fiberirc.ui.actions.ServiceDialog(api, client, panel, buffer, onDismiss = close)
+        }
+    }
     var listMode by remember { mutableStateOf<Char?>(null) }
     val shownList = listMode
     if (shownList != null) {
@@ -152,6 +162,7 @@ fun ChannelInfoScreen(client: IrcClient, buffer: IrcBuffer, onClose: () -> Unit,
     /** Sends the edited topic (one line; an empty one clears it). The server's TOPIC echo updates the screen. */
     fun saveTopic() {
         val text = draft.split("\r\n", "\n", "\r").joinToString(" ")
+        if (!client.activeChannel(buffer) || !ChannelInfoText.canEditTopic(buffer.member(client.nick)?.rank ?: 0, buffer.channelModes)) return
         if (text != (buffer.topic ?: "")) client.setTopic(text, buffer)
         endEdit()
     }
@@ -162,7 +173,7 @@ fun ChannelInfoScreen(client: IrcClient, buffer: IrcBuffer, onClose: () -> Unit,
     }
 
     BackHandler(editing, ::endEdit)
-    val canEdit = ChannelInfoText.canEditTopic(rank, buffer.channelModes)
+    val canEdit = client.activeChannel(buffer) && ChannelInfoText.canEditTopic(rank, buffer.channelModes)
     SettingsScaffold(
         title = buffer.name,
         onBack = onClose,
@@ -185,6 +196,29 @@ fun ChannelInfoScreen(client: IrcClient, buffer: IrcBuffer, onClose: () -> Unit,
         },
     ) {
         val setBy = ChannelInfoText.setBy(buffer.topicSetBy, buffer.topicSetAt)
+        if (api != null && client.activeChannel(buffer)) {
+            val sections = buildList {
+                if (client.channelOperator(buffer)) add("Modes, channel name & avatar" to "live")
+                if (buffer.namesComplete && buffer.member(client.nick) != null) {
+                    add("Channel Central" to "channel")
+                    add("Saved access" to "access")
+                    add("Channel bot" to "bot")
+                    add("Write a memo…" to "channelMemo")
+                }
+            }
+            if (sections.isNotEmpty()) settingsSection(key = "central", rows = sections.map { (title, key) ->
+                { SettingsRow(title, onClick = { panel = key }) }
+            })
+        }
+        if (editing) item {
+            androidx.compose.foundation.lazy.LazyRow {
+                for ((title, code) in listOf("Bold" to "\u0002", "Italic" to "\u001D", "Underline" to "\u001F",
+                    "Strike" to "\u001E", "Mono" to "\u0011", "Color" to "\u0003", "Reset" to "\u000F")) {
+                    item { androidx.compose.material3.TextButton(onClick = { draft += code }) { Text(title) } }
+                }
+            }
+        }
+        if (!canEdit && 't' in buffer.channelModes) item { Text("Only channel operators can change this topic (+t).") }
         settingsSection(
             key = "topic",
             header = ChannelInfoText.topicHeader(editing, client.topicLength, draft),

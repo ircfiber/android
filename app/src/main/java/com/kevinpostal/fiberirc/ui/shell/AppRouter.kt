@@ -31,6 +31,52 @@ sealed interface BufferLink {
  * hand-off is not a buffer link: [isAuthRedirect] tells it apart so `MainActivity` gives it to the login screen.
  */
 object AppRouter {
+    internal val pendingAccount = MutableStateFlow<AccountLink?>(null)
+    internal val pendingSettings = MutableStateFlow<com.kevinpostal.fiberirc.ui.settings.SettingsRoute?>(null)
+
+    internal fun openAccount(text: String, site: String = com.kevinpostal.fiberirc.BuildConfig.API_BASE_URL): Boolean {
+        AccountLink.parse(text, site)?.let { pendingAccount.value = it; return true }
+        settingsRoute(text, site)?.let { pendingSettings.value = it; return true }
+        return false
+    }
+    internal val pendingMedia = MutableStateFlow<com.kevinpostal.fiberirc.ui.media.MediaRoute?>(null)
+    internal val pendingHub = MutableStateFlow<String?>(null)
+
+    internal fun openHub(url: String, site: String = com.kevinpostal.fiberirc.BuildConfig.API_BASE_URL): Boolean {
+        val uri = parseUri(url) ?: return false
+        val base = parseUri(site) ?: return false
+        if (uri.rawFragment != null || uri.userInfo != null || !uri.scheme.equals(base.scheme, true) ||
+            !uri.rawAuthority.equals(base.rawAuthority, true)) return false
+        pendingHub.value = when (uri.rawPath) {
+            "/" -> when (uri.rawQuery) {
+                "/people" -> "people"
+                "/activity" -> "activity"
+                "/feedback" -> "support"
+                else -> return false
+            }
+            "/fund" -> if (uri.rawQuery == null) "fund" else return false
+            else -> return false
+        }
+        return true
+    }
+
+    internal val pendingStyle = MutableStateFlow(false)
+
+    internal fun openStyle(url: String, site: String = com.kevinpostal.fiberirc.BuildConfig.API_BASE_URL): Boolean {
+        val uri = parseUri(url) ?: return false
+        val base = parseUri(site) ?: return false
+        if (uri.rawPath != "/" || uri.rawQuery != "/text-style" || uri.rawFragment != null || uri.userInfo != null ||
+            !uri.scheme.equals(base.scheme, true) || !uri.rawAuthority.equals(base.rawAuthority, true)) return false
+        pendingStyle.value = true
+        return true
+    }
+
+    internal fun openMedia(url: String, site: String = com.kevinpostal.fiberirc.BuildConfig.API_BASE_URL): Boolean {
+        val route = com.kevinpostal.fiberirc.ui.media.MediaRoute.parse(url, site) ?: return false
+        pendingMedia.value = route
+        return true
+    }
+
     private val _pending = MutableStateFlow<BufferLink?>(null)
 
     /** The newest link not yet opened by the session. */
@@ -103,7 +149,7 @@ object AppRouter {
             _pendingEncryptedDraft.value = it
             return
         }
-        parse(uri)?.let(::open)
+        if (!openAccount(uri) && !openHub(uri) && !openStyle(uri) && !openMedia(uri)) parse(uri)?.let(::open)
     }
 
     /** The draft id of `fiberirc://encrypted-draft?id=<lower-case UUID>`, else null. */

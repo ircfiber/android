@@ -16,15 +16,15 @@ class VoiceMicTestSessionTest {
         override suspend fun readLevel(): Float { reads++; return .5f }
         override fun close() { releases++ }
     }
-    @Test fun emitsLocalLevelsAndReleasesAtTenSeconds() = runTest {
+    @Test fun emitsLocalLevelsAndReleasesAtThirtySeconds() = runTest {
         val levels = mutableListOf<Float?>()
         val input = Capture()
         val test = VoiceMicTestSession(this, { levels += it }, { throw it })
         test.start(input); runCurrent()
         assertTrue(test.active); assertEquals(.5f, levels.last()!!, 0f)
-        advanceTimeBy(10_000); runCurrent()
+        advanceTimeBy(30_000); runCurrent()
         assertFalse(test.active); assertNull(levels.last()); assertEquals(1, input.releases)
-        assertEquals(100, input.reads)
+        assertEquals(300, input.reads)
     }
     @Test fun everyIneligibleTransitionStopsAndReleasesCapture() = runTest {
         val transitions = listOf(

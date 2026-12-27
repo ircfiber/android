@@ -105,7 +105,7 @@ data class StylePreview(
     val lines: List<String>,
     /** Longest line in UTF-8 bytes. */
     val longest: Int,
-    /** Lines over [ComposeStylePipeline.BUDGET_BYTES] (the engine wraps those). */
+    /** Lines over the active target's payload budget. */
     val over: Int,
 )
 
@@ -113,12 +113,12 @@ data class StylePreview(
  * Renders [raw] (or the sample text when it is blank) through the real pipeline and measures the
  * wire lines. Pure: the sheet runs it off the main thread, tests call it directly.
  */
-fun previewFor(style: ComposeStyle, raw: String): StylePreview {
+fun previewFor(style: ComposeStyle, raw: String, budget: Int = ComposeStylePipeline.BUDGET_BYTES): StylePreview {
     val text = raw.trim { it.isWhitespace() }.ifEmpty { ComposeStyleDraft.SAMPLE }
-    val lines = ComposeStylePipeline.render(text, style).split('\n')
+    val lines = ComposeStylePipeline.render(text, style, wrapLongLines = false).split('\n')
         .filter { IrcFormatting.strip(it).trim { ch -> ch.isWhitespace() }.isNotEmpty() }
     val bytes = lines.map { it.toByteArray(Charsets.UTF_8).size }
-    return StylePreview(lines, bytes.maxOrNull() ?: 0, bytes.count { it > ComposeStylePipeline.BUDGET_BYTES })
+    return StylePreview(lines, bytes.maxOrNull() ?: 0, bytes.count { it > budget })
 }
 
 sealed interface SearchAction {

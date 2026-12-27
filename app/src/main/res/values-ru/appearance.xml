@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_label_settings">Настройки</string>
+    <string name="app_label_account">Учётная запись</string>
+    <string name="app_label_login_sessions">Сеансы входа</string>
+    <string name="app_label_this_device">Это устройство</string>
+    <string name="app_label_encryption">Шифрование</string>
+    <string name="app_label_display">Отображение</string>
+    <string name="app_label_notifications">Уведомления</string>
+    <string name="app_label_highlight_words">Выделяемые слова</string>
+    <string name="app_label_blocked_users">Заблокированные пользователи</string>
+    <string name="app_label_search_settings">Поиск в настройках</string>
+    <string name="app_label_language">Язык</string>
+    <string name="app_label_display_language">Язык интерфейса</string>
+    <string name="app_label_appearance">Оформление</string>
+    <string name="app_label_text_size">Размер текста</string>
+    <string name="app_label_reset_text">Сбросить размер текста</string>
+    <string name="app_label_undo">Отменить</string>
+    <string name="app_label_home">Главная</string>
+    <string name="app_label_people">Люди</string>
+    <string name="app_label_voice">Голос</string>
+    <string name="app_label_activity">Активность</string>
+</resources>

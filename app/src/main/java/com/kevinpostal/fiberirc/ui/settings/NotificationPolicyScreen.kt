@@ -144,10 +144,14 @@ internal fun snoozeSummary(view: NotificationPolicyView, now: Long): String {
 @Composable
 fun NotificationPolicyScreen(
     store: NotificationPolicyStore,
+    api: com.kevinpostal.fiberirc.data.api.SiteApi,
     highlightWordCount: Int,
     baseUrl: String,
     openLinksInApp: Boolean,
     onOpenHighlightWords: () -> Unit,
+    bufferPrefs: com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore?,
+    onOpenSessions: () -> Unit,
+    startSection: String? = null,
     onBack: () -> Unit,
 ) {
     val c = LocalFiberIrcColors.current
@@ -186,10 +190,23 @@ fun NotificationPolicyScreen(
         save { store.patchPolicy(JsonObject(mapOf("quiet" to JsonObject(mapOf(*pairs))))) }
 
     val view = current
-    SettingsScaffold(title = "Notifications", onBack = onBack) {
+    var panel by remember { mutableStateOf(DeliveryPanel.entries.firstOrNull { it.label == startSection }) }
+    if (view != null && panel != null) {
+        DeliverySettings(api, store, view, checkNotNull(panel), bufferPrefs, onOpenSessions) { panel = null }
+        return
+    }
+    SettingsScaffold(title = appLabel("Notifications"), onBack = onBack) {
         if (view == null) return@SettingsScaffold
         val policy = view.policy
         val self = view.selfRef
+        if (policy.migratedAt > 0 && !policy.bannerDismissed) {
+            settingsSection(key = "migration", header = "Your notification settings were upgraded", rows = listOf(
+                { SettingsRow("Use Mentions & DMs", onClick = { save { store.patchPolicy(JsonObject(mapOf(
+                    "applyPreset" to JsonPrimitive("focused"), "bannerDismissed" to JsonPrimitive(true),
+                ))) } }) },
+                { SettingsRow("Keep my settings", onClick = { save { store.patchPolicy(JsonObject(mapOf("bannerDismissed" to JsonPrimitive(true)))) } }) },
+            ))
+        }
 
         settingsSection(
             key = "status",
@@ -225,6 +242,9 @@ fun NotificationPolicyScreen(
             ),
         )
 
+        settingsSection(key = "delivery", header = "Delivery & privacy", rows = DeliveryPanel.entries.map { next ->
+            { SettingsRow(next.label, onClick = { panel = next }, trailing = { Chevron() }) }
+        })
         settingsSection(
             key = "presets",
             header = "Notify Me About",
@@ -244,7 +264,7 @@ fun NotificationPolicyScreen(
                 }
                 if (view.preset == CUSTOM) {
                     add {
-                        SettingsRow("Custom", subtitle = "Set on ircfiber.com", modifier = Modifier.testTag("notifications.preset.custom")) {
+                        SettingsRow("Custom", subtitle = "Edit the delivery matrix", onClick = { panel = DeliveryPanel.MATRIX }, modifier = Modifier.testTag("notifications.preset.custom")) {
                             Icon(Icons.Filled.Check, contentDescription = "Selected", tint = c.accent)
                         }
                     }
@@ -257,8 +277,19 @@ fun NotificationPolicyScreen(
             settingsSection(
                 key = "device",
                 header = "On This Phone",
-                footer = "Push and sound for this phone. A change here overrides your account default for this phone only.",
+                footer = "The push switch changes all message categories on this phone. Choose individual categories below. Android permission is managed separately.",
                 rows = buildList<@Composable () -> Unit> {
+                    add {
+                        val receiving = NOTIFY_CLASSES.any { policy.resolveCell(self, it, "mobile") }
+                        SettingsSwitchRow("Push notifications on this phone", receiving, enabled = allowed == true || receiving) { on ->
+                            save {
+                                val cells = NOTIFY_CLASSES.associate { cls ->
+                                    "$cls.mobile" to if (on == policy.accountCell(cls, "mobile")) kotlinx.serialization.json.JsonNull else JsonPrimitive(on)
+                                }
+                                store.patchClient("self", JsonObject(mapOf("cells" to JsonObject(cells))))
+                            }
+                        }
+                    }
                     for (cls in NOTIFY_CLASSES) {
                         add {
                             val changed = policy.overrides(self, cls, "mobile") || policy.overrides(self, cls, "sound")
@@ -332,6 +363,7 @@ fun NotificationPolicyScreen(
                     ) { mode -> quietPatch("tzMode" to JsonPrimitive(mode)) }
                 },
                 {
+                    SettingsRow("Edit windows, timezone and exceptions", onClick = { panel = DeliveryPanel.QUIET }, trailing = { Chevron() })
                     SettingsSwitchRow("Summary When Quiet Hours End", quiet.summary) { on ->
                         quietPatch("summary" to JsonPrimitive(on))
                     }

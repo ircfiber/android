@@ -20,7 +20,7 @@ class HubRouter(private val prefs: SharedPreferences? = null) {
 
     /**
      * The server whose channels the Home tab lists (a network id, or the network name when there is none), kept across
-     * launches. Null, or a server that has gone, shows the first one ([shownNetwork]).
+     * launches. A blank, unset or missing selection shows all servers.
      */
     var selectedNetwork by mutableStateOf(prefs?.getString(KEY_SELECTED_NETWORK, null))
         private set
@@ -43,9 +43,6 @@ class HubRouter(private val prefs: SharedPreferences? = null) {
         selectedNetwork = id
         prefs?.edit()?.putString(KEY_SELECTED_NETWORK, id)?.apply()
     }
-
-    /** The server to list among [networks] (rail order): the selected one, else the first. */
-    fun shownNetwork(networks: List<String>): String? = selectedNetwork?.takeIf { it in networks } ?: networks.firstOrNull()
 
     /** Pushes [route] onto the current tab's stack (a row tap, a link, a switcher pick). */
     fun push(route: HubRoute) {

@@ -1,6 +1,9 @@
 package com.kevinpostal.fiberirc.ui.chat
 
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -32,8 +35,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.irc.IrcLine
-import com.kevinpostal.fiberirc.data.irc.IrcLineKind
-import com.kevinpostal.fiberirc.data.irc.mentions
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.nickColor
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -68,6 +69,9 @@ fun ChatLog(
     callbacks: ChatRowCallbacks,
     header: HistoryHeaderState,
     canPage: Boolean,
+    arrivals: Int,
+    mentionArrivals: Int,
+    revealing: Boolean,
     modifier: Modifier = Modifier,
     state: LazyListState = rememberLazyListState(),
     /** Height of what floats over the log's end (the composer and the tab bar): the last row rests above it. */
@@ -75,6 +79,7 @@ fun ChatLog(
     flashKey: String? = null,
     onNearTop: () -> Unit = {},
     onMarkRead: () -> Unit = {},
+    reactions: @Composable (IrcLine) -> Unit,
     mediaContent: @Composable (row: ChatRow.Media, textWidth: Dp) -> Unit = { _, _ -> },
 ) {
     val density = LocalDensity.current
@@ -84,11 +89,13 @@ fun ChatLog(
     val currentNearTop by rememberUpdatedState(onNearTop)
 
     // Item 0 is the history header; row i is item i + 1.
-    var sticksToBottom by remember { mutableStateOf(true) }
+    var sticksToBottom by remember { mutableStateOf(!revealing) }
     var newWhileScrolledUp by remember { mutableIntStateOf(0) }
     var newMentionsWhileScrolledUp by remember { mutableIntStateOf(0) }
     var topDismissed by remember { mutableStateOf(false) }
-    var previousRows by remember { mutableStateOf<List<ChatRow>?>(null) }
+    var lastArrival by remember { mutableIntStateOf(arrivals) }
+    var lastMention by remember { mutableIntStateOf(mentionArrivals) }
+    LaunchedEffect(revealing) { if (revealing) sticksToBottom = false }
 
     val isNearBottom by remember {
         derivedStateOf {
@@ -118,7 +125,9 @@ fun ChatLog(
         }
     }
     LaunchedEffect(state, header, canPage) {
-        if (canPage) snapshotFlow { isNearTop }.distinctUntilChanged().filter { it }.collect { currentNearTop() }
+        if (canPage && header == HistoryHeaderState.IDLE) {
+            snapshotFlow { isNearTop }.distinctUntilChanged().filter { it }.collect { currentNearTop() }
+        }
     }
 
     // The composer grew, the keyboard came or went: the newest row stays in view.
@@ -126,31 +135,17 @@ fun ChatLog(
         if (sticksToBottom && rows.isNotEmpty()) state.scrollToItem(rows.size)
     }
     // Follow appends: to the bottom when stuck there, else count them for the bottom bar.
-    LaunchedEffect(rows) {
-        val old = previousRows
-        previousRows = rows
-        if (rows.isEmpty()) return@LaunchedEffect
-        if (old == null || sticksToBottom) {
-            state.scrollToItem(rows.size) // the last row (header is item 0)
-            return@LaunchedEffect
-        }
-        val added = when (val d = ChatRowDiff.diff(old, rows)) {
-            is ChatRowDiff.Append -> d.rows
-            is ChatRowDiff.ReplaceTail -> rows.subList(minOf(old.size, rows.size), rows.size)
-            ChatRowDiff.Reload -> emptyList()
-        }
-        for (row in added) {
-            val line = when (row) {
-                is ChatRow.Line -> row.line
-                is ChatRow.Art -> row.line
-                else -> continue
-            }
-            if (!countsAsNew(line, style.ownNick)) continue
-            if (line.mentions(style.ownNick) || HighlightMatcher.matches(line, style.highlightWords, style.ownNick, style.highlightOptions)) {
-                newMentionsWhileScrolledUp += 1
-            } else {
-                newWhileScrolledUp += 1
-            }
+    LaunchedEffect(rows, arrivals) {
+        val count = arrivals - lastArrival
+        val mentions = mentionArrivals - lastMention
+        lastArrival = arrivals
+        lastMention = mentionArrivals
+        if (rows.isEmpty() || revealing) return@LaunchedEffect
+        if (sticksToBottom) {
+            state.scrollToItem(rows.size)
+        } else {
+            newMentionsWhileScrolledUp += mentions
+            newWhileScrolledUp += count - mentions
         }
     }
 
@@ -170,10 +165,16 @@ fun ChatLog(
         val containerWidth = maxWidth
         val artHeaderStyle = remember { ChatRowStyle.chatTextStyle(mono = true, bold = true, scale = 1.0) }
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = bottomInset)) {
-            item(key = "historyHeader", contentType = "historyHeader") { HistoryHeader(header, style) }
+            item(key = "historyHeader", contentType = "historyHeader") {
+                val retry = header == HistoryHeaderState.FAILED && canPage
+                HistoryHeader(header, style, if (retry) Modifier.clickable(onClick = onNearTop) else Modifier)
+            }
             itemsIndexed(rows, key = { i, _ -> keys[i] }, contentType = { _, row -> row::class.simpleName }) { _, row ->
                 when (row) {
-                    is ChatRow.Line -> MessageRow(row, style, callbacks, flash = row.anchorKey == flashKey)
+                    is ChatRow.Line -> {
+                        MessageRow(row, style, callbacks, flash = row.anchorKey == flashKey)
+                        reactions(row.line)
+                    }
                     is ChatRow.Day -> DaySeparator(row.date, style)
                     is ChatRow.NewMessages -> NewMessagesDivider(style)
                     is ChatRow.Membership -> MembershipRow(row, style, onToggle = { callbacks.onToggleGroup(row.group.id) })
@@ -212,6 +213,28 @@ fun ChatLog(
             }
         }
         Column(Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
+            if (!isNearBottom) {
+                val index = state.firstVisibleItemIndex - 1
+                val first = rows.getOrNull(index) as? ChatRow.Line
+                if (first != null) {
+                    val date = remember(first.line.time) {
+                        java.time.format.DateTimeFormatter.ofPattern("MMM d, HH:mm")
+                            .withZone(java.time.ZoneId.systemDefault()).format(first.line.time)
+                    }
+                    Text("$date · Jump to live", color = style.colors.accent, modifier = Modifier
+                        .background(style.colors.background).clickable {
+                            sticksToBottom = true
+                            scope.launch { state.scrollToItem(rows.size) }
+                        }.padding(12.dp))
+                    if (style.separateNickLine && !first.header && first.line.sender != null) {
+                        val start = remember(rows, index) { runStart(rows, index) }
+                        if (start != null) Text("↑ ${first.line.sender} · Start of group", color = style.colors.accent,
+                            modifier = Modifier.background(style.colors.background).clickable {
+                                scope.launch { state.scrollToItem(start + 1) }
+                            }.padding(12.dp))
+                    }
+                }
+            }
             if (!topDismissed && unreadAbove > 0) {
                 TopUnreadBar(
                     unreadAbove,
@@ -246,11 +269,15 @@ fun ChatLog(
     }
 }
 
-/** iOS `didAppendLine`: someone else's message/action/notice arriving below the screen. */
-private fun countsAsNew(line: IrcLine, ownNick: String): Boolean {
-    val chat = line.kind == IrcLineKind.MESSAGE || line.kind == IrcLineKind.ACTION || line.kind == IrcLineKind.NOTICE
-    val sender = line.sender ?: return false
-    return chat && !sender.equals(ownNick, ignoreCase = true)
+internal fun runStart(rows: List<ChatRow>, index: Int): Int? {
+    val line = (rows.getOrNull(index) as? ChatRow.Line)?.line ?: return null
+    for (i in index - 1 downTo 0) {
+        val row = rows[i]
+        if (row is ChatRow.Media) continue
+        if (row !is ChatRow.Line || row.line.kind != line.kind || !row.line.sender.equals(line.sender, true)) return null
+        if (row.header) return i
+    }
+    return null
 }
 
 /** [ChatRow.anchorKey]s, with `#n` appended to the second and later occurrences of a repeated key. */

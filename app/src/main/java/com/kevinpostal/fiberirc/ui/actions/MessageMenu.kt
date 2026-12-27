@@ -31,12 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.kevinpostal.fiberirc.data.api.SiteApi
 import com.kevinpostal.fiberirc.data.irc.ClientTagFeatures
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
-import com.kevinpostal.fiberirc.data.irc.IrcFormatting
 import com.kevinpostal.fiberirc.data.irc.IrcLine
 import com.kevinpostal.fiberirc.data.irc.IrcLineKind
 import com.kevinpostal.fiberirc.data.irc.IrcSendState
@@ -47,8 +45,6 @@ import com.kevinpostal.fiberirc.ui.components.MenuSeparator
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 /**
  * IRCCloud's long-press on a message (ports `ios/UI/Actions/MessageMenu.swift` for which items a line gets and
@@ -60,8 +56,6 @@ object MessageMenu {
         COPY_URL, SHARE_URL, CLOSE_PREVIEW, COPY_MESSAGE, REPLY, EDIT_MESSAGE, DELETE_MESSAGE, REPORT, BLOCK, CLEAR_BACKLOG,
     }
 
-    /** The server's name for a network's server buffer in [clearBacklog]. */
-    const val SERVER_BUFFER_NAME = "_server"
 
     /**
      * `onURL`: the press is on a URL in the line; `preview`: on one of its inline previews (its URL, and Close
@@ -99,18 +93,12 @@ object MessageMenu {
         val said = line.kind == IrcLineKind.MESSAGE || line.kind == IrcLineKind.ACTION
         if (live && said && features.reply) items += Item.REPLY
         if (own && live && line.kind == IrcLineKind.MESSAGE && features.edit) items += Item.EDIT_MESSAGE
-        if (own && live && said && features.redact) items += Item.DELETE_MESSAGE
+        if (sender.isNotEmpty() && live && (said || line.kind == IrcLineKind.NOTICE) && features.redact) items += Item.DELETE_MESSAGE
         if (sender.isNotEmpty() && !own && (said || line.kind == IrcLineKind.NOTICE)) items += listOf(Item.REPORT, Item.BLOCK)
         if (clearBacklog) items += Item.CLEAR_BACKLOG
         return items
     }
 
-    /** `POST /api/networks/<id>/buffers/clear` — deletes the buffer's stored history on the site. */
-    suspend fun clearBacklog(api: SiteApi, networkId: String, buffer: IrcBuffer): Result<Unit> {
-        val stored = if (buffer.kind == IrcBufferKind.SERVER) SERVER_BUFFER_NAME else buffer.name
-        return api.postJson(listOf("api", "networks", networkId, "buffers", "clear"), buildJsonObject { put("buffer", stored) })
-            .map { }
-    }
 }
 
 /**
@@ -124,6 +112,7 @@ data class MessageMenuTarget(val line: IrcLine, val url: String? = null, val pre
 class MessageMenuState {
     internal sealed interface Step {
         data class Menu(val target: MessageMenuTarget) : Step
+        data class React(val msgid: String) : Step
         data class ConfirmDelete(val msgid: String) : Step
         data object ConfirmClearBacklog : Step
     }
@@ -146,7 +135,7 @@ fun rememberMessageMenuState(): MessageMenuState = remember { MessageMenuState()
  * Hosts [state]'s menu for [buffer] of [client]. The chat owns the composer and the thread view, so it supplies
  * [onReply] (open the line's thread, or focus the composer inside one), [onEdit] (load the line into the composer
  * as a `+draft/edit`) and [onPreviewClosed] (rebuild rows after the URL joined `buffer.hiddenMedia`). Clear Backlog
- * empties the buffer through [IrcClient.clearLines], which tells observers to rebuild.
+ * removes only rows through the server-confirmed boundary.
  */
 @Composable
 fun MessageMenuHost(
@@ -155,6 +144,8 @@ fun MessageMenuHost(
     buffer: IrcBuffer,
     moderation: ModerationController,
     onReply: (IrcLine) -> Unit,
+    onQuote: (IrcLine) -> Unit,
+    onPrivateReply: (IrcLine) -> Unit,
     onEdit: (IrcLine) -> Unit,
     onPreviewClosed: (url: String) -> Unit,
 ) {
@@ -162,6 +153,10 @@ fun MessageMenuHost(
     val scope = rememberCoroutineScope()
     when (val step = state.step) {
         null -> Unit
+        is MessageMenuState.Step.React -> ReactionPicker(
+            onDismiss = state::dismiss,
+            onPick = { client.toggleReaction(buffer, step.msgid, it, addOnly = true); state.dismiss() },
+        )
         is MessageMenuState.Step.Menu -> {
             val (line, url, preview, row) = step.target
             val networkId = client.settings.networkId
@@ -178,13 +173,15 @@ fun MessageMenuHost(
             val actions = items.mapNotNull { item ->
                 when (item) {
                     MessageMenu.Item.RETRY_SEND -> SheetAction("Retry Sending", icon = Icons.Rounded.Refresh) {
-                        client.retryEncryptedSend(line, buffer)
+                        if (!client.retryOwnSend(line, buffer)) {
+                            moderation.showError("Not sent", IllegalStateException("Check the connection, identity, membership and encryption lock."))
+                        }
                     }
                     MessageMenu.Item.DISCARD_SEND -> SheetAction(
-                        if (line.send is IrcSendState.Uncertain) "Dismiss" else "Discard Message",
+                        if (line.send is IrcSendState.Uncertain) "Dismiss" else "Remove unsent message",
                         destructive = true,
                         icon = Icons.Outlined.Cancel,
-                    ) { client.discardEncryptedSend(line, buffer) }
+                    ) { client.discardOwnSend(line, buffer) }
                     MessageMenu.Item.COPY_URL -> url?.let {
                         SheetAction("Copy URL", icon = Icons.Outlined.Link) { copyText(context, "URL", it) }
                     }
@@ -197,8 +194,8 @@ fun MessageMenuHost(
                             onPreviewClosed(it)
                         }
                     }
-                    MessageMenu.Item.COPY_MESSAGE -> SheetAction("Copy Message", icon = Icons.Outlined.ContentCopy) {
-                        copyText(context, "Message", IrcFormatting.strip(line.text))
+                    MessageMenu.Item.COPY_MESSAGE -> SheetAction("Copy text", icon = Icons.Outlined.ContentCopy) {
+                        copyText(context, "Message", line.text)
                     }
                     MessageMenu.Item.REPLY -> SheetAction("Reply", icon = Icons.AutoMirrored.Outlined.Reply) { onReply(line) }
                     MessageMenu.Item.EDIT_MESSAGE -> SheetAction("Edit Message", icon = Icons.Outlined.Edit) { onEdit(line) }
@@ -220,6 +217,26 @@ fun MessageMenuHost(
                 }
             }
             ContextMenu(onDismiss = state::dismiss, row = row) {
+                val held = buffer.line(line.id)
+                val hub = com.kevinpostal.fiberirc.ui.shell.LocalHubPeople.current
+                if (hub != null && nick.isNotBlank() && IrcClient.isValidNick(nick)) {
+                    DropdownMenuItem(text = { Text("Profile · $nick") }, onClick = { state.dismiss(); hub.shell.card = Triple(client, buffer, nick) })
+                    DropdownMenuItem(text = { Text("Find messages from $nick") }, onClick = {
+                        state.dismiss(); hub.shell.navigation.findSender?.invoke(client, buffer, nick)
+                    })
+                }
+                if (held != null && client.canReact(buffer, held)) {
+                    QuickReactions(held, client.nick, onToggle = {
+                        client.toggleReaction(buffer, checkNotNull(held.msgid), it)
+                        state.dismiss()
+                    }, onMore = { state.step = MessageMenuState.Step.React(checkNotNull(held.msgid)) })
+                }
+                if (held != null && !held.redacted && held.sender != null && held.text.isNotBlank() && held.send == null) {
+                    DropdownMenuItem(text = { Text("Quote") }, onClick = { state.dismiss(); onQuote(held) })
+                    if (com.kevinpostal.fiberirc.data.irc.DraftActions.privateReply(client, buffer, held) != null) {
+                        DropdownMenuItem(text = { Text("Reply privately") }, onClick = { state.dismiss(); onPrivateReply(held) })
+                    }
+                }
                 // An encrypted row says how it was protected and who the runtime says sent it.
                 EncryptedRowText.details(line)?.let {
                     Text(
@@ -248,7 +265,11 @@ fun MessageMenuHost(
         is MessageMenuState.Step.ConfirmDelete -> ConfirmDialog(
             title = "Delete this message?",
             action = "Delete",
-            onConfirm = { state.dismiss(); client.redact(step.msgid, buffer) },
+            onConfirm = {
+                state.dismiss()
+                if (client.clientTagFeatures.redact && buffer.lineByMsgid(step.msgid)?.redacted == false) client.redact(step.msgid, buffer)
+                else moderation.showError("Delete message", IllegalStateException("This message can no longer be deleted."))
+            },
             onDismiss = state::dismiss,
         )
         MessageMenuState.Step.ConfirmClearBacklog -> {
@@ -261,9 +282,13 @@ fun MessageMenuHost(
                     val networkId = client.settings.networkId
                     if (networkId.isNotEmpty()) {
                         scope.launch {
-                            MessageMenu.clearBacklog(moderation.api, networkId, buffer)
-                                .onSuccess { client.clearLines(buffer) }
-                                .onFailure { moderation.showError("Couldn't clear $name", it) }
+                            try {
+                                client.clearBacklog(moderation.api, buffer)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                moderation.showError("Couldn't clear $name", e)
+                            }
                         }
                     }
                 },

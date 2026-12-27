@@ -1,25 +1,15 @@
 package com.kevinpostal.fiberirc.ui.voice
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import android.app.PictureInPictureParams
+import android.content.pm.PackageManager
+import android.util.Rational
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,119 +17,112 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.kevinpostal.fiberirc.data.voice.VideoTileKey
-import com.kevinpostal.fiberirc.data.voice.VoiceVideoTrackInfo
-import com.kevinpostal.fiberirc.data.voice.miniPlayerTrack
+import com.kevinpostal.fiberirc.MainActivity
+import com.kevinpostal.fiberirc.data.voice.*
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlin.math.roundToInt
 
-private enum class Corner { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
-
-/**
- * The voice mini player (`VoiceMiniPlayerView`): 168 dp wide, 16:9, starting bottom-right above the
- * dock; drags and snaps to the 4 corners. Tap opens the room screen; the ✕ hides it until a new
- * video track starts. Shown when joined, not on the room screen, and at least one live remote
- * camera/screen track is showing the speaking participant's video, else the first live track.
- */
+/** The activity covers the entire app, including the last chat, until the OS leaves PiP. */
 @Composable
-fun VoiceMiniPlayer(
-    visible: Boolean,
-    tracks: List<VoiceVideoTrackInfo>,
-    speaking: List<String>,
-    video: @Composable BoxScope.(VideoTileKey) -> Unit,
-    onOpen: () -> Unit,
-    modifier: Modifier = Modifier,
-    title: String = "",
-) {
-    if (!visible) return
-    // Remote video only: the local preview lives on the room screen.
-    if (tracks.none { it.live && !it.local }) return
-    val focus = miniPlayerTrack(tracks, speaking) ?: return
-    val videoKey: Any = "${focus.sessionId}:${focus.source}"
-    var dismissedKey by remember { mutableStateOf<Any?>(null) }
-    LaunchedEffect(videoKey) {
-        if (videoKey != dismissedKey) dismissedKey = null
+internal fun VoicePip(owner: VoiceRoomOwner, source: VideoTileKey?) {
+    val state by owner.state.collectAsState()
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (source != null && state.session?.ownedByThisClient == true && state.videoTracks.any {
+                it.live && !it.local && it.sessionId == source.sessionId && it.source == source.source
+            }) LiveKitVideoRenderer(owner, source.sessionId, source.source, false)
+        else Text("Video ended", Modifier.align(Alignment.Center), color = Color.White)
     }
-    if (dismissedKey == videoKey) return
-    val density = LocalDensity.current
-    var corner by remember { mutableStateOf(Corner.BOTTOM_RIGHT) }
+}
+
+@Composable
+internal fun VoiceMiniPlayer(owner: VoiceRoomOwner, baseUrl: String, onOpen: () -> Unit,
+                             onMessage: (VoiceParticipant) -> Unit, modifier: Modifier = Modifier) {
+    val s by owner.state.collectAsState()
+    val session = s.session?.takeIf { it.ownedByThisClient } ?: return
+    val room = s.snapshot?.rooms?.firstOrNull { it.id == session.roomId } ?: return
+    val activity = LocalActivity.current as? MainActivity
+    if (activity?.voicePip?.value == true) return
+    val link = LocalChannel.current
+    val watch = room.watch
+    val sources = s.videoTracks.filter { it.live && !it.local }
+    if (sources.isEmpty() && watch == null) return
+    val screens = sources.filter { it.source == VoiceVideoSource.SCREEN }.map { it.track }
+    var hidden by remember(session.id, screens, watch?.id, link?.restoreVideo) { mutableStateOf(false) }
+    if (hidden) return
+    var selection by remember(session.id, screens, watch?.id) { mutableStateOf<VideoTileKey?>(null) }
+    val selected = sources.firstOrNull { it.sessionId == selection?.sessionId && it.source == selection?.source }
+    val focus = selected ?: if (watch == null) miniPlayerTrack(sources, s.speakers.toList()) else null
+    val person = room.participants.orEmpty().firstOrNull { it.sessionId == focus?.sessionId }
+    val pref = owner.preferences; val id = owner.accountId ?: return
+    var large by remember(id) { mutableStateOf(pref.getBoolean("$id.mini.large", false)) }
+    var right by remember(id) { mutableStateOf(pref.getBoolean("$id.mini.right", true)) }
+    var bottom by remember(id) { mutableStateOf(pref.getBoolean("$id.mini.bottom", true)) }
     var drag by remember { mutableStateOf(IntOffset.Zero) }
+    var menu by remember { mutableStateOf(false) }
+    var pipFailed by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val margin = with(density) { 12.dp.toPx() }
-        val tileW = with(density) { 168.dp.toPx() }
-        val tileH = with(density) { 168.dp.toPx() * 9 / 16 }
-        val maxW = with(density) { maxWidth.toPx() }
-        val maxH = with(density) { maxHeight.toPx() }
-        fun snap(target: Corner): IntOffset = when (target) {
-            Corner.TOP_LEFT -> IntOffset(margin.roundToInt(), margin.roundToInt())
-            Corner.TOP_RIGHT -> IntOffset((maxW - tileW - margin).roundToInt(), margin.roundToInt())
-            Corner.BOTTOM_LEFT -> IntOffset(margin.roundToInt(), (maxH - tileH - margin).roundToInt())
-            Corner.BOTTOM_RIGHT -> IntOffset(
-                (maxW - tileW - margin).roundToInt(),
-                (maxH - tileH - margin).roundToInt(),
-            )
-        }
-        val base = snap(corner)
-        Box(
-            Modifier
-                .offset { IntOffset(base.x + drag.x, base.y + drag.y) }
-                .size(168.dp, 94.5.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(LocalFiberIrcColors.current.inputArea)
-                .pointerInput(maxW, maxH) {
-                    detectDragGestures(
-                        onDrag = { change, amount ->
-                            change.consume()
-                            drag += IntOffset(amount.x.roundToInt(), amount.y.roundToInt())
-                        },
-                        onDragEnd = {
-                            val cx = base.x + drag.x + tileW / 2
-                            val cy = base.y + drag.y + tileH / 2
-                            corner = when {
-                                cx < maxW / 2 && cy < maxH / 2 -> Corner.TOP_LEFT
-                                cx >= maxW / 2 && cy < maxH / 2 -> Corner.TOP_RIGHT
-                                cx < maxW / 2 -> Corner.BOTTOM_LEFT
-                                else -> Corner.BOTTOM_RIGHT
-                            }
-                            drag = IntOffset.Zero
-                        },
-                    )
-                }
-                .clickable(role = Role.Button, onClick = onOpen)
-                .testTag("voiceMiniPlayer"),
-            contentAlignment = Alignment.Center,
-        ) {
-            video(VideoTileKey(focus.sessionId, focus.source))
-            // The speaking title bottom-left, over a dark chip (`VoiceMiniPlayerView.titleLabel`).
-            if (title.isNotEmpty()) {
-                Box(
-                    Modifier.align(Alignment.BottomStart).padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        maxLines = 1,
-                    )
+        val width = minOf(maxWidth, if (focus == null) maxWidth else if (large) 332.dp else 214.dp)
+        val height = minOf(maxHeight, width * (9f / 16) + if (focus == null) 100.dp else 48.dp)
+        val dx = with(density) { (maxWidth - width).roundToPx() }.coerceAtLeast(0)
+        val dy = with(density) { (maxHeight - height).roundToPx() }.coerceAtLeast(0)
+        val x = if (right) dx else 0
+        val y = if (bottom) dy else 0
+        Column(Modifier.offset { IntOffset((x + drag.x).coerceIn(0, dx), (y + drag.y).coerceIn(0, dy)) }
+            .size(width, height).clip(RoundedCornerShape(12.dp)).background(LocalFiberIrcColors.current.inputArea)
+            .testTag("voiceMiniPlayer")) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (focus == null && watch != null) VoiceWatchTile(owner, room, watch, baseUrl)
+                else if (focus != null) {
+                    Box(Modifier.fillMaxSize().clickable(onClick = onOpen)) {
+                        LiveKitVideoRenderer(owner, focus.sessionId, focus.source, false)
+                    }
+                    if (focus.source == VoiceVideoSource.SCREEN && sources.any { it.sessionId == focus.sessionId && it.source == VoiceVideoSource.CAMERA }) {
+                        Box(Modifier.align(Alignment.BottomEnd).size(72.dp, 48.dp)) {
+                            LiveKitVideoRenderer(owner, focus.sessionId, VoiceVideoSource.CAMERA, false)
+                        }
+                    }
                 }
             }
-            // The dark ✕ top-right.
-            Box(
-                Modifier.align(Alignment.TopEnd).padding(6.dp)
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .clickable(role = Role.Button) { dismissedKey = videoKey }
-                    .testTag("voiceMiniPlayerClose"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("✕", style = MaterialTheme.typography.labelMedium, color = Color.White)
+            Row(Modifier.fillMaxWidth().height(48.dp).pointerInput(x, y, dx, dy) {
+                detectDragGestures(onDrag = { change, offset ->
+                    change.consume(); drag += IntOffset(offset.x.roundToInt(), offset.y.roundToInt())
+                }, onDragCancel = { drag = IntOffset.Zero }, onDragEnd = {
+                    right = x + drag.x > dx / 2; bottom = y + drag.y > dy / 2; drag = IntOffset.Zero
+                    pref.edit().putBoolean("$id.mini.right", right).putBoolean("$id.mini.bottom", bottom).apply()
+                })
+            }, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { menu = true }) { Text("Sources") }
+                TextButton(onClick = onOpen, modifier = Modifier.weight(1f)) { Text("Open", maxLines = 1) }
+                TextButton(onClick = { hidden = true }, modifier = Modifier.testTag("voiceMiniPlayerClose")) { Text("Hide") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (watch != null) DropdownMenuItem(text = { Text("Watch together") }, onClick = { selection = null; menu = false })
+                    sources.forEach { track ->
+                        val name = room.participants?.firstOrNull { it.sessionId == track.sessionId }?.username ?: "Video"
+                        DropdownMenuItem(text = { Text(name+" · "+track.source.name.lowercase()) },
+                            onClick = { selection = VideoTileKey(track.sessionId, track.source); menu = false })
+                    }
+                    if (person != null && !person.bot && person.accountId != id && link?.manager?.let(::fiberVoiceClient) != null)
+                        DropdownMenuItem(text = { Text("Message "+person.username) }, onClick = { menu = false; onMessage(person) })
+                    if (focus != null) {
+                        DropdownMenuItem(text = { Text(if (large) "Smaller" else "Larger") }, onClick = {
+                            menu = false; large = !large; pref.edit().putBoolean("$id.mini.large", large).apply()
+                        })
+                        if (activity != null && activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                            DropdownMenuItem(text = { Text(if (pipFailed) "PiP unavailable · Retry" else "Picture in picture") }, onClick = {
+                                menu = false
+                                activity.pipSource = VideoTileKey(focus.sessionId, focus.source)
+                                pipFailed = !runCatching { activity.enterPictureInPictureMode(PictureInPictureParams.Builder()
+                                    .setAspectRatio(Rational(16, 9)).build()) }.getOrDefault(false)
+                            })
+                        }
+                    }
+                    if (s.mayPublish(true) || s.screenBusy || session.screenShare) DropdownMenuItem(
+                        text = { Text(if (s.screenBusy || session.screenShare) "Stop screen share" else "Share screen (no audio)") },
+                        onClick = { menu = false; owner.toggleScreen() })
+                }
             }
         }
     }

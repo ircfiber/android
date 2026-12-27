@@ -124,7 +124,7 @@ data class ModeListEntry(val mask: String, val setter: String?, val setAt: Insta
 data class ChannelListEntry(val name: String, val users: Int, val topic: String)
 
 /** Which IRCv3 client-tag features this network carries (see [IrcClient.clientTagFeatures]). */
-data class ClientTagFeatures(val reply: Boolean, val typing: Boolean, val edit: Boolean, val redact: Boolean)
+data class ClientTagFeatures(val reply: Boolean, val typing: Boolean, val edit: Boolean, val redact: Boolean, val react: Boolean = false)
 
 /**
  * IRC protocol state machine (ports `ios/IRC/IRCClient.swift`). Confined to [dispatcher] (the main thread in the
@@ -143,6 +143,7 @@ class IrcClient(
     val encryption: IrcEncryptionConfig,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val plainOutbox = PlainOutbox(this, scope, ::append, { b -> notify { it.onLinesChanged(this, b) } }, transport::trySend)
     private val observers = ArrayList<IrcClientListener>()
 
     /** Whether a line from someone else counts as a highlight for our `nick`. The session adds highlight words. */
@@ -153,12 +154,33 @@ class IrcClient(
 
     /** Muted buffers count unread rows but never highlights. */
     var isMuted: (IrcBuffer) -> Boolean = { false }
+    internal var cleanSentUrls: () -> Boolean = { false }
 
     /** Whether showing a buffer marks it read (buffer pref "Mark As Read Automatically"). */
     var autoMarksRead: (IrcBuffer) -> Boolean = { true }
+    var ignored: (String, String?) -> Boolean = { _, _ -> false }
 
     /** The upstream network's acked caps (`GET /api/networks` `caps`), set by the session; null = unknown. */
     var upstreamCaps: Set<String>? = null
+    var services: com.kevinpostal.fiberirc.data.api.NetworkServices? = null
+    var upstreamConnected: Boolean = false
+    var connectionEpoch: Long = 0
+    var keptNicknameEpoch: Long? = null
+
+    fun activeChannel(b: IrcBuffer): Boolean = state == IrcState.CONNECTED && b.kind == IrcBufferKind.CHANNEL &&
+        b.joined && buffer(b.name) === b && b.name.lowercase() !in announceJoins &&
+        (!settings.viaBouncer || upstreamConnected && attachSynced)
+
+    fun serviceIdentity(name: String, host: String): Boolean = name.lowercase() in SERVICE_NAMES ||
+        services?.pins?.values?.any { it.nick.equals(name, true) || host.isNotEmpty() && it.host.equals(host, true) } == true
+
+    fun canModerate(b: IrcBuffer, target: IrcMember): Boolean {
+        if (!activeChannel(b) || target.nick.equals(nick, true) || serviceIdentity(target.nick, target.host)) return false
+        if (settings.viaBouncer && connectionEpoch <= 0) return false
+        if (b.member(nick)?.prefixes?.any { it in "~&@" } != true) return false
+        val now = b.member(target.nick) ?: return false
+        return now.user == target.user && now.host == target.host && now.account == target.account
+    }
 
     private val _state = MutableStateFlow(IrcState.DISCONNECTED)
     val stateFlow: StateFlow<IrcState> = _state.asStateFlow()
@@ -173,6 +195,8 @@ class IrcClient(
     private val capsAdvertised = HashSet<String>()
     private val _capsAcked = HashSet<String>()
     val capsAcked: Set<String> get() = _capsAcked
+    fun supportsCommand(capability: String): Boolean =
+        if (settings.viaBouncer) upstreamCaps?.contains(capability) == true else capability in _capsAcked
 
     /** Buffer name → marker to push as `MARKREAD` on the next flush (coalesced, bouncer only). */
     private val pendingMarkRead = HashMap<String, Instant>()
@@ -194,6 +218,15 @@ class IrcClient(
      * its attach replay of a session that never left.
      */
     private val announceJoins = HashSet<String>()
+    private val refusals = HashMap<String, Pair<Long, String>>()
+    private val parted = HashSet<String>()
+    fun lastJoinRefusal(b: IrcBuffer) = refusals[b.name.lowercase()]?.takeIf {
+        it.first == connectionEpoch && !b.joined && state == IrcState.CONNECTED
+    }?.second
+    fun canAutoJoin(name: String): Boolean {
+        val key = name.lowercase()
+        return key !in parted && key !in announceJoins && key !in refusals
+    }
 
     /** Lower-cased channels joined silently whose replayed 332 is swallowed if the topic is unchanged. */
     private val quietTopic = HashSet<String>()
@@ -429,6 +462,8 @@ class IrcClient(
         capsAdvertised.clear()
         _capsAcked.clear()
         pendingNames.clear()
+        refusals.clear()
+        announceJoins.clear()
         presenceMap.clear()
         awayByNick.clear()
         sentMonitored = HashSet()
@@ -455,6 +490,7 @@ class IrcClient(
     /** User-initiated: QUIT, no auto-reconnect. */
     fun disconnect(quitMessage: String = "FiberIRC") {
         userDisconnected = true
+        plainOutbox.disconnected(automatic = false)
         reconnectTimer?.cancel(); reconnectTimer = null
         stopIdleTimer()
         clearResumeProbe()
@@ -481,7 +517,15 @@ class IrcClient(
      */
     fun markRead(b: IrcBuffer) {
         // Newest chat row (events like JOIN carry the local clock and would post-date replayed history).
-        val marker = b.lines.lastOrNull { isChat(it) }?.time ?: clock()
+        val marker = b.lines.lastOrNull { isChat(it) }?.time ?: run {
+            if (b.kind != IrcBufferKind.SERVER && !b.historyExhausted) return
+            if (b.unreadCount != 0 || b.highlightCount != 0) {
+                b.unreadCount = 0
+                b.highlightCount = 0
+                notify { it.onBufferUpdated(this, b) }
+            }
+            return
+        }
         val m = b.readMarker
         if (m != null && m >= marker && b.unreadCount == 0 && b.highlightCount == 0) return
         b.readMarker = if (m != null && m > marker) m else marker
@@ -491,7 +535,8 @@ class IrcClient(
         // The server/status buffer's name is the network's free-text display name, not an IRC token (e.g.
         // "IRC Fiber" — a space in it shifts MARKREAD's params and the bouncer FAILs with INVALID_PARAMS);
         // read-marker sync is for channels/queries only.
-        if (b.kind == IrcBufferKind.SERVER || !settings.viaBouncer || !_capsAcked.contains("draft/read-marker")) return
+        if (b.kind == IrcBufferKind.SERVER || !settings.viaBouncer) return
+        if (state == IrcState.CONNECTED && !_capsAcked.contains("draft/read-marker")) return
         pendingMarkRead[b.name] = b.readMarker!!
         if (markReadTimer == null) {
             markReadTimer = scope.launch {
@@ -506,11 +551,10 @@ class IrcClient(
         val timer = markReadTimer
         markReadTimer = null
         timer?.cancel()
-        val pending = HashMap(pendingMarkRead)
-        pendingMarkRead.clear()
-        if (state != IrcState.CONNECTED) return
-        for ((name, t) in pending.entries.sortedBy { it.key }) {
-            send("MARKREAD", listOf(name, "timestamp=" + IrcMessage.formatTime(t)))
+        if (state != IrcState.CONNECTED || !_capsAcked.contains("draft/read-marker")) return
+        for ((name, t) in pendingMarkRead.entries.sortedBy { it.key }) {
+            val wire = IrcMessage.line(command = "MARKREAD", params = listOf(name, "timestamp=" + IrcMessage.formatTime(t)))
+            if (transport.trySend(wire)) pendingMarkRead.remove(name, t)
         }
     }
 
@@ -522,14 +566,19 @@ class IrcClient(
             appendError("Not connected", serverBuffer)
             return
         }
+        refusals.remove(chan.lowercase())
+        parted.remove(chan.lowercase())
         announceJoins.add(chan.lowercase())
         send("JOIN", if (key != null) listOf(chan, key) else listOf(chan))
     }
 
     fun partBuffer(b: IrcBuffer, message: String = "FiberIRC") {
         if (b.kind != IrcBufferKind.CHANNEL) return
+        parted.add(b.name.lowercase())
+        refusals.remove(b.name.lowercase())
         if (b.joined && state == IrcState.CONNECTED) send("PART", listOf(b.name, message))
         b.joined = false
+        notify { it.onBufferUpdated(this, b) }
     }
 
     fun removeBuffer(b: IrcBuffer) {
@@ -550,10 +599,22 @@ class IrcClient(
         removeBuffer(b)
     }
 
-    /** Drops every held line of `b` (`/clear`, Clear Backlog) and tells observers to rebuild its rows. */
-    fun clearLines(b: IrcBuffer) {
-        b.clearLines()
+    private val clears = mutableMapOf<String, HistoryClear>()
+
+    suspend fun clearBacklog(api: com.kevinpostal.fiberirc.data.api.SiteApi, b: IrcBuffer) {
+        val name = if (b.kind == IrcBufferKind.SERVER) "_server" else b.name
+        val key = name.lowercase()
+        check(settings.networkId.isNotBlank() && b in buffers) { "This chat is no longer available." }
+        check(key in clears || clears.size < 128) { "Too many unresolved clear operations." }
+        val operation = clears.getOrPut(key) { HistoryClear(name) }
+        val boundary = try { operation.execute(api, settings.networkId) } finally {
+            if (operation.terminal) clears.remove(key, operation)
+        }
+        if (b !in buffers) return
+        b.prune(boundary)
+        recomputeUnread(b)
         notify { it.onLinesChanged(this, b) }
+        notify { it.onBufferUpdated(this, b) }
     }
 
     /**
@@ -620,7 +681,9 @@ class IrcClient(
         } else {
             send("CHATHISTORY", listOf("LATEST", b.name, "*", "$HISTORY_PAGE_SIZE"))
         }
+        b.historyFailed = false
         b.historyLoading = true
+        notify { it.onBufferUpdated(this, b) }
         return true
     }
 
@@ -642,7 +705,7 @@ class IrcClient(
     private fun continueHistoryLoad(b: IrcBuffer) {
         val loader = historyLoaders[b] ?: return
         if (b.historyLoading) return // a page in flight continues it
-        if (loader.pagesLeft > 0 && requestOlderHistory(b)) {
+        if (!b.historyFailed && loader.pagesLeft > 0 && requestOlderHistory(b)) {
             loader.pagesLeft -= 1
         } else {
             historyLoaders.remove(b)
@@ -655,12 +718,13 @@ class IrcClient(
      * `highlightCount` = those [isHighlight] accepts (none in a muted buffer).
      */
     fun recomputeUnread(b: IrcBuffer) {
+        if (!b.historyExhausted && b.lines.none { isChat(it) }) return
         var unread = 0
         var highlights = 0
         val muted = isMuted(b)
         val m = b.readMarker
         for (l in b.lines) {
-            if (!isChat(l) || isOwn(l.sender)) continue
+            if (!isChat(l) || isOwn(l.sender) || ignored(l.sender.orEmpty(), l.senderMask)) continue
             if (m != null && l.time <= m) continue
             unread++
             if (!muted && isHighlight(l, nick)) highlights++
@@ -685,6 +749,7 @@ class IrcClient(
             }
             return ClientTagFeatures(
                 reply = carried && allowed("reply"),
+                react = carried && allowed("reply") && allowed("draft/react") && allowed("draft/unreact"),
                 typing = carried && allowed("typing"),
                 edit = tags && (upstreamCaps?.contains("draft/edit-message") ?: false),
                 redact = _capsAcked.contains("draft/message-redaction"),
@@ -804,6 +869,34 @@ class IrcClient(
         send("MODE", listOf(b.name, modes) + args)
     }
 
+    fun channelOperator(b: IrcBuffer) = activeChannel(b) && b.namesComplete &&
+        b.member(nick)?.prefixes?.any { it in "~&@" } == true
+
+    fun renameChannel(oldName: String, newName: String, reason: String): Boolean {
+        val b = buffer(oldName) ?: return false
+        if (!channelOperator(b) || !supportsCommand("draft/channel-rename") || newName.length < 2 ||
+            newName.first() != oldName.first() || newName.equals(oldName, true) ||
+            newName.any { it.isWhitespace() || it.isISOControl() || it in ",:" } ||
+            newName.toByteArray().size > (isupport["CHANNELLEN"]?.toIntOrNull() ?: 50) ||
+            reason.any { it.isISOControl() } || reason.toByteArray().size + oldName.length + newName.length > 480) return false
+        send("RENAME", if (reason.isBlank()) listOf(oldName, newName) else listOf(oldName, newName, reason))
+        return true
+    }
+
+    fun setChannelMetadata(b: IrcBuffer, key: String, value: String): Boolean {
+        if (!channelOperator(b) || !supportsCommand("draft/metadata-2") || key !in setOf("display-name", "avatar") ||
+            value.any { it.isISOControl() } || value.toByteArray().size + b.name.length > 470) return false
+        val args = listOf(b.name, "SET", key)
+        send("METADATA", if (value.isEmpty()) args else args + value)
+        return true
+    }
+
+    fun switchNickname(name: String): Boolean {
+        if (state != IrcState.CONNECTED || !isValidNick(name)) return false
+        send("NICK", listOf(name))
+        return true
+    }
+
     fun kick(nick: String, b: IrcBuffer, reason: String? = null) {
         if (b.kind != IrcBufferKind.CHANNEL || !isValidNick(nick)) return
         if (state != IrcState.CONNECTED) {
@@ -821,6 +914,41 @@ class IrcClient(
     // endregion
 
     // region Input
+
+    internal val offlineQueueFull get() = plainOutbox.full
+
+    fun queueOffline(b: IrcBuffer, text: String): Boolean =
+        !userDisconnected && state != IrcState.CONNECTED && plainOutbox.enqueue(b, outgoingText(text, b))
+
+    fun retryOwnSend(line: IrcLine, b: IrcBuffer): Boolean =
+        if (line.e2e != null) retryEncryptedSend(line, b) else plainOutbox.retry(b, line)
+
+    fun discardOwnSend(line: IrcLine, b: IrcBuffer) {
+        if (line.e2e != null) discardEncryptedSend(line, b) else plainOutbox.discard(b, line)
+    }
+
+    internal fun canContact(b: IrcBuffer, name: String): Boolean =
+        state == IrcState.CONNECTED && isValidNick(name) && !name.equals(nick, true) &&
+            !serviceIdentity(name, b.member(name)?.host.orEmpty()) &&
+            (activeChannel(b) && b.member(name) != null || b.kind == IrcBufferKind.QUERY && b.name.equals(name, true))
+
+    internal fun requestVersions(b: IrcBuffer): Boolean {
+        if (!activeChannel(b) || buffer(b.name) !== b || routeDecision(b.name) != IrcLockDecision.OFF) return false
+        send("PRIVMSG", listOf(b.name, "\u0001VERSION\u0001"))
+        return true
+    }
+
+    fun requestCtcp(b: IrcBuffer, name: String, command: String) {
+        if (!canContact(b, name) || routeDecision(name) != IrcLockDecision.OFF) {
+            return appendError("Cannot contact this member in plaintext.", b)
+        }
+        val body = when (command) {
+            "VERSION", "TIME" -> command
+            "PING" -> "PING ${clock().toEpochMilli()}"
+            else -> return
+        }
+        send("PRIVMSG", listOf(name, "\u0001$body\u0001"))
+    }
 
     /**
      * Sends what the composer holds: each non-empty line on its own, through the slash commands and PRIVMSG
@@ -845,25 +973,23 @@ class IrcClient(
             sendMessage(msg, buffer, action = false, replyTo = replyTo, editOf = editOf)
             return
         }
-        val body = text.substring(1)
-        val sp = body.indexOf(' ')
-        val cmd: String
-        val arg: String
-        if (sp >= 0) {
-            cmd = body.substring(0, sp).lowercase()
-            arg = body.substring(sp + 1).trim { it == ' ' || it == '\t' || (it.isWhitespace() && it != '\n' && it != '\r') }
-        } else {
-            cmd = body.lowercase()
-            arg = ""
-        }
-        val words = if (arg.isEmpty()) emptyList() else arg.split(' ').filter { it.isNotEmpty() }
-
+        val command = ChatCommand.parse(text) ?: return
+        val cmd = command.name
+        val arg = command.arg
+        val words = command.words
         when (cmd) {
-            "join", "j" -> {
+            "cycle" -> {
+                command.problem(this, buffer)?.let { return appendError(it, buffer) }
+                val name = if (command.explicitChannel) command.first else buffer.name
+                val key = words.getOrNull(if (command.explicitChannel) 1 else 0)
+                buffer(name)?.takeIf { it.joined }?.let { partBuffer(it, "Rejoining") }
+                joinChannel(name, key)
+            }
+            "join" -> {
                 val chan = words.firstOrNull() ?: return appendError("Usage: /join #channel [key]", buffer)
                 joinChannel(chan, if (words.size > 1) words[1] else null)
             }
-            "part", "leave" -> {
+            "part" -> {
                 var target = buffer
                 var msg = arg
                 val first = words.firstOrNull()
@@ -890,8 +1016,21 @@ class IrcClient(
                 sendMessage(arg, buffer, action = true, replyTo = replyTo, editOf = editOf)
             }
             "query" -> {
-                val n = words.firstOrNull() ?: return appendError("Usage: /query nick", buffer)
-                queryBuffer(n)
+                command.problem(this, buffer)?.let { return appendError(it, buffer) }
+                val chat = queryBuffer(command.first)
+                if (words.size > 1) sendMessage(arg.substringAfter(' ').trimStart(), chat, action = false)
+            }
+            "say", "slap", "setname", "rename", "umode", "monitor", "back" -> {
+                command.problem(this, buffer)?.let { return appendError(it, buffer) }
+                when (cmd) {
+                    "say" -> sendMessage(arg, buffer, action = false, replyTo = replyTo, editOf = editOf)
+                    "slap" -> sendMessage("slaps $arg around a bit with a large trout", buffer, action = true)
+                    "setname" -> send("SETNAME", listOf(arg))
+                    "rename" -> renameChannel(words[0], words[1], words.drop(2).joinToString(" "))
+                    "umode" -> send("MODE", listOf(nick) + words)
+                    "monitor" -> monitorCommand(command, buffer)
+                    "back" -> send("AWAY", emptyList())
+                }
             }
             "topic" -> {
                 if (buffer.kind != IrcBufferKind.CHANNEL) return appendError("Not a channel", buffer)
@@ -910,7 +1049,7 @@ class IrcClient(
                 invite(n, target)
             }
             "quit" -> disconnect(arg.ifEmpty { "FiberIRC" })
-            "raw", "quote" -> {
+            "raw" -> {
                 if (arg.isEmpty()) return appendError("Usage: /raw line", buffer)
                 // A raw PRIVMSG/NOTICE is a message like any other: its target's lock decides, never the raw path.
                 val raw = IrcMessage.parse(arg, clock())
@@ -930,10 +1069,6 @@ class IrcClient(
                 }
                 transport.send(arg)
             }
-            "close" -> {
-                if (buffer.kind == IrcBufferKind.SERVER) return appendError("Cannot close the server buffer", buffer)
-                close(buffer)
-            }
             "whois" -> {
                 val n = words.firstOrNull() ?: return appendError("Usage: /whois nick", buffer)
                 whois(n) { info ->
@@ -948,18 +1083,23 @@ class IrcClient(
             "op", "deop", "voice", "devoice" -> {
                 if (buffer.kind != IrcBufferKind.CHANNEL) return appendError("Not a channel", buffer)
                 if (words.isEmpty()) return appendError("Usage: /$cmd nick [nick…]", buffer)
+                command.problem(this, buffer)?.let { return appendError(it, buffer) }
                 val letter = if (cmd.endsWith("op")) "o" else "v"
                 setMode((if (cmd.startsWith("de")) "-" else "+") + letter.repeat(words.size), words, buffer)
             }
-            "kick" -> {
+            "kick", "kickban" -> {
                 if (buffer.kind != IrcBufferKind.CHANNEL) return appendError("Not a channel", buffer)
                 val n = words.firstOrNull() ?: return appendError("Usage: /kick nick [reason]", buffer)
+                command.problem(this, buffer)?.let { return appendError(it, buffer) }
+                if (cmd == "kickban") ban(n, buffer)
                 kick(n, buffer, words.drop(1).joinToString(" "))
             }
-            "ban" -> {
+            "ban", "unban" -> {
                 if (buffer.kind != IrcBufferKind.CHANNEL) return appendError("Not a channel", buffer)
                 val n = words.firstOrNull() ?: return appendError("Usage: /ban nick", buffer)
-                ban(n, buffer)
+                command.problem(this, buffer)?.let { return appendError(it, buffer) }
+                val mask = if (command.mask) n else banMask(n, buffer.member(n)?.host.orEmpty())
+                setMode(if (cmd == "ban") "+b" else "-b", listOf(mask), buffer)
             }
             "mode" -> {
                 if (state != IrcState.CONNECTED) return appendError("Not connected", buffer)
@@ -991,7 +1131,7 @@ class IrcClient(
                 if (state != IrcState.CONNECTED) return appendError("Not connected", buffer)
                 send("LIST", words)
             }
-            "clear" -> clearLines(buffer)
+            "clear" -> appendError("Clear Backlog requires an account and server confirmation.", buffer)
             else -> appendError("Unknown command: /$cmd", buffer)
         }
     }
@@ -1002,6 +1142,9 @@ class IrcClient(
      * them; without echo-message the pieces show at once (an edit replaces the held line). Any other lock decision
      * encrypts the whole logical line through [encryption] (see [sendEncrypted]); nothing goes out as plaintext.
      */
+    private fun outgoingText(text: String, buffer: IrcBuffer): String =
+        if (cleanSentUrls() && (buffer.kind == IrcBufferKind.CHANNEL || !serviceIdentity(buffer.name, ""))) LinkOpener.cleanMessage(text) else text
+
     fun sendMessage(
         text: String,
         buffer: IrcBuffer,
@@ -1013,16 +1156,21 @@ class IrcClient(
             appendError("Not connected", buffer)
             return
         }
+        val outgoing = outgoingText(text, buffer)
         when (routeDecision(buffer.name)) {
             null -> return appendError(MULTI_TARGET_ERROR, buffer)
             IrcLockDecision.OFF -> Unit
             else -> {
-                sendEncrypted("PRIVMSG", buffer.name, buffer, if (action) "\u0001ACTION $text\u0001" else text, replyTo, editOf)
+                sendEncrypted("PRIVMSG", buffer.name, buffer, if (action) "\u0001ACTION $outgoing\u0001" else outgoing, replyTo, editOf)
                 return
             }
         }
         val features = clientTagFeatures
-        val chunks = if (action) listOf(text) else chunk(text, PRIVMSG_CHUNK_BYTES)
+        val chunks = when {
+            action -> listOf(outgoing)
+            outgoing.length > 100 && IrcFormatting.isBlockArt(outgoing) -> chunk(outgoing, artLineBudget(buffer.name))
+            else -> chunk(outgoing, PRIVMSG_CHUNK_BYTES)
+        }
         val echo = !_capsAcked.contains("echo-message")
         val reply = if (features.reply) replyTo else null
         typingSent.remove(buffer.name.lowercase()) // a message ends our typing state
@@ -1034,16 +1182,17 @@ class IrcClient(
             }
             val edit = if (i == 0 && features.edit) editOf else null
             if (edit != null) tags["+draft/edit"] = edit
-            send(tags, "PRIVMSG", listOf(buffer.name, if (action) "\u0001ACTION $c\u0001" else c))
+            val wire = if (action) "\u0001ACTION $c\u0001" else c
+            val row = IrcLine(clock(), nick, c, if (action) IrcLineKind.ACTION else IrcLineKind.MESSAGE, replyTo = reply)
+            if (edit == null && !serviceIdentity(buffer.name, "")) {
+                if (plainOutbox.write(buffer, row, tags, wire)) return@forEachIndexed
+            } else if (!transport.trySend(IrcMessage.line(tags, "PRIVMSG", listOf(buffer.name, wire)))) {
+                return appendError("Message not sent. Check the connection.", buffer)
+            }
             if (!echo) return@forEachIndexed
             if (edit != null && buffer.replaceText(edit, c)) {
                 notify { it.onLinesChanged(this, buffer) }
-            } else {
-                append(
-                    IrcLine(clock(), nick, c, if (action) IrcLineKind.ACTION else IrcLineKind.MESSAGE, replyTo = reply),
-                    buffer,
-                )
-            }
+            } else append(row, buffer)
         }
     }
 
@@ -1180,7 +1329,7 @@ class IrcClient(
     }
 
     /** Whether [line] is an own send still held for its lock decision (nothing handed to encryption yet). */
-    fun isHeldSend(line: IrcLine): Boolean = heldSends.any { outgoing[it]?.rowId == line.id }
+    fun isHeldSend(line: IrcLine): Boolean = plainOutbox.held(line) || heldSends.any { outgoing[it]?.rowId == line.id }
 
     /**
      * Drops a failed, uncertain or still-held own row (an edit restores the text it replaced). Its plaintext is gone
@@ -1310,7 +1459,7 @@ class IrcClient(
         val msgid = m.tags["msgid"]
         // An edit's echo carries the edit's own msgid: the edited row keeps its own.
         if (echo.final && msgid != null && echo.editOf == null) {
-            b.updateLine(echo.rowId) { it.copy(msgid = it.msgid ?: msgid) }
+            b.updateLine(echo.rowId) { it.copy(msgid = it.msgid ?: msgid, time = m.time, eid = eventId(m)) }
             notify { it.onLinesChanged(this, b) }
         }
         // The runtime binds the echo's msgid to its archived plaintext (and retires the own-send record).
@@ -1369,7 +1518,7 @@ class IrcClient(
         )
         val line = IrcLine(
             m.time, sender, "", if (m.command == "NOTICE") IrcLineKind.NOTICE else IrcLineKind.MESSAGE,
-            msgid = m.tags["msgid"], replyTo = reply,
+            msgid = m.tags["msgid"], replyTo = reply, eid = eventId(m),
             e2e = IrcE2e(IrcE2eState.PENDING, wire = text, source = source),
         )
         val hiddenChunk = chunk != null && chunk.n < chunk.total
@@ -1630,7 +1779,7 @@ class IrcClient(
      *  re-decryption after a relock or runtime rebuild never counts it again). */
     private fun countHighlight(line: IrcLine, b: IrcBuffer) {
         val e = line.e2e ?: return
-        if (!e.source.live || isOwn(line.sender) || line.id in highlightChecked) return
+        if (!e.source.live || isOwn(line.sender) || line.id in highlightChecked || ignored(line.sender.orEmpty(), line.senderMask)) return
         highlightChecked.add(line.id)
         while (highlightChecked.size > HIDDEN_CAP) highlightChecked.remove(highlightChecked.first())
         val marker = b.readMarker
@@ -1861,6 +2010,7 @@ class IrcClient(
             collectHistory(m, ref)
             return
         }
+        if ("label" in m.tags && plainOutbox.receive(m, eventId(m))) return
         val cmd = m.command
         when {
             cmd == "PING" -> send("PONG", p.lastOrNull()?.let { listOf(it) } ?: emptyList())
@@ -1938,7 +2088,11 @@ class IrcClient(
                 }
             }
             cmd == "730" || cmd == "731" || cmd == "734" -> handleMonitor(m)
-            cmd == "732" || cmd == "733" -> Unit // MONITOR list contents and its end: no presence signal
+            cmd == "732" || cmd == "733" -> {
+                val target = monitorList?.takeIf { it in buffers }
+                if (target != null) appendEvent(if (cmd == "733") "End of MONITOR list" else "MONITOR: ${p.drop(1).joinToString(" ")}", target)
+                if (cmd == "733") monitorList = null
+            }
             cmd == "903" -> {
                 appendEvent("SASL authentication successful", serverBuffer)
                 send("CAP", listOf("END"))
@@ -1956,7 +2110,9 @@ class IrcClient(
                     val b = buffer(p[1])
                     if (b != null) {
                         announceJoins.remove(b.name.lowercase())
+                        if (!b.joined && cmd != "404") refusals[b.name.lowercase()] = connectionEpoch to cmd
                         appendError(p.lastOrNull() ?: cmd, b)
+                        notify { it.onBufferUpdated(this, b) }
                     }
                 }
                 routeChannelReply(cmd, p)
@@ -2063,7 +2219,7 @@ class IrcClient(
                 if (more) return
                 val wanted = ArrayList(WANTED_CAPS)
                 if (!settings.saslAccount.isNullOrEmpty()) wanted.add(0, "sasl")
-                val req = wanted.filter { capsAdvertised.contains(it) }
+                val req = wanted.filter { it in capsAdvertised && (it != "labeled-response" || "echo-message" in capsAdvertised) }
                 if (req.isEmpty()) send("CAP", listOf("END")) else send("CAP", listOf("REQ", req.joinToString(" ")))
             }
             "ACK" -> {
@@ -2116,8 +2272,20 @@ class IrcClient(
     private fun collectHistory(m: IrcMessage, ref: String) {
         if ((m.command != "PRIVMSG" && m.command != "NOTICE") || m.params.size < 2) return
         val page = historyBatches[ref] ?: return
+        collectRetained(m, page)
+    }
+
+    internal fun mergeRetained(b: IrcBuffer, rows: List<IrcMessage>) {
+        if (buffer(b.name) !== b || !b.onScreen) return
+        val page = PendingHistory(b)
+        rows.forEach { collectRetained(it, page) }
+        val inserted = b.insertHistoryRows(page.lines)
+        submitHistory(page, inserted)
+        if (inserted.isNotEmpty()) notify { it.onBufferUpdated(this, b) }
+    }
+
+    private fun collectRetained(m: IrcMessage, page: PendingHistory) {
         val sender = m.nick ?: "server"
-        val msgid = m.tags["msgid"]
         if (hooks != null && E2eeWire.isEncrypted(m.params[1])) {
             val (line, cipher) = encryptedRow(m, sender, live = false)
             page.encrypted.add(cipher)
@@ -2127,13 +2295,9 @@ class IrcClient(
         val action = m.ctcpActionText
         val line = when {
             action != null ->
-                IrcLine(m.time, sender, action, IrcLineKind.ACTION, msgid = msgid, replyTo = replyTo(m))
+                chatLine(m, sender, action, IrcLineKind.ACTION)
             m.command == "PRIVMSG" && m.params[1].startsWith("\u0001") -> return
-            else -> IrcLine(
-                m.time, sender, m.params[1],
-                if (m.command == "NOTICE") IrcLineKind.NOTICE else IrcLineKind.MESSAGE,
-                msgid = msgid, replyTo = replyTo(m),
-            )
+            else -> chatLine(m, sender, m.params[1], if (m.command == "NOTICE") IrcLineKind.NOTICE else IrcLineKind.MESSAGE)
         }
         page.lines.add(line)
     }
@@ -2151,7 +2315,8 @@ class IrcClient(
         }
         b.historyLoading = false
         Log.i(TAG, "CHATHISTORY failed: ${p[1]}")
-        if (p[1] != "MESSAGE_ERROR") b.historyExhausted = true
+        b.historyFailed = p[1] == "MESSAGE_ERROR"
+        if (!b.historyFailed) b.historyExhausted = true
         notifyHistory(b, 0)
     }
 
@@ -2166,6 +2331,7 @@ class IrcClient(
         if (b.kind == IrcBufferKind.SERVER) return
         if (!p[1].startsWith("timestamp=")) return
         val t = IrcMessage.parseTime(p[1].substring("timestamp=".length)) ?: return
+        pendingMarkRead[b.name]?.let { if (it <= t) pendingMarkRead.remove(b.name) }
         val marker = b.readMarker
         if (marker != null && marker >= t) return
         b.readMarker = t
@@ -2262,6 +2428,7 @@ class IrcClient(
         // row we already hold (same msgid) is noise, not a new message.
         val msgid = m.tags["msgid"]
         if (msgid != null && b.containsLine(msgid, m.time)) return
+        if (eventId(m)?.let { b.containsEvent(it, m.time) } == true) return
         noteAccount(m, b)
         // Our own labelled send coming back: it collapses into its optimistic row.
         if (isOwn(sender) && consumeOwnEcho(target, text, m)) return
@@ -2273,16 +2440,12 @@ class IrcClient(
         }
         val action = m.ctcpActionText
         val line = when {
-            action != null -> IrcLine(m.time, sender, action, IrcLineKind.ACTION, msgid = msgid, replyTo = replyTo(m))
+            action != null -> chatLine(m, sender, action, IrcLineKind.ACTION)
             !notice && text.startsWith("\u0001") -> {
                 handleCtcp(text, m.nick)
                 return
             }
-            else -> IrcLine(
-                m.time, sender, text, if (notice) IrcLineKind.NOTICE else IrcLineKind.MESSAGE,
-                msgid = msgid, replyTo = replyTo(m),
-                serverLogTag = if (notice) m.tags["+ircfiber.com/phase"] else null,
-            )
+            else -> chatLine(m, sender, text, if (notice) IrcLineKind.NOTICE else IrcLineKind.MESSAGE)
         }
         clearTyping(sender, b)
         // `+draft/edit=<msgid>` replaces the held row; an edit of a row we don't hold shows as a new one.
@@ -2293,6 +2456,15 @@ class IrcClient(
         }
         append(line, b)
     }
+
+    private fun eventId(m: IrcMessage): Long? =
+        (m.tags["ircfiber.com/eid"] ?: m.tags["eid"])?.toLongOrNull()?.takeIf { it > 0 }
+
+    private fun chatLine(m: IrcMessage, sender: String, text: String, kind: IrcLineKind) = IrcLine(
+        m.time, sender, text, kind, msgid = m.tags["msgid"], replyTo = replyTo(m),
+        serverLogTag = if (kind == IrcLineKind.NOTICE) m.tags["+ircfiber.com/phase"] else null,
+        eid = eventId(m), senderAccount = m.tags["account"], senderMask = userHost(m), originalTarget = m.params[0],
+    )
 
     /** The `account` tag on a channel message keeps the member's IRC account current (encryption audiences use
      *  real accounts, never nicks). */
@@ -2321,14 +2493,23 @@ class IrcClient(
      */
     private fun handleTagmsg(m: IrcMessage) {
         val sender = m.nick ?: return
-        if (isOwn(sender)) return
         val target = m.params.firstOrNull() ?: return
-        val typing = m.tags["+typing"]?.let { TypingState.fromWire(it) } ?: return
         val b = when {
             isChannelName(target) -> buffer(target)
             isOwn(target) -> buffer(sender)?.takeIf { it.kind == IrcBufferKind.QUERY }
+            isOwn(sender) -> buffer(target)?.takeIf { it.kind == IrcBufferKind.QUERY }
             else -> null
         } ?: return
+        val add = m.tags["+draft/react"]
+        val reaction = add ?: m.tags["+draft/unreact"]
+        if (reaction != null) {
+            val key = replyTo(m) ?: return
+            if (!ignored(sender, userHost(m))) updateReaction(b, key, reaction, sender, add != null)
+            return
+        }
+        if (isOwn(sender)) return
+        val typing = m.tags["+typing"]?.let { TypingState.fromWire(it) } ?: return
+        if (typing != TypingState.DONE && ignored(sender, userHost(m))) return
         val key = sender.lowercase()
         when (typing) {
             TypingState.ACTIVE -> b.typing[key] = clock().plusSeconds(TYPING_ACTIVE_LAPSE)
@@ -2336,6 +2517,35 @@ class IrcClient(
             TypingState.DONE -> if (b.typing.remove(key) == null) return
         }
         notify { it.onTypingUpdated(this, b) }
+    }
+
+    fun canReact(b: IrcBuffer, row: IrcLine): Boolean = state == IrcState.CONNECTED && clientTagFeatures.react &&
+        b.kind != IrcBufferKind.SERVER && (b.kind != IrcBufferKind.CHANNEL || activeChannel(b)) &&
+        !row.redacted && !row.msgid.isNullOrBlank() && row.e2e == null && lockDecision(b.name) == IrcLockDecision.OFF
+
+    fun toggleReaction(b: IrcBuffer, msgid: String, emoji: String, addOnly: Boolean = false) {
+        val row = b.lineByMsgid(msgid) ?: return
+        if (!canReact(b, row) || !validReaction(emoji)) return
+        val mine = row.reactions[emoji]?.any { it.equals(nick, true) } == true
+        if (mine && addOnly) return
+        val tag = if (mine) "+draft/unreact" else "+draft/react"
+        send(mapOf("+reply" to msgid, tag to emoji), "TAGMSG", listOf(b.name))
+        updateReaction(b, msgid, emoji, nick, !mine)
+    }
+
+    private fun validReaction(value: String) = value.length in 1..64 && value.none { it.isWhitespace() || it.isISOControl() }
+
+    private fun updateReaction(b: IrcBuffer, id: String, emoji: String, sender: String, add: Boolean) {
+        val row = b.lineByMsgid(id) ?: return
+        if (row.redacted || !validReaction(emoji)) return
+        val old = row.reactions[emoji].orEmpty()
+        val key = old.firstOrNull { it.equals(sender, true) }
+        if ((key != null) == add) return
+        val next = if (add) old + sender else old - checkNotNull(key)
+        b.updateLine(row.id) {
+            it.copy(reactions = if (next.isEmpty()) it.reactions - emoji else it.reactions + (emoji to next))
+        }
+        notify { it.onLinesChanged(this, b) }
     }
 
     /** A typer who speaks, leaves or is renamed stops typing. */
@@ -2422,13 +2632,16 @@ class IrcClient(
         if (isOwn(who)) {
             val key = b.name.lowercase()
             if (m.user != null && m.host != null) ownUserHost = "${m.user}@${m.host}"
+            refusals.remove(key)
+            parted.remove(key)
             val again = b.joined
             b.joined = true
             b.setMembers(emptyList())
             pendingWho.remove(key)
             // Joining where we already are: the bouncer connected to the network anew.
             if (again) notify { it.onOwnIdentityChanged(this) }
-            if (!settings.viaBouncer || announceJoins.remove(key)) {
+            val requested = announceJoins.remove(key)
+            if (!settings.viaBouncer || requested) {
                 appendEvent("You joined ${b.name}", b)
             } else {
                 quietTopic.add(key)
@@ -2812,7 +3025,7 @@ class IrcClient(
 
     private fun isChannelName(s: String): Boolean = s.startsWith("#") || s.startsWith("&")
 
-    private fun channelBuffer(name: String): IrcBuffer {
+    internal fun channelBuffer(name: String): IrcBuffer {
         buffer(name)?.let { return it }
         val b = IrcBuffer(name, IrcBufferKind.CHANNEL)
         val at = _buffers.indexOfFirst { it.kind == IrcBufferKind.QUERY }.let { if (it < 0) _buffers.size else it }
@@ -2862,7 +3075,44 @@ class IrcClient(
      * Truncates to [monitorLimit], keeping the first N in sorted order.
      */
     fun setMonitored(nicks: Set<String>) {
-        val sorted = nicks.sortedWith(compareBy({ it.lowercase() }, { it }))
+        friendsMonitored = nicks
+        refreshMonitored()
+    }
+
+    private var friendsMonitored = emptySet<String>()
+    private var manualMonitored = emptySet<String>()
+    private var monitorList: IrcBuffer? = null
+    private var monitorStatus: IrcBuffer? = null
+    private var monitorTimeout: Job? = null
+    internal var persistMonitored: ((Set<String>) -> Unit)? = null
+
+    internal fun restoreMonitored(nicks: Set<String>) {
+        manualMonitored = nicks
+        refreshMonitored()
+    }
+
+    private fun monitorCommand(command: ChatCommand, b: IrcBuffer) {
+        val verb = command.first.uppercase()
+        if (verb == "L" || verb == "S") {
+            if (verb == "L") monitorList = b else monitorStatus = b
+            monitorTimeout?.cancel()
+            monitorTimeout = after(COLLECTOR_TIMEOUT_MS) { monitorList = null; monitorStatus = null }
+            return send("MONITOR", listOf(verb))
+        }
+        val names = command.monitorNames().map { ircFold(it) }.toSet()
+        val next = when (verb) {
+            "+" -> manualMonitored + names
+            "-" -> manualMonitored - names
+            else -> emptySet()
+        }
+        if ((next + friendsMonitored).size > (monitorLimit ?: 0)) return appendError("MONITOR limit exceeded.", b)
+        persistMonitored?.invoke(next)
+        restoreMonitored(next)
+        appendEvent("Manually monitored: ${next.joinToString().ifEmpty { "none" }}", b)
+    }
+
+    private fun refreshMonitored() {
+        val sorted = (friendsMonitored + manualMonitored).sortedWith(compareBy({ it.lowercase() }, { it }))
         desiredMonitored = LinkedHashSet(monitorLimit?.let { sorted.take(it) } ?: sorted)
         syncMonitor()
     }
@@ -2925,6 +3175,9 @@ class IrcClient(
                 if (presenceMap.remove(folded) != null) changed = true
             }
         }
+        if (m.command == "730" || m.command == "731") monitorStatus?.takeIf { it in buffers }?.let { b ->
+            appendEvent("${if (m.command == "730") "Online" else "Offline"}: ${targets.joinToString()}", b)
+        }
         if (changed) notify { it.presenceChanged(this) }
     }
 
@@ -2944,14 +3197,20 @@ class IrcClient(
      * so and the buffer isn't muted.
      */
     private fun append(line: IrcLine, b: IrcBuffer) {
+        if (b.purged(line)) return
         b.append(line)
-        if (isChat(line) && !isOwn(line.sender)) {
+        if (isChat(line) && !isOwn(line.sender) && !ignored(line.sender.orEmpty(), line.senderMask)) {
             val marker = b.readMarker
-            if (b.onScreen && isAppActive() && autoMarksRead(b)) {
+            val highlight = !isMuted(b) && isHighlight(line, nick)
+            if (marker == null || line.time > marker) {
+                b.arrivals++
+                if (highlight) b.mentionArrivals++
+            }
+            if (b.onScreen && b.foregroundTail && isAppActive() && autoMarksRead(b)) {
                 markRead(b)
             } else if (marker == null || line.time > marker) {
                 b.unreadCount += 1
-                if (!isMuted(b) && isHighlight(line, nick)) b.highlightCount += 1
+                if (highlight) b.highlightCount += 1
             }
         }
         notify { it.onLineAppended(this, b, line) }
@@ -2971,6 +3230,8 @@ class IrcClient(
         attachSyncTimer = null
         if (attachSynced || state != IrcState.CONNECTED) return
         attachSynced = true
+        if (pendingMarkRead.isNotEmpty()) flushMarkRead()
+        plainOutbox.attached()
         notify { it.onAttachReplayFinished(this) }
     }
 
@@ -3014,6 +3275,10 @@ class IrcClient(
         val resumeDrop = resuming
         clearResumeProbe()
         stopIdleTimer()
+        plainOutbox.disconnected(automatic = !userDisconnected)
+        monitorTimeout?.cancel()
+        monitorList = null
+        monitorStatus = null
         for (b in _buffers) if (b.kind == IrcBufferKind.CHANNEL) b.joined = false
         historyBatches.clear()
         pendingWho.clear()
@@ -3097,8 +3362,8 @@ class IrcClient(
         private const val TAG = "FiberIRC/irc"
 
         private val WANTED_CAPS = listOf(
-            "server-time", "message-tags", "echo-message", "multi-prefix", "draft/read-marker", "batch",
-            "away-notify", "account-notify", "extended-join", "userhost-in-names", "chghost", "setname",
+            "server-time", "message-tags", "echo-message", "labeled-response", "multi-prefix", "draft/read-marker", "batch",
+            "away-notify", "account-notify", "extended-join", "userhost-in-names", "chghost", "setname", "draft/channel-rename",
             "invite-notify", "account-tag", "draft/message-redaction", "standard-replies", "extended-monitor",
         )
 
@@ -3204,6 +3469,8 @@ class IrcClient(
         }
 
         /** The sender's `user@host` from the message prefix; null when the prefix has neither. */
+        private val SERVICE_NAMES = setOf("nickserv", "chanserv", "memoserv", "hostserv", "botserv", "operserv", "helpserv", "global", "saslserv")
+
         private fun userHost(m: IrcMessage): String? =
             if (m.user != null && m.host != null) "${m.user}@${m.host}" else null
 

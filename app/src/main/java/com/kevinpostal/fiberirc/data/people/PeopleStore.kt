@@ -112,6 +112,7 @@ class PeopleStore(
         patchedAccounts.clear()
         noteJobs.values.forEach { it.cancel() }
         noteJobs.clear()
+        _noteErrors.value = emptyMap()
         availabilityJob?.cancel()
         availabilityJob = null
         mentions?.clear()
@@ -191,33 +192,21 @@ class PeopleStore(
         }
     }
 
-    /** Saves `note` after 800 ms idle; restores the previous note when the server refuses. */
-    fun setNote(networkId: String, nick: String, note: String) {
+    private val _noteErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val noteErrors = _noteErrors.asStateFlow()
+
+    /** Keep the editor draft while saving; failures must not roll back unrelated contact changes. */
+    fun setNote(networkId: String, nick: String, note: String, immediately: Boolean = false) {
         val key = contactKey(networkId, nick)
-        noteJobs[key]?.cancel()
+        noteJobs.remove(key)?.cancel()
+        _noteErrors.value -= key
         noteJobs[key] = scope.launch {
-            delay(800)
-            val previous = _contacts.value
-            val trimmed = note.take(500)
-            val existing = previous.firstOrNull {
-                it.networkId == networkId && ircFold(it.nick) == ircFold(nick)
-            }
-            if (existing != null) {
-                _contacts.value = previous.map {
-                    if (it == existing) it.copy(note = trimmed) else it
-                }
-            }
+            if (!immediately) delay(800)
             try {
-                val saved = api.guarded { setContactNote(networkId, nick, trimmed) }
-                _contacts.value = _contacts.value.map {
-                    if (it.networkId == networkId && ircFold(it.nick) == ircFold(nick)) saved else it
-                }.let { list ->
-                    if (existing == null && list.none { it.networkId == networkId && ircFold(it.nick) == ircFold(nick) }) {
-                        list + saved
-                    } else list
-                }
+                val saved = api.guarded { setContactNote(networkId, nick, note.take(500)) }
+                _contacts.value = _contacts.value.filterNot { contactKey(it.networkId, it.nick) == key } + saved
             } catch (e: FriendException) {
-                _contacts.value = previous
+                _noteErrors.value += key to (e.message ?: "Note not saved")
             }
         }
     }

@@ -1,5 +1,14 @@
 package com.kevinpostal.fiberirc.data.irc
 
+import com.kevinpostal.fiberirc.data.api.*
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import java.time.Duration
 import java.util.Base64
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -108,6 +117,27 @@ class IrcClientTest {
     }
 
     private fun serverBufferHas(fragment: String) = c.serverBuffer.lines.any { it.text.contains(fragment) }
+
+    @Test
+    fun monitorListAndStatusOnlyReportRequestedReplies() {
+        connectAndOpen()
+        t.feed(":s 001 n :hi")
+        t.feed(":s 005 n MONITOR=5 :Supported")
+        t.feed(":n!u@h JOIN #c")
+        val b = c.buffer("#c")!!
+        t.feed(":s 730 n :alice!u@h")
+        assertFalse(b.lines.any { "Online: alice" in it.text })
+        c.sendInput("/monitor L", b)
+        t.feed(":s 732 n :alice,bob")
+        t.feed(":s 733 n :End of MONITOR list")
+        assertTrue(b.lines.any { "MONITOR: alice,bob" in it.text })
+        c.sendInput("/monitor S", b)
+        t.feed(":s 730 n :alice!u@h")
+        assertTrue(b.lines.any { "Online: alice" in it.text })
+        advance(11_000)
+        t.feed(":s 731 n :bob")
+        assertFalse(b.lines.any { "Offline: bob" in it.text })
+    }
 
     @Test
     fun saslRegistration() {
@@ -310,6 +340,70 @@ class IrcClientTest {
     }
 
     @Test
+    fun joinRefusalBlocksAutomaticReturnUntilManualRejoin() {
+        connectAndOpen()
+        t.feed(":s 001 n :hi")
+        c.joinChannel("#c")
+        val channel = c.buffer("#c")!!
+        t.feed(":s 473 n #c :Cannot join channel (+i)")
+        assertEquals("473", c.lastJoinRefusal(channel))
+        assertFalse(c.canAutoJoin("#C"))
+        c.joinChannel("#c")
+        assertNull(c.lastJoinRefusal(channel))
+        assertFalse(c.canAutoJoin("#c"))
+        t.feed(":n!u@h JOIN #c")
+        c.partBuffer(channel)
+        assertFalse(c.canAutoJoin("#c"))
+    }
+
+    @Test
+    fun serviceReviewNeverCrossesChannelsOrReplaysAndUsesObservedActor() = runBlocking {
+        rebuild { it.copy(networkId = "net", viaBouncer = true) }
+        connectAndOpen()
+        t.feed(":s 001 n :hi")
+        c.upstreamConnected = true
+        c.connectionEpoch = 123L
+        val services = NetworkServices("anope", "services.example", mapOf("chanserv" to ServicePin("ChanServ", "cs", "services.example")))
+        c.services = services
+        val received = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    val row = fields("id" to "net", "connected" to true, "connectedAtMs" to 123,
+                        "connectionEpoch" to "opaque", "servicesAccountState" to "account", "servicesAccount" to "actor",
+                        "services" to Json.encodeToJsonElement(NetworkServices.serializer(), services))
+                    webSocket.send(fields("type" to "sync", "networks" to JsonArray(listOf(row))).toString())
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val request = Json.parseToJsonElement(text).jsonObject
+                    received.add(request)
+                    webSocket.send(fields("type" to "services_result", "network" to "net", "connectionEpoch" to "opaque",
+                        "requestId" to request.str("requestId"), "action" to request.str("action"), "status" to "confirmed",
+                        "revision" to "v1", "data" to fields("kind" to "channel", "channel" to "#one"),
+                        "capabilities" to fields("channelUp" to fields("state" to "service_checked"))).toString())
+                }
+            }))
+            val api = SiteApi(OkHttpClient(), server.url("/").toString())
+            ServiceSession(api, c).use { session ->
+                val params = fields("channel" to "#one")
+                val view = session.read(Inquiry.channelInfo, params)
+                assertTrue(runCatching { session.submit(view, Change.channelUp, fields("channel" to "#two")) }.exceptionOrNull() is ServiceFailure)
+                session.submit(view, Change.channelUp, params)
+                assertTrue(runCatching { session.submit(view, Change.channelUp, params) }.exceptionOrNull() is ServiceFailure)
+                val sent = received.single { it.str("action") == "channelUp" }
+                assertEquals("actor", sent.str("expectedActorAccount"))
+                assertEquals("opaque", sent.str("expectedConnectionEpoch"))
+                assertEquals("v1", sent.str("expectedRevision"))
+                val next = session.read(Inquiry.channelInfo, params)
+                c.connectionEpoch++
+                assertTrue(runCatching { session.submit(next, Change.channelUp, params) }.exceptionOrNull() is ServiceFailure)
+                assertEquals(1, received.count { it.str("action") == "channelUp" })
+            }
+        }
+    }
+
+    @Test
     fun rejectedBouncerPasswordStopsReconnectAndNotifies() {
         var rejections = 0
         rebuild { it.copy(serverPassword = "gone@android-abc/irc-fiber:deadbeef", viaBouncer = true) }
@@ -361,6 +455,28 @@ class IrcClientTest {
     }
 
     @Test
+    fun onlyForegroundTailAcknowledgesLiveRows() {
+        bouncerWithReadMarker()
+        val b = c.buffer("#c")!!
+        c.isAppActive = { true }
+        b.onScreen = true
+        b.searching = true
+        val start = b.unreadCount
+        t.feed("@time=2026-09-27T10:00:03.000Z :a!u@h PRIVMSG #c :reading history")
+        assertEquals(start + 1, b.unreadCount)
+        b.searching = false
+        b.foregroundTail = true
+        t.feed("@time=2026-09-27T10:00:04.000Z :a!u@h PRIVMSG #c :foreground")
+        assertEquals(0, b.unreadCount)
+        c.isAppActive = { false }
+        t.feed("@time=2026-09-27T10:00:05.000Z :a!u@h PRIVMSG #c :paused")
+        assertEquals(1, b.unreadCount)
+        b.onScreen = false
+        c.isAppActive = { true }
+        t.feed("@time=2026-09-27T10:00:06.000Z :a!u@h PRIVMSG #c :elsewhere")
+        assertEquals(2, b.unreadCount)
+    }
+    @Test
     fun markReadSendsMarkreadAfterTwoSecondDebounce() {
         bouncerWithReadMarker()
         val b = c.buffer("#c")!!
@@ -375,6 +491,57 @@ class IrcClientTest {
         assertEquals(listOf("MARKREAD #c timestamp=2026-09-27T10:00:02.500Z"), t.sentLines)
     }
 
+    @Test
+    fun offlineReadsAndEligiblePlaintextWaitForTheAttachBarrier() {
+        bouncerWithReadMarker()
+        c.upstreamConnected = true
+        val b = c.buffer("#c")!!
+        t.disconnect()
+        c.markRead(b)
+        assertFalse(c.queueOffline(b, "/ns identify secret"))
+        assertTrue(c.queueOffline(b, "hello again"))
+        advance(2_000)
+        c.connect(); t.simulateConnected()
+        t.feed(":s CAP n ACK :server-time draft/read-marker")
+        t.feed(":s 001 n :hi")
+        t.feed(":n!u@h JOIN #c")
+        t.clearSent()
+        t.feed(":s PONG s :fiberirc-sync")
+        assertEquals(listOf("MARKREAD #c timestamp=2026-09-27T10:00:02.500Z", "PRIVMSG #c :hello again"), t.sentLines)
+        assertEquals(1, b.lines.count { it.text == "hello again" })
+        assertTrue(b.lines.none { it.send != null })
+    }
+
+    @Test
+    fun labeledRejectionAllowsOneRetryAndAnUncertainWriteDoesNot() {
+        connectAndOpen()
+        t.feed(":s CAP n ACK :message-tags echo-message labeled-response")
+        t.feed(":s 001 n :hi")
+        t.feed(":n!u@h JOIN #c")
+        val b = c.buffer("#c")!!
+        c.sendInput("hello", b)
+        val label = t.sentLines.last().substringBefore(' ')
+        t.feed("$label :s 404 n #c :Cannot send to channel")
+        val failed = b.lines.last()
+        assertTrue(failed.send is IrcSendState.Failed)
+        assertTrue(c.retryOwnSend(failed, b))
+        assertFalse(c.retryOwnSend(failed, b))
+        advance(30_000)
+        val uncertain = b.lines.last { it.text == "hello" }
+        assertTrue(uncertain.send is IrcSendState.Uncertain)
+        assertFalse(c.retryOwnSend(uncertain, b))
+        c.discardOwnSend(uncertain, b)
+        assertTrue(b.lines.none { it.text == "hello" })
+    }
+
+    @Test
+    fun rejoinNeverSendsTheKeyAsAPartReason() {
+        connectAndOpen(); t.feed(":s 001 n :hi"); t.feed(":n!u@h JOIN #c")
+        val b = c.buffer("#c")!!
+        t.clearSent()
+        c.sendInput("/hop private-key", b)
+        assertEquals(listOf("PART #c Rejoining", "JOIN #c private-key"), t.sentLines)
+    }
     @Test
     fun markReadSkipsServerBuffer() {
         bouncerWithReadMarker()
@@ -409,14 +576,14 @@ class IrcClientTest {
         t.feed(":s CAP * LS :message-tags draft/message-redaction")
         t.feed(":s CAP n ACK :message-tags draft/message-redaction")
         // Unknown upstream: reply/typing allowed, edit not.
-        assertEquals(ClientTagFeatures(reply = true, typing = true, edit = false, redact = true), c.clientTagFeatures)
+        assertEquals(ClientTagFeatures(reply = true, typing = true, edit = false, redact = true, react = true), c.clientTagFeatures)
         c.upstreamCaps = setOf("message-tags", "draft/edit-message")
-        assertEquals(ClientTagFeatures(reply = true, typing = true, edit = true, redact = true), c.clientTagFeatures)
+        assertEquals(ClientTagFeatures(reply = true, typing = true, edit = true, redact = true, react = true), c.clientTagFeatures)
         c.upstreamCaps = emptySet()
         assertEquals(ClientTagFeatures(reply = false, typing = false, edit = false, redact = true), c.clientTagFeatures)
         c.upstreamCaps = null
         t.feed(":s 005 n CLIENTTAGDENY=typing :are supported")
-        assertEquals(ClientTagFeatures(reply = true, typing = false, edit = false, redact = true), c.clientTagFeatures)
+        assertEquals(ClientTagFeatures(reply = true, typing = false, edit = false, redact = true, react = true), c.clientTagFeatures)
         t.feed(":s 005 n CLIENTTAGDENY=*,-reply :are supported")
         assertEquals(ClientTagFeatures(reply = true, typing = false, edit = false, redact = true), c.clientTagFeatures)
     }
@@ -779,13 +946,18 @@ class IrcClientTest {
         val b = c.buffer("#c")!!
         t.clearSent()
         c.sendInput("/ban bob", b)
+        assertTrue(t.sentLines.isEmpty())
+        t.feed(":s 353 n = #c :@n!u@h bob!b@host.example")
+        t.feed(":s 366 n #c :End of /NAMES list.")
+        t.clearSent()
+        c.sendInput("/ban bob", b)
         c.sendInput("/ban stranger", b)
         c.sendInput("/kick bob go away", b)
         c.sendInput("/kick bob", b)
         c.sendInput("/kick", b)
         c.sendInput("/ban", b)
         assertEquals(
-            listOf("MODE #c +b *!*@host.example", "MODE #c +b stranger!*@*", "KICK #c bob :go away", "KICK #c bob"),
+            listOf("MODE #c +b *!*@host.example", "KICK #c bob :go away", "KICK #c bob"),
             t.sentLines,
         )
         assertTrue(b.lines.any { it.kind == IrcLineKind.ERROR && it.text == "Usage: /kick nick [reason]" })

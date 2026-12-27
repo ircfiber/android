@@ -18,7 +18,7 @@ class QuickSwitchTest {
     @Test
     fun prefixMatchesComeFirstIgnoringTheChannelPrefix() {
         assertEquals(listOf("#fiber-dev", "#Fiberglass", "#ircfiber"), match("fiber"))
-        assertEquals(listOf("#fiber-dev", "#Fiberglass"), match("#fib"))
+        assertEquals(listOf("#fiber-dev", "#Fiberglass", "#ircfiber"), match("#fib"))
     }
 
     @Test

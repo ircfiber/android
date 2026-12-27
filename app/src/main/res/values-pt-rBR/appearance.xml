@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_label_settings">Configurações</string>
+    <string name="app_label_account">Conta</string>
+    <string name="app_label_login_sessions">Sessões de login</string>
+    <string name="app_label_this_device">Este dispositivo</string>
+    <string name="app_label_encryption">Criptografia</string>
+    <string name="app_label_display">Exibição</string>
+    <string name="app_label_notifications">Notificações</string>
+    <string name="app_label_highlight_words">Palavras em destaque</string>
+    <string name="app_label_blocked_users">Usuários bloqueados</string>
+    <string name="app_label_search_settings">Pesquisar configurações</string>
+    <string name="app_label_language">Idioma</string>
+    <string name="app_label_display_language">Idioma de exibição</string>
+    <string name="app_label_appearance">Aparência</string>
+    <string name="app_label_text_size">Tamanho do texto</string>
+    <string name="app_label_reset_text">Redefinir tamanho do texto</string>
+    <string name="app_label_undo">Desfazer</string>
+    <string name="app_label_home">Início</string>
+    <string name="app_label_people">Pessoas</string>
+    <string name="app_label_voice">Voz</string>
+    <string name="app_label_activity">Atividade</string>
+</resources>

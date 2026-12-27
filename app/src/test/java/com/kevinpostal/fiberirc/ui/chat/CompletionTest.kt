@@ -106,8 +106,14 @@ class CompletionTest {
         assertEquals(emptyList<String>(), suggest("ca", q, own = "carol").map { it.label })
     }
 
-    @Test fun emptyPrefixAfterAtGivesNothing() {
-        assertEquals(emptyList<CompletionSuggestion>(), suggest("@", channel(IrcMember("bob", ""))))
+    @Test fun mentionAndReverseEmptyPrefixPreserveTheOriginalDraft() {
+        val room = channel(IrcMember("bob", ""), IrcMember("amy", ""))
+        assertEquals(listOf("@amy ", "@bob "), suggest("@", room).map { it.insertText })
+        val cycle = ComposerCompletion()
+        val draft = TextFieldValue("hi ", TextRange(3))
+        val result = cycle.tab(draft, { Completion.suggestions(it, room, emptyList(), "me", emptyList()) }, reverse = true)
+        assertEquals("hi bob ", result?.text)
+        assertEquals(draft, cycle.cancel())
     }
 
     @Test fun cappedAtFifty() {
@@ -164,6 +170,37 @@ class CompletionTest {
     }
 
     // Send pipeline
+
+    @Test fun pastedCommandsAreRejectedAtEveryIrcLineSeparator() {
+        for (separator in listOf("\n", "\r", "\r\n", "\u000B", "\u000C", "\u0085", "\u2028", "\u2029")) {
+            val pasted = "hello$separator/quit"
+            assertTrue(ComposerSend.isMultiline(pasted) && ComposerSend.hasCommandLine(pasted))
+            assertEquals(false, ComposerSend.hasCommandLine("hello$separator//quit"))
+        }
+    }
+
+    @Test fun meStylesOnlyTheActionAndEscapedSlashesStayLiteral() {
+        val bold = ComposeStyle(bold = true)
+        assertEquals("/me \u0002waves\u000F", ComposerSend.outgoingText("/me waves", bold, convertEmoji = false))
+        assertEquals("\u0002/quit\u000F", ComposerSend.outgoingText("//quit", bold, convertEmoji = false))
+        val overBudget = "abc ".repeat(160)
+        assertEquals("\u0002$overBudget\u000F", ComposerSend.outgoingText(overBudget, bold, convertEmoji = false))
+    }
+
+    @Test fun chatLinksRecognizeEmailWithoutMatchingInsideUrls() {
+        val links = ChatLinks.find("alice+help@example.org, https://x.test/u@host.org #room")
+        assertEquals(
+            listOf(ChatLink.Url("mailto:alice+help@example.org"), ChatLink.Url("https://x.test/u@host.org"), ChatLink.Channel("#room")),
+            links.map { it.link },
+        )
+    }
+
+    @Test fun previewEndLimitsLinesWithoutSplittingSurrogatePairs() {
+        val text = (1..20).joinToString("\n")
+        assertEquals(text.length, previewEnd(text))
+        assertEquals(text.length, previewEnd("$text\n21"))
+        assertEquals(1999, previewEnd("x".repeat(1999) + "\uD834\uDD1E"))
+    }
 
     @Test fun sendSplitsIntoNonEmptyLines() {
         assertEquals(listOf("a", "b", "c"), ComposerSend.outgoingLines("a\n\nb\r\nc\n", ComposeStyle(), convertEmoji = false))

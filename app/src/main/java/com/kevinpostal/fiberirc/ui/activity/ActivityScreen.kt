@@ -119,7 +119,9 @@ internal fun rememberActivityFeed(
     }
     val meNicks = remember(clients) { clients.associate { it.settings.networkId to it.nick } }
     val networkNames = remember(clients) { clients.associate { it.settings.networkId to it.settings.networkName } }
-    val rows = remember(clients, records, words, stores) {
+    val dismissed = controller.hub.dismissed
+    val masks by stores.blockList.masks.collectAsState()
+    val rows = remember(clients, records, words, stores, controller.manager.revision.value, dismissed, masks, controller.hub.hidden) {
         val buffers = HashMap<String, FeedBuffer>()
         val unread = ArrayList<UnreadHighlight>()
         for (client in clients) {
@@ -132,7 +134,7 @@ internal fun rememberActivityFeed(
                     name = buffer.name,
                     readMarker = marker,
                     archived = stores.archiveList.isArchived(networkId, buffer.name),
-                    hidden = false,
+                    hidden = controller.hidden(client, buffer),
                 )
                 // Lines are time-ordered: the unread tail stops at the read marker.
                 for (line in buffer.lines.asReversed()) {
@@ -144,7 +146,7 @@ internal fun rememberActivityFeed(
                     ) continue
                     val sender = line.sender ?: continue
                     if (sender.equals(client.nick, ignoreCase = true)) continue
-                    if (stores.blockList.isBlocked(sender)) continue
+                    if (stores.blockList.matchesIdentity(sender, line.senderMask)) continue
                     if (!client.isHighlight(line, client.nick)) continue
                     unread.add(UnreadHighlight(networkId, buffer.name, t, sender, line.text))
                 }
@@ -156,7 +158,7 @@ internal fun rememberActivityFeed(
             buffers = buffers,
             isIgnored = { stores.blockList.isBlocked(it) },
             me = { meNicks[it] ?: "" },
-        )
+        ).filterNot { it.key.lowercase() in dismissed }
     }
     return ActivityFeedData(rows, words, meNicks, networkNames, clients, networkNames.values.toSet().size > 1)
 }
@@ -241,6 +243,10 @@ fun ActivityScreen(
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
     val feed = rememberActivityFeed(controller, stores, people)
+    var inbox by remember { mutableStateOf<IrcClient?>(null) }
+    inbox?.let { client ->
+        com.kevinpostal.fiberirc.ui.actions.ServiceDialog(controller.api, client, "memos", onDismiss = { inbox = null })
+    }
     var filter by remember { mutableStateOf<ActivityFilter>(ActivityFilter.All) }
     var sheetOpen by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(setOf<String>()) }
@@ -253,6 +259,11 @@ fun ActivityScreen(
     }
     val unreadCount = remember(feed.rows) { feed.rows.count { it.unread } }
     val channelNames = remember(facets) { facets.first.associate { it.key to it.buffer } }
+    var undo by remember { mutableStateOf(emptySet<String>()) }
+    fun clear(entries: List<MentionRow>) {
+        undo = entries.mapTo(mutableSetOf()) { it.key.lowercase() }
+        controller.hub.dismiss(controller.hub.dismissed + undo)
+    }
 
     fun openMention(row: MentionRow) {
         val client = feed.clients.firstOrNull { it.settings.networkId == row.networkId } ?: return
@@ -268,6 +279,11 @@ fun ActivityScreen(
     }
 
     Column(modifier.fillMaxSize().background(c.background)) {
+        androidx.compose.foundation.lazy.LazyRow {
+            for (client in feed.clients) if (client.services?.trusted("memoserv") != null) item {
+                com.kevinpostal.fiberirc.ui.actions.ServiceButton("Memos · ${client.settings.networkName}") { inbox = client }
+            }
+        }
         NavBar(
             title = stringResource(R.string.activity_title),
             trailing = {
@@ -306,6 +322,12 @@ fun ActivityScreen(
                 }
             }
         }
+        Row {
+            if (filtered.isNotEmpty()) TextButton(onClick = { clear(filtered) }) { Text(if (filter == ActivityFilter.All) "Clear all" else "Clear these") }
+            if (undo.isNotEmpty()) TextButton(onClick = {
+                controller.hub.dismiss(controller.hub.dismissed - undo); undo = emptySet()
+            }) { Text("Undo clear") }
+        }
         if (filtered.isEmpty()) {
             ActivityEmptyState(
                 filtered = filter != ActivityFilter.All,
@@ -342,6 +364,7 @@ fun ActivityScreen(
                                     now = now,
                                     onOpen = ::openMention,
                                 )
+                                TextButton(onClick = { clear(listOf(entry.row)) }) { Text("Clear this mention") }
                                 Separator(start = 20.dp, end = 16.dp)
                             }
                             is DisplayEntry.More -> {

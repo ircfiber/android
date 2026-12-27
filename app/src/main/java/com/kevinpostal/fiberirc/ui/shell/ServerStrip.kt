@@ -3,6 +3,8 @@ package com.kevinpostal.fiberirc.ui.shell
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -23,6 +25,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.kevinpostal.fiberirc.ui.components.ContextMenu
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -59,8 +64,7 @@ import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
  * The hub Home tab's server strip (iOS `HubServerStrip`): one unit per network in rail order — a selection pill, a 40dp
  * rounded tile with the network's initials on its own hue, and the name below — then a dashed ＋ tile. The selected tile
  * is the theme accent and rounder. An offline tile's ring uses the danger colour and nothing else here is red but the
- * [HubBadges.networkBadge]. A tap lists that server below; a long press toggles its
- * [NetworkLayoutStore][com.kevinpostal.fiberirc.data.prefs.NetworkLayoutStore] collapse, which the list honors.
+ * [HubBadges.networkBadge]. A tap lists that server below; a long press opens the sidebar's server menu.
  */
 @Composable
 fun ServerStrip(
@@ -73,11 +77,16 @@ fun ServerStrip(
     modifier: Modifier = Modifier,
 ) {
     val revision by controller.manager.revision.collectAsState()
+    val infos by controller.manager.networkInfos.collectAsState()
+    var menu by remember { mutableStateOf<IrcClient?>(null) }
     val prefs by stores.bufferPrefs.values.collectAsState()
     val collapsed = stores.networkLayout.collapsed.collectAsState().value
+    val layout = controller.hub.layout
+    val folders = layout.folders.filter { folder -> servers.any { it.settings.networkId in folder.networkIds } }
+    val visible = servers.filter { cl -> folders.none { !it.expanded && cl.settings.networkId in it.networkIds } }
     val list = rememberLazyListState()
     LaunchedEffect(selectedNetwork, servers.size) {
-        val i = servers.indexOfFirst { stripKey(it) == selectedNetwork }
+        val i = visible.indexOfFirst { stripKey(it) == selectedNetwork }.let { if (it < 0) -1 else it + folders.size }
         if (i >= 0 && list.layoutInfo.visibleItemsInfo.none { it.index == i }) list.scrollToItem(i)
     }
     LazyRow(
@@ -87,7 +96,14 @@ fun ServerStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        items(servers, key = { stripKey(it) }) { client ->
+        items(folders, key = { "folder:${it.id}" }) { folder ->
+            androidx.compose.material3.TextButton(enabled = !controller.hub.saving, onClick = {
+                controller.saveHub(layout.copy(folders = layout.folders.map {
+                    if (it == folder) it.copy(expanded = !it.expanded) else it
+                }))
+            }) { Text("${folder.name.ifBlank { "Folder" }} · ${if (folder.expanded) "Collapse" else "Expand"}") }
+        }
+        items(visible, key = { stripKey(it) }) { client ->
             val key = stripKey(client)
             // This tile's live flags plus its share of the background-push counts ([HubBadges.withPending]). The
             // buffers change in place, so the row's own scope must read the revision.
@@ -112,16 +128,24 @@ fun ServerStrip(
                 pending.filterKeys { it.network == key },
             ) }
             ServerTile(
-                name = client.settings.networkName,
+                name = folders.firstOrNull { key in it.networkIds }?.let { "${it.name} / ${client.settings.networkName}" } ?: client.settings.networkName,
+                icon = infos.firstOrNull { it.id == client.settings.networkId }?.iconUrl?.let { controller.api.iconSource(it) },
                 selected = selectedNetwork == key,
                 offline = client.state == IrcState.DISCONNECTED,
                 badge = HubBadges.format(HubBadges.networkBadge(flags.map { it.buffer })),
                 dimmed = client.settings.networkId in collapsed,
                 onTap = { onSelectNetwork(key) },
-                onLongPress = { controller.toggleCollapsed(client) },
+                onLongPress = { menu = client },
             )
         }
         item(key = "add") { AddTile { controller.navigation.addNetwork(null) } }
+    }
+    menu?.let { target ->
+        val index = servers.indexOf(target)
+        if (index >= 0) ContextMenu(onDismiss = { menu = null }, row = null) {
+            RowMenu(controller, stores, servers, BufferRow.Network(index),
+                info = { c -> infos.firstOrNull { it.id == c.settings.networkId } }, dismiss = { menu = null })
+        }
     }
 }
 
@@ -146,6 +170,7 @@ internal fun tileColor(name: String): Color {
 @Composable
 private fun ServerTile(
     name: String,
+    icon: String?,
     selected: Boolean,
     offline: Boolean,
     badge: String?,
@@ -180,7 +205,8 @@ private fun ServerTile(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Text(tileInitials(name), color = if (selected) c.onAccent else Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            if (icon != null) coil3.compose.AsyncImage(icon, null, Modifier.size(40.dp))
+            else Text(tileInitials(name), color = if (selected) c.onAccent else Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
         if (badge != null) CountBadge(badge, Modifier.align(Alignment.TopEnd).offset(x = (-2).dp, y = 26.dp))
     }
@@ -220,8 +246,11 @@ private fun TileUnit(
     tile: @Composable BoxScope.() -> Unit,
 ) {
     val c = LocalFiberIrcColors.current
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val tips = LocalHubPeople.current?.stores?.accountSettings?.sidebarTooltips?.collectAsState()?.value == true
     Box(
-        modifier
+        modifier.hoverable(interaction, enabled = tips)
             .size(54.dp, 58.dp)
             .combinedClickable(interactionSource = null, indication = null, role = Role.Button, onLongClick = onLongPress, onClick = onTap)
             .semantics {
@@ -231,6 +260,9 @@ private fun TileUnit(
             },
     ) {
         tile()
+        if (hovered && tips) androidx.compose.ui.window.Popup(alignment = Alignment.BottomCenter) {
+            androidx.compose.material3.Surface { Text(description, Modifier.padding(8.dp)) }
+        }
         Text(
             name,
             color = if (selected) c.textPrimary else c.textSecondary,

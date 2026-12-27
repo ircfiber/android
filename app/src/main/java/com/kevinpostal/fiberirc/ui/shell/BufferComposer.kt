@@ -27,6 +27,15 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import com.kevinpostal.fiberirc.BuildConfig
 import com.kevinpostal.fiberirc.data.Deps
+import com.kevinpostal.fiberirc.data.irc.ChatCommand
+import com.kevinpostal.fiberirc.data.irc.IrcLineKind
+import com.kevinpostal.fiberirc.data.api.PolicyHighlightWord
+import com.kevinpostal.fiberirc.ui.actions.SavedAccess
+import com.kevinpostal.fiberirc.ui.actions.ServiceDialog
+import com.kevinpostal.fiberirc.ui.actions.ServiceShortcut
+import com.kevinpostal.fiberirc.ui.actions.serviceShortcut
+import com.kevinpostal.fiberirc.ui.settings.highlightWordProblem
+import kotlinx.coroutines.CancellationException
 import com.kevinpostal.fiberirc.data.irc.ComposeStyle
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
@@ -34,12 +43,18 @@ import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.data.irc.IrcEncryptionConfig
 import com.kevinpostal.fiberirc.data.irc.IrcFormatting
 import com.kevinpostal.fiberirc.data.irc.IrcState
+import com.kevinpostal.fiberirc.data.irc.artLineBudget
 import com.kevinpostal.fiberirc.data.irc.LinkOpener
 import com.kevinpostal.fiberirc.data.irc.TypingState
 import com.kevinpostal.fiberirc.data.media.Snippet
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
 import com.kevinpostal.fiberirc.ui.actions.UploadActionSheet
-import com.kevinpostal.fiberirc.ui.actions.UploadFailedDialog
+import com.kevinpostal.fiberirc.ui.actions.AttachmentInput
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.ui.input.pointer.isAltPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.platform.LocalWindowInfo
 import com.kevinpostal.fiberirc.ui.actions.Uploads
 import com.kevinpostal.fiberirc.ui.chat.BufferActionCallbacks
 import com.kevinpostal.fiberirc.ui.chat.BufferActionContext
@@ -72,6 +87,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Gear-menu items that open screens the session host owns. */
+private suspend fun changeHighlights(deps: Deps, command: ChatCommand) {
+    val policy = deps.notificationPolicy.view.value?.policy?.highlight?.words
+    val words = (policy?.map { it.w } ?: deps.accountSettings.highlightWords.value).toMutableList()
+    for (word in command.words) {
+        if (command.name == "highlight") {
+            highlightWordProblem(word, words)?.let { error(it) }
+            words += word
+        } else check(words.removeAll { it.equals(word, true) }) { "$word is not highlighted." }
+    }
+    if (policy == null) deps.accountSettings.setHighlightWords(words)
+    else deps.notificationPolicy.setHighlightWords(words.map { w -> policy.firstOrNull { it.w == w } ?: PolicyHighlightWord(w) })
+}
 class BufferComposerActions(
     val banList: (IrcClient, IrcBuffer) -> Unit,
     val search: (IrcClient, IrcBuffer) -> Unit,
@@ -90,7 +117,7 @@ class BufferComposerActions(
  * token's following words and keyboard; Return sends the literal draft. Focus/IME dismissal and buffer/thread
  * changes cancel automatic opening. Hardware Tab keeps its synchronous snapshot, even with suggestions disabled.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun BufferComposer(
     shown: ShownBuffer,
@@ -116,6 +143,14 @@ fun BufferComposer(
     }
     /** Edit Message: the msgid the field's text replaces when sent; cleared by sending or emptying the field. */
     var editingMsgid by remember(buffer, thread) { mutableStateOf<String?>(null) }
+    var replying by remember(buffer, thread) { mutableStateOf<String?>(null) }
+    var help by remember(buffer) { mutableStateOf<String?>(null) }
+    var service by remember(buffer) { mutableStateOf<ServiceShortcut?>(null) }
+    var access by remember(buffer) { mutableStateOf<ChatCommand?>(null) }
+    var saving by remember(buffer) { mutableStateOf(false) }
+    var historyIndex by remember(buffer) { mutableStateOf(-1) }
+    var beforeRecall by remember(buffer) { mutableStateOf(TextFieldValue()) }
+    var gifQuery by remember(buffer, thread) { mutableStateOf<String?>(null) }
     /** The edit the send in progress carries (only its first line edits). */
     var sendingEdit by remember(buffer, thread) { mutableStateOf<String?>(null) }
     val completion = remember(buffer, thread) { ComposerCompletion() }
@@ -138,7 +173,10 @@ fun BufferComposer(
     }
 
     var gearOpen by remember { mutableStateOf(false) }
-    var uploading by remember { mutableStateOf(false) }
+    var uploading by remember(buffer, thread) { mutableStateOf(false) }
+    var attachment by remember(buffer, thread) { mutableStateOf<AttachmentInput?>(null) }
+    val windowInfo = LocalWindowInfo.current
+    var onlySnippet by remember(buffer, thread) { mutableStateOf(false) }
     var styling by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var topicDraft by remember { mutableStateOf<String?>(null) }
@@ -201,12 +239,12 @@ fun BufferComposer(
         val old = value
         value = new
         if (!automaticEligible(new)) automaticNickVisible = false
-        if (thread == null) buffer.draft = new.text
+        if (thread == null && editingMsgid == null) buffer.draft = new.text
         if (old.text == new.text) return
         if (new.text.isEmpty()) {
             editingMsgid = null
             client.sendTyping(TypingState.DONE, buffer)
-        } else if (!new.text.startsWith("/") && device.shareTyping &&
+        } else if (inputFocused && !new.text.startsWith("/") && device.shareTyping &&
             controller.effective(BufferPrefsStore.Key.TYPING, client, buffer) && client.clientTagFeatures.typing
         ) {
             client.sendTyping(TypingState.ACTIVE, buffer)
@@ -214,6 +252,7 @@ fun BufferComposer(
     }
 
     fun edit(new: TextFieldValue) {
+        historyIndex = -1
         val old = value
         if (old.text != new.text || old.selection != new.selection) automaticDismissed = false
         setText(new)
@@ -229,19 +268,61 @@ fun BufferComposer(
         deps.deviceSettings.update { it.copy(composeStyleLast = it.composeStyle, composeStyle = ComposeStyle.Default) }
     }
 
-    fun wasStyled(plain: String) = !ComposerSend.isCommand(plain) && device.composeStyle.isActive()
+    fun wasStyled(plain: String) = ComposerSend.styleable(plain) && device.composeStyle.isActive()
+
+    fun fail(reason: String) {
+        controller.prompt = ShellPrompt.Error("Chat", reason)
+    }
+    fun cancelEdit() {
+        editingMsgid = null
+        val old = buffer.draft
+        edit(TextFieldValue(old, TextRange(old.length)))
+    }
+    fun beginEdit(line: com.kevinpostal.fiberirc.data.irc.IrcLine) {
+        if (line.redacted || line.msgid == null || line.send != null || line.kind != IrcLineKind.MESSAGE ||
+            !line.sender.equals(client.nick, true) || !client.clientTagFeatures.edit || line.text.startsWith('/')) {
+            fail("This message can no longer be edited.")
+            return
+        }
+        replying = null
+        editingMsgid = line.msgid
+        edit(TextFieldValue(line.text, TextRange(line.text.length)))
+        fieldFocus.requestFocus()
+    }
+    val mayType = inputFocused && device.shareTyping && controller.effective(BufferPrefsStore.Key.TYPING, client, buffer)
+    LaunchedEffect(buffer, mayType, value.text) {
+        if (!mayType || value.text.isEmpty() || value.text.startsWith('/')) client.sendTyping(TypingState.DONE, buffer)
+        else {
+            delay(3_000)
+            client.sendTyping(TypingState.PAUSED, buffer)
+            delay(7_000)
+            client.sendTyping(TypingState.DONE, buffer)
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(client, buffer) {
+        onDispose { client.sendTyping(TypingState.DONE, buffer) }
+    }
 
     // Mention, reply-to-sender, Edit and Focus requests from the member sheet, the chat and the message menu.
     val request = controller.composerRequest
     LaunchedEffect(request) {
         val r = request ?: return@LaunchedEffect
         when (r) {
+            is ComposerRequest.Quote -> if (r.buffer === buffer) {
+                val draft = buffer.line(r.line.id)?.let {
+                    com.kevinpostal.fiberirc.data.irc.DraftActions.quote(it, value.text, editingMsgid != null)
+                }
+                if (draft == null) android.widget.Toast.makeText(context,
+                    "Finish your edit or private command before quoting.", android.widget.Toast.LENGTH_LONG).show()
+                else edit(TextFieldValue(draft, TextRange(draft.length)))
+            }
             is ComposerRequest.Mention -> edit(insertMention(value, r.nick))
             is ComposerRequest.ReplyToSender -> edit(insertReply(value, r.nick))
-            is ComposerRequest.Edit -> r.line.msgid?.let { msgid ->
-                edit(TextFieldValue(r.line.text, TextRange(r.line.text.length)))
-                editingMsgid = msgid
+            is ComposerRequest.Reply -> if (r.buffer === buffer && thread == null) {
+                if (editingMsgid != null) cancelEdit()
+                replying = r.line.msgid
             }
+            is ComposerRequest.Edit -> if (thread == null) buffer.line(r.line.id)?.let(::beginEdit)
             ComposerRequest.Focus -> Unit
         }
         controller.consumeComposerRequest(r)
@@ -269,7 +350,9 @@ fun BufferComposer(
         accountNetwork = networkId.isNotEmpty(),
         pinned = deps.pinList.isPinned(networkId, buffer.name),
         archived = deps.archiveList.isArchived(networkId, buffer.name),
-        networkConnected = infos.firstOrNull { it.id == networkId }?.let { it.connected == true },
+        networkConnected = infos.firstOrNull { it.id == networkId }?.takeIf {
+            it.connected != true || controller.canDisconnect(client)
+        }?.let { it.connected == true },
         rank = buffer.member(client.nick)?.rank ?: 0,
         encryption = controller.manager.e2ee != null && client.encryption is IrcEncryptionConfig.Encrypted && networkId.isNotEmpty(),
     )
@@ -288,6 +371,10 @@ fun BufferComposer(
         onArchive = { controller.setArchived(true, client, buffer) },
         onUnarchive = { controller.setArchived(false, client, buffer) },
         onDelete = { controller.confirmDelete(client, buffer) },
+        onClearBacklog = if (networkId.isBlank()) null else ({ controller.clearHistory(client, buffer) }),
+        onCopyChannel = if (buffer.kind != IrcBufferKind.CHANNEL) null else ({ com.kevinpostal.fiberirc.ui.actions.copyText(context, "Channel", buffer.name) }),
+        onVersions = if (!client.activeChannel(buffer)) null else ({ controller.versions = client to buffer }),
+        onMembers = if (!client.activeChannel(buffer)) null else ({ controller.showRoster = true }),
         onWhois = { controller.navigation.whois(client, buffer.name) },
         onIgnoreList = actions.ignoreList,
         onAddNetwork = { controller.navigation.addNetwork(null) },
@@ -295,9 +382,7 @@ fun BufferComposer(
         onDisplayOptions = { controller.navigation.displayOptions(client, buffer) },
         onExportLog = { exporting = true },
         onSettings = controller::openSettings,
-        onSendFeedback = {
-            LinkOpener.open(context, "${BuildConfig.API_BASE_URL.trimEnd('/')}/support", device.openLinksInApp)
-        },
+        onSendFeedback = { controller.hubPage = "support" },
         onSignOut = { scope.launch { actions.signOut() } },
         onEncryption = { controller.navigation.conversationEncryption(client, buffer) },
     )
@@ -316,18 +401,72 @@ fun BufferComposer(
         }
     }
 
-    val upload = uploads[buffer]
-    val replyTarget = remember(buffer, thread, revision) {
-        thread?.let { id -> buffer.lines.firstOrNull { it.msgid == id } }?.let {
+    fun mediaTargetActive() = controller.messenger?.let { it == BufferKey.of(client, buffer) }
+        ?: (controller.current?.buffer === buffer)
+    fun attach(input: AttachmentInput?) {
+        focus.clearFocus()
+        if (controller.messenger != null && client.lockDecision(buffer.name) != com.kevinpostal.fiberirc.data.irc.IrcLockDecision.OFF) {
+            controller.prompt = ShellPrompt.Error("Upload unavailable", "Messenger uploads require an unencrypted conversation.")
+        } else {
+            attachment = input
+            uploading = true
+        }
+    }
+    val activeTransfer = uploads.active.firstOrNull { it.batch.buffer === buffer }
+    val upload = activeTransfer?.takeIf { it.error == null }
+    val previousUpload = remember(buffer, thread) { mutableStateOf(activeTransfer) }
+    LaunchedEffect(activeTransfer) {
+        if (previousUpload.value != null && activeTransfer == null && thread == null && value.text.isEmpty() && buffer.draft.isNotEmpty()) {
+            edit(TextFieldValue(buffer.draft, TextRange(buffer.draft.length)))
+        }
+        previousUpload.value = activeTransfer
+    }
+    val parentId = thread ?: replying
+    val replyTarget = remember(buffer, parentId, revision) {
+        parentId?.let(buffer::lineByMsgid)?.let {
             ReplyTarget(it.sender.orEmpty(), if (it.redacted) "(message deleted)" else IrcFormatting.strip(it.text).take(120))
+        }
+    }
+
+    help?.let { CommandHelp(it) { help = null } }
+    service?.let {
+        if (it.browseAccess) SavedAccess(deps.api, client, requireNotNull(it.channel), emptyList(), "access", false) { service = null }
+        else ServiceDialog(deps.api, client, it.section, it.channel, it.target, onDismiss = { service = null }, shortcut = it)
+    }
+    access?.let { command ->
+        SavedAccess(deps.api, client, buffer, command.targets, requireNotNull(command.role), command.remove) { access = null }
+    }
+    if (editingMsgid != null) {
+        TextButton(onClick = ::cancelEdit) { Text("Editing message · Cancel edit") }
+    }
+    if (saving) Text("Saving…")
+
+    fun perform(plain: String, action: suspend () -> Unit) {
+        saving = true
+        scope.launch {
+            try {
+                action()
+                if (controller.current?.buffer === buffer && value.text == plain) edit(TextFieldValue())
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { controller.showError("Couldn't complete command", e) }
+            finally { saving = false }
         }
     }
 
     ComposerBar(
         value = value,
-        onValueChange = ::edit,
+        onValueChange = { next ->
+            val added = next.text.length - value.text.length + value.selection.length
+            val start = value.selection.min
+            if (added > 20 && next.text.startsWith("data:image/", start) && start + added <= next.text.length) {
+                attach(AttachmentInput(data = next.text.substring(start, start + added)))
+            } else edit(next)
+        },
         onSend = { line ->
-            client.sendInput(line, buffer, replyTo = thread, editOf = sendingEdit)
+            client.sendInput(line, buffer, replyTo = parentId, editOf = sendingEdit)
+            if (line.isNotBlank() && !line.startsWith('/') && client.lockDecision(buffer.name) == com.kevinpostal.fiberirc.data.irc.IrcLockDecision.ENCRYPT) {
+                controller.launchBackup = true
+            }
             sendingEdit = null
         },
         style = device.composeStyle,
@@ -336,6 +475,38 @@ fun BufferComposer(
         onTabCycle = {
             automaticNickVisible = false
             if (value.composition == null) completion.tab(value, suggest)?.let(::setText)
+        },
+        onReverseTab = {
+            automaticNickVisible = false
+            completion.tab(value, suggest, reverse = true)?.let(::setText)
+        },
+        onEscape = {
+            val restore = completion.cancel()
+            when {
+                restore != null -> setText(restore)
+                editingMsgid != null -> cancelEdit()
+                replying != null -> replying = null
+                else -> return@ComposerBar false
+            }
+            true
+        },
+        onHistory = { backwards, lastEdit ->
+            if (thread != null || editingMsgid != null || '\n' in value.text || !value.selection.collapsed) return@ComposerBar false
+            if (lastEdit) {
+                if (!backwards || value.text.isNotEmpty()) return@ComposerBar false
+                val row = buffer.lines.lastOrNull { it.sender.equals(client.nick, true) && !it.redacted &&
+                    it.msgid != null && it.send == null && it.kind == IrcLineKind.MESSAGE && !it.text.startsWith('/') }
+                if (row != null) beginEdit(row) else fail("No editable message here.")
+            } else {
+                val index = historyIndex + if (backwards) 1 else -1
+                if (index < -1) return@ComposerBar false
+                val recalled = if (index == -1) beforeRecall else buffer.recalled(index)?.let { TextFieldValue(it, TextRange(it.length)) }
+                    ?: return@ComposerBar false
+                if (historyIndex == -1) beforeRecall = value
+                edit(recalled)
+                historyIndex = index
+            }
+            true
         },
         onPickSuggestion = { s ->
             if (value.composition == null) {
@@ -368,20 +539,38 @@ fun BufferComposer(
         placeholder = "Message ${buffer.name}",
         onStyleChange = { s -> deps.deviceSettings.update { it.copy(composeStyle = s) } },
         onStyleClick = {
-            focus.clearFocus()
-            styling = true
-        },
-        onUploadClick = {
-            focus.clearFocus()
-            uploading = true
-        },
-        uploadMenu = {
-            if (uploading) {
-                UploadActionSheet(client, buffer, deps.media, uploads, deps.deviceSettings, onDismiss = { uploading = false })
+            if (device.composeStyle.isActive()) {
+                deps.deviceSettings.update { it.copy(composeStyleLast = it.composeStyle, composeStyle = ComposeStyle.Default) }
+            } else {
+                focus.clearFocus()
+                styling = true
             }
         },
-        fieldOverlay = upload?.takeIf { it.error == null }?.let { { UploadProgressField(it.payload.filename) { it.progress } } },
+        onUploadClick = { attach(null) },
+        uploadMenu = {
+            if (uploading) {
+                UploadActionSheet(client, buffer, deps.media, uploads, deps.deviceSettings,
+                    draft = value.text.takeUnless { editingMsgid != null || it.startsWith("/") }.orEmpty(),
+                    messenger = controller.messenger != null,
+                    attachment = attachment,
+                    onInsert = { text ->
+                        if (!mediaTargetActive() || editingMsgid != null || value.text.startsWith("/")) false
+                        else {
+                            val next = if (value.text.isEmpty()) text else value.text + (if ('\n' in text) "\n" else " ") + text
+                            edit(TextFieldValue(next, TextRange(next.length)))
+                            controller.requestComposer(ComposerRequest.Focus)
+                            true
+                        }
+                    },
+                    onClear = { old -> if (value.text == old && editingMsgid == null) edit(TextFieldValue()) },
+                    onDismiss = { attachment = null; uploading = false },
+                )
+            }
+        },
+        fieldOverlay = upload?.let { { UploadProgressField(it.name) { it.progress } } },
         replyTarget = replyTarget,
+        onCancelReply = if (replying != null) ({ replying = null }) else null,
+        onJumpToReply = parentId?.let { id -> { buffer.lineByMsgid(id)?.let(controller::reveal); Unit } },
         onGearClick = {
             focus.clearFocus()
             gearOpen = true
@@ -395,11 +584,127 @@ fun BufferComposer(
                 callbacks = callbacks,
             )
         },
-        typingText = typingText,
+        typingText = if (device.showTyping && controller.effective(BufferPrefsStore.Key.TYPING, client, buffer)) typingText else "",
         convertEmoji = device.convertEmoji,
         autoCapitalization = device.autoCapitalization,
         chatFontScale = display.chatFontScale * device.textSize.ratio,
-        interceptSend = { plain ->
+        interceptSend = { plain, rendered ->
+            if (saving || controller.current?.buffer !== buffer) return@ComposerBar true
+            val command = ChatCommand.parse(plain)
+            val multiline = ComposerSend.isMultiline(plain)
+            if (editingMsgid != null && (command != null || multiline || ComposerSend.isMultiline(rendered) || !client.clientTagFeatures.edit ||
+                    editingMsgid?.let(buffer::lineByMsgid)?.redacted != false)) {
+                fail("Edit a single message, not a command. Cancel the edit to continue.")
+                return@ComposerBar true
+            }
+            if (!Snippet.isPasteCommand(plain) && multiline && ComposerSend.hasCommandLine(plain)) {
+                fail("Commands must be sent one at a time. Use // to send a literal slash, or /paste.")
+                return@ComposerBar true
+            }
+            if (replying != null && (replyTarget == null || !client.clientTagFeatures.reply ||
+                    replying?.let(buffer::lineByMsgid)?.redacted != false)) {
+                fail("This reply is no longer available. Cancel the reply to continue.")
+                return@ComposerBar true
+            }
+            if (command != null && !Snippet.isPasteCommand(plain)) {
+                command.problem(client, buffer)?.let { fail(it); return@ComposerBar true }
+                val name = command.name
+                val arg = command.arg
+                val target = if (arg.isEmpty()) buffer else client.buffer(arg)
+                when (name) {
+                    "help" -> { help = arg; edit(TextFieldValue()); return@ComposerBar true }
+                    "gif" -> { gifQuery = arg; return@ComposerBar true }
+                    "clear" -> {
+                        perform(plain) { client.clearBacklog(deps.api, buffer) }
+                        return@ComposerBar true
+                    }
+                    "close", "delete" -> {
+                        when {
+                            target == null || target.kind == IrcBufferKind.SERVER -> fail("Choose an open channel or conversation.")
+                            name == "delete" -> { edit(TextFieldValue()); controller.confirmDelete(client, target) }
+                            target.kind == IrcBufferKind.QUERY && networkId.isNotBlank() -> perform(plain) {
+                                controller.shelve(client, target)
+                            }
+                            target.kind == IrcBufferKind.CHANNEL -> {
+                                client.partBuffer(target); edit(TextFieldValue())
+                            }
+                            else -> fail("This chat can't be closed. Use /delete to remove it from the sidebar.")
+                        }
+                        return@ComposerBar true
+                    }
+                    "channel" -> {
+                        if (target?.kind != IrcBufferKind.CHANNEL) fail("Choose an open channel.")
+                        else { edit(TextFieldValue()); controller.navigation.channelInfo(client, target) }
+                        return@ComposerBar true
+                    }
+                    "banlist" -> { edit(TextFieldValue()); actions.banList(client, buffer); return@ComposerBar true }
+                    "query" -> {
+                        edit(TextFieldValue())
+                        client.sendInput(plain, buffer)
+                        controller.show(client.queryBuffer(command.first), client)
+                        return@ComposerBar true
+                    }
+                    "quit", "reconnect" -> {
+                        val info = infos.firstOrNull { it.id == networkId }
+                        if (client.settings.viaBouncer && info == null) fail("Refresh the network before changing the connection.")
+                        else if (name == "quit" && client.settings.viaBouncer && !controller.canDisconnect(client)) {
+                            fail("The managed IRC Fiber connection can't be disconnected.")
+                        } else {
+                            edit(TextFieldValue())
+                            if (name == "quit") {
+                                if (client.settings.viaBouncer) controller.disconnectNetwork(client) else client.disconnect(arg.ifBlank { "FiberIRC" })
+                            } else if (client.settings.viaBouncer) controller.reconnectNetwork(client) else client.connect()
+                        }
+                        return@ComposerBar true
+                    }
+                    "ignore", "unignore" -> {
+                        if (arg.isEmpty()) { edit(TextFieldValue()); actions.ignoreList() }
+                        else perform(plain) { deps.blockList.changeMask(arg, name == "unignore") }
+                        return@ComposerBar true
+                    }
+                    "highlight", "unhighlight" -> {
+                        if (arg.isEmpty()) { edit(TextFieldValue()); controller.navigation.openHighlightWords() }
+                        else perform(plain) { changeHighlights(deps, command) }
+                        return@ComposerBar true
+                    }
+                    "aop", "avoice", "sop", "halfop", "access" -> {
+                        access = command; edit(TextFieldValue()); return@ComposerBar true
+                    }
+                    "ns", "cs", "ms", "hs" -> {
+                        try {
+                            service = serviceShortcut(command, client, buffer)
+                            edit(TextFieldValue())
+                        } catch (e: com.kevinpostal.fiberirc.data.api.ServiceFailure) {
+                            fail(e.message.orEmpty())
+                        }
+                        return@ComposerBar true
+                    }
+                }
+            } else if (!Snippet.isPasteCommand(plain) && (client.state != IrcState.CONNECTED || buffer.kind == IrcBufferKind.SERVER ||
+                    client.settings.viaBouncer && !client.upstreamConnected ||
+                    buffer.kind == IrcBufferKind.CHANNEL && !client.activeChannel(buffer))) {
+                if (client.offlineQueueFull) {
+                    fail("500 messages are waiting. Remove a queued message or reconnect. Your draft is still here.")
+                    return@ComposerBar true
+                }
+                if (editingMsgid == null && parentId == null && !multiline && !device.composeStyle.isActive() &&
+                    client.queueOffline(buffer, rendered)) {
+                    edit(TextFieldValue())
+                    android.widget.Toast.makeText(context, "Queued for up to one minute while reconnecting.", android.widget.Toast.LENGTH_LONG).show()
+                    return@ComposerBar true
+                }
+                fail("Join a connected chat before sending. Your draft is still here.")
+                return@ComposerBar true
+            }
+            if (editingMsgid == null && wasStyled(plain)) {
+                val limit = client.artLineBudget(buffer.name)
+                if (rendered.lineSequence().any { it.toByteArray().size > limit }) {
+                    focus.clearFocus()
+                    onlySnippet = true
+                    snippet = rendered to true
+                    return@ComposerBar true
+                }
+            }
             // An edit ends with this send, whichever way the text goes.
             sendingEdit = editingMsgid
             editingMsgid = null
@@ -425,10 +730,22 @@ fun BufferComposer(
             }
         },
         afterSend = { plain, styled ->
+            replying = null
+            if (thread == null && !client.serviceIdentity(buffer.name, "") &&
+                client.lockDecision(buffer.name) == com.kevinpostal.fiberirc.data.irc.IrcLockDecision.OFF) buffer.rememberSent(plain)
             resetStyle(styled)
             if (!plain.startsWith("/")) controller.showTip(FirstRunTip.DOUBLE_TAP)
         },
-        modifier = Modifier.focusRequester(fieldFocus),
+        modifier = Modifier.focusRequester(fieldFocus).contentReceiver { content ->
+            val input = AttachmentInput.from(content.clipEntry.clipData)
+            if (input == null || uploading) content else {
+                val modifiers = windowInfo.keyboardModifiers
+                val immediate = content.source == TransferableContent.Source.DragAndDrop &&
+                    (modifiers.isShiftPressed || modifiers.isAltPressed)
+                attach(if (immediate) input.copy(immediate = true) else input)
+                null
+            }
+        },
         lockControl = encryption?.let { enc ->
             {
                 ComposerLockControl(
@@ -455,14 +772,14 @@ fun BufferComposer(
     )
 
     if (audienceOpen && encryption != null) {
-        AudienceSheet(encryption.service, networkId, buffer, client.nick, revision, onDismiss = { audienceOpen = false })
+        AudienceSheet(encryption.service, deps.api, networkId, buffer, client.nick, revision, onDismiss = { audienceOpen = false })
     }
     if (unlockOpen) {
         controller.manager.e2ee?.let { UnlockDialog(it, onDismiss = { unlockOpen = false }) }
     }
 
-    upload?.let { UploadFailedDialog(uploads, it) }
-    if (styling) StyleStudioSheet(deps.deviceSettings, sampleText = value.text, onDismiss = { styling = false })
+    if (styling) StyleStudioSheet(deps.deviceSettings, sampleText = value.text.takeUnless { it.trimStart().startsWith('/') }.orEmpty(),
+        budget = client.artLineBudget(buffer.name), onDismiss = { styling = false })
     if (exporting) {
         LogExportDialog(client, buffer, onDone = { exporting = false })
     }
@@ -472,7 +789,8 @@ fun BufferComposer(
             buffer = buffer,
             media = deps.media,
             initialBody = body,
-            onDismiss = { snippet = null },
+            snippetOnly = onlySnippet,
+            onDismiss = { snippet = null; onlySnippet = false },
             onSent = {
                 if (offered) {
                     resetStyle(wasStyled(value.text))
@@ -480,6 +798,17 @@ fun BufferComposer(
                 }
             },
         )
+    }
+    gifQuery?.let { initial ->
+        fun close() {
+            gifQuery = null
+            fieldFocus.requestFocus()
+        }
+        com.kevinpostal.fiberirc.ui.chat.GifPicker(deps.api, initial, ::close) { link, report ->
+            edit(TextFieldValue(link, TextRange(link.length)))
+            close()
+            scope.launch { report() }
+        }
     }
     topicDraft?.let { draft ->
         SetTopicDialog(

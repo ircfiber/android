@@ -106,7 +106,11 @@ import com.kevinpostal.fiberirc.ui.actions.SheetAction
 import com.kevinpostal.fiberirc.ui.chat.LetterAvatar
 import com.kevinpostal.fiberirc.ui.components.AlertDialog
 import com.kevinpostal.fiberirc.ui.components.AlertMessage
-import com.kevinpostal.fiberirc.ui.components.CircularProgressIndicator
+import com.kevinpostal.fiberirc.data.voice.mayPublish
+import com.kevinpostal.fiberirc.data.voice.VideoTileKey
+import com.kevinpostal.fiberirc.ui.shell.VoiceTalkButton
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
 import com.kevinpostal.fiberirc.ui.components.NavBackButton
 import com.kevinpostal.fiberirc.ui.components.NavBar
@@ -132,14 +136,13 @@ internal fun validVoiceChannel(value: String): String =
     if (VOICE_CHANNEL_RE.matches(value)) value else ""
 
 /**
- * The client carrying linked channels (web `fiberNetwork`): the `systemManaged` network's client
- * first, else any connected client, else any client.
+ * Never send a linked room action to an unrelated IRC network.
  */
 internal fun fiberVoiceClient(manager: IrcSessionManager): IrcClient? {
-    val managed = manager.networkInfos.value.firstOrNull { it.systemManaged == true }
-    managed?.let { manager.client(it.id)?.let { client -> return client } }
-    val clients = manager.clients.value
-    return clients.firstOrNull { it.state == IrcState.CONNECTED } ?: clients.firstOrNull()
+    val known = manager.networkInfos.value
+    return manager.clients.value.firstOrNull { client ->
+        (known.firstOrNull { it.id == client.settings.networkId }?.host ?: client.settings.host).equals("irc.ircfiber.com", true)
+    }
 }
 
 private const val VOICE_LAYOUT_GRID = "grid"
@@ -193,9 +196,10 @@ private data class StageTile(
 }
 
 /** A page pushed over the room. */
-private sealed interface RoomPage {
+internal sealed interface RoomPage {
     data object Preferences : RoomPage
     data object Participants : RoomPage
+    data object Chat : RoomPage
     data class Participant(val person: VoiceParticipant) : RoomPage
     data class Admin(val start: VoiceAdminPage) : RoomPage
 }
@@ -227,13 +231,24 @@ fun VoiceRoomScreen(
     var layout by rememberSaveable { mutableStateOf(VOICE_LAYOUT_GRID) }
     var pages by remember(roomId) { mutableStateOf(emptyList<RoomPage>()) }
     var moreOpen by remember { mutableStateOf(false) }
+    var lastPanel by remember(roomId) { mutableStateOf<RoomPage>(RoomPage.Participants) }
     val back = { pages = pages.dropLast(1) }
-    val push = { page: RoomPage -> pages = pages + page }
+    val push = { page: RoomPage ->
+        if (page == RoomPage.Chat || page == RoomPage.Participants) lastPanel = page
+        pages = pages + page
+    }
+    val linked = state.snapshot?.rooms?.firstOrNull { it.id == roomId }
+    val message: (VoiceParticipant) -> Unit = { person ->
+        if (fiberClient != null && !person.bot && person.accountId != owner.accountId) {
+            val nick = fiberClient.voiceNick(person.username)
+            onOpenThread(fiberClient, fiberClient.queryBuffer(nick))
+        }
+    }
     when (val page = pages.lastOrNull()) {
         null -> Unit
         RoomPage.Preferences -> return VoiceAudioPreferencesScreen(owner, back)
-        RoomPage.Participants -> return VoiceParticipantsScreen(owner, roomId, onOpen = { push(RoomPage.Participant(it)) }, onBack = back)
-        is RoomPage.Participant -> return VoiceParticipantScreen(owner, roomId, page.person, back)
+        RoomPage.Participants, RoomPage.Chat -> Unit
+        is RoomPage.Participant -> return VoiceParticipantScreen(owner, roomId, page.person, back, message.takeIf { fiberClient != null })
         is RoomPage.Admin -> return VoiceAdministration(owner, page.start, back)
     }
 
@@ -276,18 +291,12 @@ fun VoiceRoomScreen(
                     modifier = Modifier.padding(horizontal = Grid.margin).padding(top = Grid.unit),
                 )
             } else {
-                VoicePreJoin(owner, room, channel, onOpenChannel = ::openChat, modifier = Modifier.weight(1f))
+                VoicePreJoin(owner, room, channel, onOpenChannel = ::openChat, modifier = Modifier.weight(1f), onBack = onBack, push = push)
             }
         }
         return
     }
 
-    // joinTextChannel: joining voice also JOINs the linked channel when not already joined.
-    LaunchedEffect(channel, room.joinTextChannel) {
-        if (channel.isEmpty() || !room.joinTextChannel) return@LaunchedEffect
-        val client = fiberClient ?: return@LaunchedEffect
-        if (client.buffer(channel)?.joined != true) client.joinChannel(channel)
-    }
     val low = voiceWindowIsLow()
     val plan = stagePlan(owner, room, spotlight = layout == VOICE_LAYOUT_SPOTLIGHT)
     val onOpen = { person: VoiceParticipant -> push(RoomPage.Participant(person)) }
@@ -310,8 +319,14 @@ fun VoiceRoomScreen(
                 }
             }
             VoiceHubStatusLine(owner, Modifier.padding(horizontal = Grid.margin).padding(top = Grid.unit))
+            if (!low) Row {
+                TextButton(onClick = { push(lastPanel) }) { Text(if (lastPanel == RoomPage.Chat) channel else "People") }
+                if (room.watch != null && plan.watch == null) TextButton(onClick = { owner.pin(null) }) { Text("Show video") }
+            }
+            VoiceTalkButton(owner)
         },
         stage = {
+            VoiceBubbles(room, fiberClient) { push(RoomPage.Chat) }
             VoiceStage(
                 owner = owner,
                 room = room,
@@ -327,13 +342,20 @@ fun VoiceRoomScreen(
         },
         controls = {
             if (low) {
-                VoiceSideColumn(owner, room, title, people, channel, calls, plan, onBack, ::openChat, { moreOpen = true }, { push(RoomPage.Preferences) }, onOpen)
+                VoiceSideColumn(owner, room, title, people, channel, calls, plan, onBack, { push(RoomPage.Chat) }, { moreOpen = true }, { push(RoomPage.Preferences) }, onOpen)
             } else {
-                VoiceControlBar(owner, room, channel, calls, ::openChat, onOpenMore = { moreOpen = true }, onOpenDevices = { push(RoomPage.Preferences) })
+                VoiceControlBar(owner, room, channel, calls, { push(RoomPage.Chat) }, onOpenMore = { moreOpen = true }, onOpenDevices = { push(RoomPage.Preferences) })
             }
         },
     )
-    if (moreOpen) VoiceMore(owner, room, title, baseUrl, onOpen = push, onDismiss = { moreOpen = false })
+    if (moreOpen) VoiceMore(owner, state, room, title, baseUrl, onOpen = push, onDismiss = { moreOpen = false })
+    when (pages.lastOrNull()) {
+        RoomPage.Participants -> PageSheet(back) {
+            VoiceParticipantsScreen(owner, roomId, onOpen, back, fiberClient, baseUrl)
+        }
+        RoomPage.Chat -> PageSheet(back) { VoiceChat(room, fiberClient, back) { back(); openChat() } }
+        else -> Unit
+    }
 }
 
 /** The room's name over its people count, and under them whatever [below] adds (the layout switch once joined). */
@@ -387,7 +409,8 @@ private fun RoomFrame(
 
 /** The pre-join card (`reloadPrejoin`): the room's name, description, capabilities and people, then Join and its channel. */
 @Composable
-private fun VoicePreJoin(owner: VoiceRoomOwner, room: VoiceRoom, channel: String, onOpenChannel: () -> Unit, modifier: Modifier) {
+private fun VoicePreJoin(owner: VoiceRoomOwner, room: VoiceRoom, channel: String, onOpenChannel: () -> Unit, modifier: Modifier,
+                         onBack: () -> Unit, push: (RoomPage) -> Unit) {
     val c = LocalFiberIrcColors.current
     val state by owner.state.collectAsState()
     val blocked = voiceRoomJoinBlockedReason(state.snapshot, room.id, state.session, busy = state.pending)
@@ -425,6 +448,15 @@ private fun VoicePreJoin(owner: VoiceRoomOwner, room: VoiceRoom, channel: String
         if (channel.isNotEmpty()) {
             LinkButton(stringResource(R.string.voice_open_channel, channel), Modifier.testTag("voiceOpenChannel"), onClick = onOpenChannel)
         }
+        LinkButton("Other rooms", onClick = onBack)
+        if (state.snapshot?.canManage == true) {
+            LinkButton("New room") { push(RoomPage.Admin(VoiceAdminPage.Editor(null))) }
+            if (room.canManage) LinkButton("Edit room") { push(RoomPage.Admin(VoiceAdminPage.Editor(room.id))) }
+        }
+        if (room.canModerate) room.participants.orEmpty().filter { it.accountId != owner.accountId }.forEach { person ->
+            LinkButton("Moderate "+person.username) { push(RoomPage.Participant(person)) }
+        }
+        VoicePreflight(owner, room.cameraAllowed)
     }
 }
 
@@ -433,16 +465,22 @@ private fun VoicePreJoin(owner: VoiceRoomOwner, room: VoiceRoom, channel: String
 internal fun VoiceJoin(owner: VoiceRoomOwner, roomId: String, content: @Composable (join: () -> Unit) -> Unit) {
     val session = owner.state.collectAsState().value.session
     var asking by remember(roomId, session?.id) { mutableStateOf(false) }
-    content { if (session == null) owner.perform { owner.join(roomId) } else asking = true }
+    content { if (session == null) owner.joinRoom(roomId, null) else asking = true }
     if (!asking || session == null) return
     AlertDialog(
         onDismissRequest = { asking = false },
         title = { Text(stringResource(R.string.voice_replace)) },
-        text = { AlertMessage(stringResource(if (session.ownedByThisClient) R.string.voice_replace_here else R.string.voice_replace_elsewhere)) },
+        text = {
+            val rooms = owner.state.collectAsState().value.snapshot?.rooms.orEmpty()
+            val from = rooms.firstOrNull { it.id == session.roomId }?.name ?: session.roomId
+            val to = rooms.firstOrNull { it.id == roomId }?.name ?: roomId
+            AlertMessage((if (session.ownedByThisClient) "Move from " else "Replace the other device’s session in ") +
+                "$from and join $to?\nSession: "+session.id)
+        },
         confirmButton = {
             TextButton(onClick = {
                 asking = false
-                owner.perform { owner.join(roomId, session.id) }
+                owner.joinRoom(roomId, session.id)
             }) { Text(stringResource(R.string.voice_confirm)) }
         },
         dismissButton = { TextButton(onClick = { asking = false }) { Text(stringResource(R.string.voice_cancel)) } },
@@ -500,24 +538,30 @@ private fun stagePlan(owner: VoiceRoomOwner, room: VoiceRoom, spotlight: Boolean
         )
     }.filter { !it.local || it.showVideo }
     val tiles = screens + cameras
-    val focus = voiceStageFocus(state.videoTracks, state.speakers.toList(), null)
-    val main = tiles.firstOrNull { it.sessionId == focus?.sessionId && it.source == focus.source }
-        ?: tiles.firstOrNull { it.sessionId in state.speakers && !it.local }
-        ?: tiles.firstOrNull()
-    return StagePlan(tiles, room.watch, main, split = (spotlight || screens.isNotEmpty()) && tiles.size > 1)
+    val pin = tiles.firstOrNull { it.sessionId == state.pin?.sessionId && it.source == state.pin?.source }
+    val focus = voiceStageFocus(live, state.speakers.toList(), state.pin)
+    val main = pin ?: screens.firstOrNull() ?: tiles.firstOrNull { it.sessionId in state.speakers && !it.local }
+        ?: tiles.firstOrNull { it.sessionId == focus?.sessionId && it.source == focus.source } ?: tiles.firstOrNull()
+    return StagePlan(tiles, room.watch.takeIf { pin == null }, main, split = (pin != null || spotlight || screens.isNotEmpty()) && tiles.size > 1)
 }
 
 /** One tile, on the stage or beside it: the shared browser for its bot's picture, the person's tile for everyone else. */
 @Composable
 private fun StageTileView(owner: VoiceRoomOwner, room: VoiceRoom, tile: StageTile, onOpen: (VoiceParticipant) -> Unit) {
-    if (tile.person?.bot == true) {
-        VoiceBrowserTile(owner, tile.sessionId, room.browser)
-        return
-    }
     val state by owner.state.collectAsState()
-    // Your own tile has nothing to adjust, unless you moderate the room.
-    val opens = tile.person?.takeIf { !tile.local || room.canModerate }
-    VoiceTile(owner, tile, speaking = tile.sessionId in state.speakers, onTap = opens?.let { { onOpen(it) } })
+    val tileKey = VideoTileKey(tile.sessionId, tile.source)
+    val pinned = state.pin == tileKey
+    Box(Modifier.fillMaxSize()) {
+        if (tile.person?.bot == true) {
+            VoiceBrowserTile(owner, tile.sessionId, room.browser, controls = pinned || state.pin == null && room.watch == null)
+        } else {
+            val opens = tile.person?.takeIf { !tile.local && it.accountId != owner.accountId }
+            VoiceTile(owner, tile, speaking = tile.sessionId in state.speakers, onTap = opens?.let { { onOpen(it) } })
+        }
+        Text(if (pinned) "Unpin" else "Pin", color = Color.White, modifier = Modifier.align(Alignment.TopEnd)
+            .background(Color.Black.copy(alpha = .7f)).clickable { owner.pin(if (pinned) null else tileKey) }.padding(8.dp))
+        if (tile.source == VoiceVideoSource.SCREEN && tile.sessionId in state.shareAudio) SharedAudio(owner, Modifier.align(Alignment.BottomEnd))
+    }
 }
 
 /**
@@ -663,6 +707,7 @@ private fun VoiceTile(owner: VoiceRoomOwner, tile: StageTile, speaking: Boolean,
         } else {
             LetterAvatar(tile.username, 56.dp, shape = CircleShape)
         }
+        val quality = owner.state.collectAsState().value.quality[tile.sessionId]
         val person = tile.person
         if (person != null && (person.serverMuted || person.muted || person.deafened)) {
             Icon(
@@ -673,7 +718,7 @@ private fun VoiceTile(owner: VoiceRoomOwner, tile: StageTile, speaking: Boolean,
             )
         }
         Text(
-            name,
+            if (quality == null) name else "$name · $quality",
             color = Color.White,
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
@@ -763,7 +808,7 @@ private fun VoiceControls(
     val call = room.kind == VoiceRoomKind.CALL
     // Held, the microphone opens its route and test.
     ControlCapsule(
-        stringResource(if (state.muted) R.string.voice_control_unmute else R.string.voice_control_mute),
+        if (state.muted && state.media.pushToTalk) "Arm" else stringResource(if (state.muted) R.string.voice_control_unmute else R.string.voice_control_mute),
         stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute),
         onClick = { owner.perform { owner.setMuted(!state.muted) } },
         onLongClick = onOpenDevices,
@@ -773,16 +818,14 @@ private fun VoiceControls(
     // Absent where the room forbids cameras. Held, it switches between front and back.
     if (room.cameraAllowed) {
         if (state.cameraBusy) {
-            Box(slot.height(Grid.tapTarget).clip(Corners.capsule).background(LocalFiberIrcColors.current.inputArea), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(20.dp))
-            }
+            ControlCapsule("Cancel", "Cancel camera request", { owner.perform { owner.setCameraEnabled(false) } }, slot)
         } else {
             ControlCapsule(
                 stringResource(if (camera) R.string.voice_control_stop_video else R.string.voice_control_camera),
                 stringResource(if (camera) R.string.voice_camera_turn_off else R.string.voice_camera_turn_on),
                 onClick = { owner.perform { owner.setCameraEnabled(!camera) } },
                 onLongClick = { owner.perform { owner.switchCamera() } },
-                enabled = connected,
+                enabled = camera || state.mayPublish(false),
                 modifier = slot.testTag("voiceCamera"),
             )
         }
@@ -870,19 +913,24 @@ private enum class MoreStep { ACTIONS, QUALITY, VOLUME, ACCOUNT, LINK }
 
 /** The room's More sheet (`openMore`) and what it leads to; pages open through [onOpen]. */
 @Composable
-private fun VoiceMore(
+internal fun VoiceMore(
     owner: VoiceRoomOwner,
+    state: com.kevinpostal.fiberirc.data.voice.VoiceState,
     room: VoiceRoom,
     title: String,
     baseUrl: String,
     onOpen: (RoomPage) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val state by owner.state.collectAsState()
     val context = LocalContext.current
     var step by remember { mutableStateOf(MoreStep.ACTIONS) }
     var account by remember { mutableStateOf<String?>(null) }
     account?.let { return VoiceModeration(owner, room.id, it, it, onDismiss) }
+    val shareable = state.phase == "connected" && state.session?.ownedByThisClient == true &&
+        state.session.roomId == room.id && state.snapshot?.available == true && state.snapshot.enabled && room.screenShareAllowed
+    LaunchedEffect(shareable, step) {
+        if (step == MoreStep.LINK && !shareable) onDismiss()
+    }
     when (step) {
         MoreStep.ACTIONS, MoreStep.QUALITY -> {
             var next: MoreStep? = null
@@ -893,7 +941,11 @@ private fun VoiceMore(
                     }
                     return@buildList
                 }
-                if (state.session?.canSpeak == true && room.screenShareAllowed) {
+                if (state.screenBusy || state.session?.screenShare == true || state.mayPublish(true)) {
+                    add(SheetAction(if (state.screenBusy) "Cancel screen request" else if (state.session?.screenShare == true) "Stop screen share" else "Share screen (video only)") { owner.toggleScreen() })
+                }
+                if (state.pin != null) add(SheetAction(if (room.watch != null) "Show video" else "Unpin") { owner.pin(null) })
+                if (shareable) {
                     add(SheetAction(stringResource(R.string.voice_share_link)) { next = MoreStep.LINK })
                 }
                 if (room.watch?.canControl == true) {
@@ -912,7 +964,7 @@ private fun VoiceMore(
                 add(SheetAction(stringResource(R.string.voice_volume)) { next = MoreStep.VOLUME })
                 add(SheetAction(stringResource(R.string.voice_test_microphone)) { onOpen(RoomPage.Preferences) })
                 add(SheetAction(stringResource(R.string.voice_participants)) { onOpen(RoomPage.Participants) })
-                if (room.canManage) {
+                if (room.canManage && state.snapshot?.canManage == true) {
                     add(SheetAction(stringResource(R.string.voice_edit_room)) { onOpen(RoomPage.Admin(VoiceAdminPage.Editor(room.id))) })
                     add(SheetAction(stringResource(R.string.voice_members)) { onOpen(RoomPage.Admin(VoiceAdminPage.Members(room.id))) })
                 }
@@ -946,14 +998,27 @@ private fun VoiceMore(
         }
         MoreStep.LINK -> {
             var draft by remember { mutableStateOf("") }
-            val share = {
-                owner.perform { owner.shareLink(draft) }
-                onDismiss()
+            val scope = rememberCoroutineScope()
+            var failure by remember { mutableStateOf<String?>(null) }
+            var busy by remember { mutableStateOf(false) }
+            val share: () -> Unit = {
+                if (!busy) scope.launch {
+                    busy = true; failure = null
+                    try { owner.shareLink(draft); onDismiss() }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { failure = (e as? com.kevinpostal.fiberirc.data.voice.VoiceApiError)?.message ?: "Cannot share this link. Check the address and retry." }
+                    finally { busy = false }
+                }
             }
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text(stringResource(R.string.voice_link_panel)) },
                 text = {
+                    Column {
+                    room.watch?.let { Text("Video · "+it.starterUsername) }
+                    room.browser?.let { Text(it.status+" · "+it.starterUsername) }
+                    if (busy) Text(state.error ?: "Sharing…")
+                    failure?.let { Text(it, color = LocalFiberIrcColors.current.error) }
                     OutlinedTextField(
                         draft,
                         { draft = it },
@@ -964,10 +1029,14 @@ private fun VoiceMore(
                         keyboardActions = KeyboardActions { if (draft.isNotBlank()) share() },
                         singleLine = true,
                     )
+                    if (state.mayPublish(true) || state.screenBusy || state.session?.screenShare == true) LinkButton(
+                        if (state.screenBusy) "Cancel screen request" else if (state.session?.screenShare == true) "Stop screen share" else "Share an app or screen (without audio)",
+                        enabled = !busy) { owner.toggleScreen() }
+                    }
                 },
                 dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.voice_cancel)) } },
                 confirmButton = {
-                    TextButton(onClick = share, enabled = draft.isNotBlank()) { Text(stringResource(R.string.voice_link_share)) }
+                    TextButton(onClick = share, enabled = !busy && draft.isNotBlank()) { Text(stringResource(R.string.voice_link_share)) }
                 },
             )
         }

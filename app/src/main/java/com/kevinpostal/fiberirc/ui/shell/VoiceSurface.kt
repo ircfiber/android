@@ -47,6 +47,14 @@ import com.kevinpostal.fiberirc.R
 import com.kevinpostal.fiberirc.data.calls.CallCenter
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomKind
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
+import com.kevinpostal.fiberirc.data.voice.mayPublish
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.kevinpostal.fiberirc.ui.actions.ActionSheet
 import com.kevinpostal.fiberirc.ui.actions.SheetAction
 import com.kevinpostal.fiberirc.ui.components.Slider
@@ -70,9 +78,15 @@ fun VoicePermissionHost(owner: VoiceRoomOwner) {
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         pendingCamera?.complete(allowed); pendingCamera = null
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var projection by remember(owner) { mutableStateOf<CompletableDeferred<android.content.Intent?>?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        projection?.complete(result.data.takeIf { result.resultCode == android.app.Activity.RESULT_OK }); projection = null
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(owner, lifecycle) {
         owner.requestMicrophone = {
+            check(pendingMic == null) { "Finish the current microphone request first." }
             val answer = CompletableDeferred<Boolean>(); pendingMic = answer
             micLauncher.launch(Manifest.permission.RECORD_AUDIO)
             try {
@@ -85,11 +99,27 @@ fun VoicePermissionHost(owner: VoiceRoomOwner) {
             } finally { if (pendingMic === answer) pendingMic = null }
         }
         owner.requestCamera = {
+            check(pendingCamera == null) { "Finish the current camera request first." }
             val answer = CompletableDeferred<Boolean>(); pendingCamera = answer
             cameraLauncher.launch(Manifest.permission.CAMERA)
             try {
-                answer.await()
-            } finally { if (pendingCamera === answer) pendingCamera = null }
+                answer.await() && withTimeoutOrNull(2_000) {
+                    lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+                } != null
+            } finally { if (pendingCamera === answer && answer.isCompleted) pendingCamera = null }
+        }
+        owner.requestScreen = {
+            check(projection == null) { "Finish the Android sharing prompt first." }
+            val manager = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+                ?: error("Screen sharing is not available on this device.")
+            val answer = CompletableDeferred<android.content.Intent?>(); projection = answer
+            try { picker.launch(manager.createScreenCaptureIntent()) }
+            catch (e: Exception) { projection = null; throw e }
+            val grant = answer.await()
+            withTimeoutOrNull(2_000) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+                grant
+            }
         }
         owner.setVisible(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         val observer = LifecycleEventObserver { _, event ->
@@ -102,6 +132,8 @@ fun VoicePermissionHost(owner: VoiceRoomOwner) {
             owner.setVisible(false)
             owner.requestMicrophone = null
             owner.requestCamera = null
+            owner.requestScreen = null
+            projection?.cancel(); projection = null
             pendingMic?.cancel(); pendingMic = null
             pendingCamera?.cancel(); pendingCamera = null
         }
@@ -126,7 +158,7 @@ private fun VoiceDockStrip(
 ) {
     val state by owner.state.collectAsState()
     val session = state.session?.takeIf { it.ownedByThisClient }
-    if (!voicePillVisible(session != null, state.pending)) return
+    if (!voicePillVisible(session != null, state.pending) && state.recovery == null) return
     val room = state.snapshot?.rooms?.firstOrNull { it.id == session?.roomId }
     val inCall = room?.kind == VoiceRoomKind.CALL
     val nick = if (inCall) calls?.active?.collectAsState()?.value?.takeIf { it.roomId == session?.roomId }?.nick else null
@@ -149,6 +181,21 @@ private fun VoiceDockStrip(
         state.route,
     ).joinToString(" · ")
     var routing by remember { mutableStateOf(false) }
+    var expanded by remember(session?.id) { mutableStateOf(false) }
+    var now by remember { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(state.connectedAt, state.recovery) {
+        while (state.connectedAt > 0 || state.recovery != null) {
+            now = android.os.SystemClock.elapsedRealtime(); kotlinx.coroutines.delay(1000)
+        }
+    }
+    val elapsed = ((now - state.connectedAt) / 1000).coerceAtLeast(0)
+    if (state.media.hidden && state.error == null && state.recovery == null && connected && !state.pending) {
+        Row(Modifier.background(c.inputArea)) {
+            TextButton(onClick = { owner.updateMedia(state.media.copy(hidden = false)) }) { Text("Show voice controls · "+room?.name.orEmpty()) }
+            if (!state.muted) TextButton(onClick = { owner.perform { owner.setMuted(true) } }) { Text("Mute") }
+        }
+        return
+    }
     Column(
         modifier
             .fillMaxWidth()
@@ -157,7 +204,7 @@ private fun VoiceDockStrip(
         verticalArrangement = Arrangement.spacedBy(Grid.unit),
     ) {
         Text(
-            status,
+            status + if (connected) " · %d:%02d".format(elapsed / 60, elapsed % 60) else "",
             color = c.textPrimary,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier
@@ -165,9 +212,18 @@ private fun VoiceDockStrip(
                 .clickable(role = Role.Button, onClick = onOpen)
                 .semantics { liveRegion = LiveRegionMode.Polite },
         )
+        if (state.recovery != null || state.pending) {
+            Row {
+                if (state.recovery != null || state.error != null) TextButton(onClick = owner::retryVoice,
+                    enabled = now >= (state.recovery?.retryAfter ?: 0L)) { Text(if (state.recovery != null) "Rejoin muted" else "Retry") }
+                TextButton(onClick = owner::cancelPending) { Text("Cancel") }
+            }
+            return@Column
+        }
+        if (state.error != null) TextButton(onClick = owner::clearError) { Text("Close notice") }
         Row(horizontalArrangement = Arrangement.spacedBy(Grid.unit), verticalAlignment = Alignment.CenterVertically) {
             DockButton(
-                stringResource(if (state.muted) R.string.voice_control_unmute else R.string.voice_control_mute),
+                if (state.media.pushToTalk && state.muted) "Arm" else stringResource(if (state.muted) R.string.voice_control_unmute else R.string.voice_control_mute),
                 muteTag,
                 enabled = session != null &&
                     voiceUnmuteAllowed(state.muted, connected, state.deafened, session.serverMuted, session.canSpeak),
@@ -180,16 +236,17 @@ private fun VoiceDockStrip(
             ) { owner.perform { owner.setDeafened(!state.deafened) } }
             if (session != null && room?.cameraAllowed == true) {
                 DockButton(
-                    stringResource(if (session.camera) R.string.voice_control_stop_video else R.string.voice_control_camera),
+                    if (state.cameraBusy) "Cancel" else stringResource(if (session.camera) R.string.voice_control_stop_video else R.string.voice_control_camera),
                     cameraTag,
-                    enabled = connected,
+                    enabled = session.camera || state.cameraBusy || state.mayPublish(false),
                     description = stringResource(if (session.camera) R.string.voice_camera_turn_off else R.string.voice_camera_turn_on),
-                    onClick = onCameraToggle,
+                    onClick = { if (state.cameraBusy) owner.perform { owner.setCameraEnabled(false) } else onCameraToggle() },
                 )
             }
             DockButton(stringResource(if (inCall) R.string.voice_end_call else R.string.voice_control_leave), leaveTag, enabled = session != null) {
                 if (inCall) calls?.hangUp() else owner.perform { owner.leave() }
             }
+            DockButton(if (expanded) "Less" else "More", "voiceExpand", true) { expanded = !expanded }
             Box(
                 Modifier
                     .weight(1f)
@@ -207,7 +264,17 @@ private fun VoiceDockStrip(
                 )
             }
         }
-        Slider(state.volume, owner::setVolume, Modifier.fillMaxWidth())
+        VoiceTalkButton(owner)
+        if (expanded) Column(Modifier.heightIn(max = 176.dp).verticalScroll(rememberScrollState())) {
+            Text(room?.participants.orEmpty().joinToString(" · ") { it.username }, color = c.textPrimary)
+            Row {
+                if (state.mayPublish(true) || session?.screenShare == true || state.screenBusy) TextButton(onClick = owner::toggleScreen) {
+                    Text(if (state.screenBusy) "Cancel share" else if (session?.screenShare == true) "Stop share" else "Share screen (no audio)")
+                }
+                TextButton(onClick = { owner.updateMedia(state.media.copy(hidden = true)) }) { Text("Hide controls") }
+            }
+            Slider(state.volume, owner::setVolume, Modifier.fillMaxWidth())
+        }
     }
     if (routing) {
         ActionSheet(
@@ -220,6 +287,20 @@ private fun VoiceDockStrip(
     }
 }
 
+@Composable
+internal fun VoiceTalkButton(owner: VoiceRoomOwner) {
+    val state by owner.state.collectAsState()
+    if (!state.media.pushToTalk || state.muted || state.phase != "connected") return
+    DisposableEffect(owner) { onDispose { owner.releaseTalk(true) } }
+    Box(Modifier.fillMaxWidth().height(Grid.tapTarget).background(LocalFiberIrcColors.current.groupedCell)
+        .pointerInput(owner) { detectTapGestures(onPress = {
+            owner.pressTalk()
+            var released = false
+            try { released = tryAwaitRelease() } finally { owner.releaseTalk(!released) }
+        }) }, contentAlignment = Alignment.Center) {
+        Text(if (state.talking) "Talking" else "Hold to talk · "+state.media.key, color = LocalFiberIrcColors.current.link)
+    }
+}
 /** One of the dock's text buttons, all as wide. The text shrinks before it clips. */
 @Composable
 private fun RowScope.DockButton(label: String, tag: String, enabled: Boolean, description: String = label, onClick: () -> Unit) {

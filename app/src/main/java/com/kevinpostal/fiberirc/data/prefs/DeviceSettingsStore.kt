@@ -22,6 +22,9 @@ data class DeviceSettings(
     val showRealNames: Boolean = true,
     val timestampsOnRight: Boolean = true,
     val compactSpacing: Boolean = false,
+    val messageLayout: String = "separate",
+    val markAwayWhenInactive: Boolean = false,
+    val awayAfterMinutes: Int = 15,
     val showSeconds: Boolean = false,
     val colouriseNicknames: Boolean = true,
     val convertEmoji: Boolean = true,
@@ -34,6 +37,18 @@ data class DeviceSettings(
     val embedExternalMedia: Boolean = true,
     val embedOnCellular: Boolean = true,
     val shareTyping: Boolean = true,
+    val showTyping: Boolean = true,
+    val showHolidayThemes: Boolean = true,
+    val groupMessages: Boolean = true,
+    val embedVideos: Boolean = true,
+    val autoplayMedia: Boolean = false,
+    val inlineTweets: Boolean = true,
+    val embedPastes: Boolean = true,
+    val previewSize: String = "medium",
+    val blurExternal: Boolean = false,
+    val removeTrackers: Boolean = false,
+    val messengerMessageSound: Boolean = true,
+    val messengerPresenceSound: Boolean = false,
     val showDeletedMessages: Boolean = false,
     val clearFormattingAfterSending: Boolean = true,
     /** Outgoing-message styling picked in the composer's "Aa" sheet. */
@@ -73,6 +88,13 @@ data class DeviceSettings(
 class DeviceSettingsStore(private val prefs: SharedPreferences) {
     constructor(context: Context) : this(context.getSharedPreferences(FILE, Context.MODE_PRIVATE))
 
+    internal var onProfileChange: ((DeviceSettings, DeviceSettings) -> Unit)? = null
+    internal fun bindProfile(id: String): Boolean {
+        val owner = key("profileOwner")
+        val last = prefs.getString(owner, null)
+        if (last != id) prefs.edit().putString(owner, id).apply()
+        return last != null && last != id
+    }
     private val _settings = MutableStateFlow(read())
     val settings: StateFlow<DeviceSettings> = _settings.asStateFlow()
 
@@ -80,16 +102,25 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
     fun update(change: (DeviceSettings) -> DeviceSettings) {
         val next = normalized(change(_settings.value))
         if (next == _settings.value) return
+        val old = _settings.value
         _settings.value = next
         write(next)
+        onProfileChange?.invoke(old, next)
     }
 
     private fun normalized(s: DeviceSettings) = s.copy(
         photoMaxDimension = s.photoMaxDimension.coerceAtLeast(0),
+        awayAfterMinutes = s.awayAfterMinutes.takeIf { it == 5 || it == 15 || it == 30 || it == 60 } ?: 15,
         composeStyleRecents = s.composeStyleRecents.take(DeviceSettings.MAX_RECENTS),
     )
 
     /** The pre-sync local Font Size (`device.chatFontScale`, a Double string), removed on read; null when absent or 100%. */
+    internal fun monitored(network: String) = prefs.getStringSet(key("monitor.$network"), null).orEmpty()
+
+    internal fun saveMonitored(network: String, nicks: Set<String>) {
+        prefs.edit().putStringSet(key("monitor.$network"), nicks).apply()
+    }
+
     fun takeLegacyChatScalePct(): Int? {
         val raw = prefs.getString(key("chatFontScale"), null) ?: return null
         prefs.edit().remove(key("chatFontScale")).apply()
@@ -106,6 +137,9 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
                 showRealNames = b("showRealNames", d.showRealNames),
                 timestampsOnRight = b("timestampsOnRight", d.timestampsOnRight),
                 compactSpacing = b("compactSpacing", d.compactSpacing),
+                messageLayout = prefs.getString(key("messageLayout"), null) ?: if (b("nicknamesOnSeparateLine", d.nicknamesOnSeparateLine)) "separate" else "inline",
+                markAwayWhenInactive = b("markAwayWhenInactive", false),
+                awayAfterMinutes = prefs.getInt(key("awayAfterMinutes"), 15),
                 showSeconds = b("showSeconds", d.showSeconds),
                 colouriseNicknames = b("colouriseNicknames", d.colouriseNicknames),
                 convertEmoji = b("convertEmoji", d.convertEmoji),
@@ -115,6 +149,18 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
                 embedExternalMedia = b("embedExternalMedia", d.embedExternalMedia),
                 embedOnCellular = b("embedOnCellular", d.embedOnCellular),
                 shareTyping = b("shareTyping", d.shareTyping),
+                showTyping = b("showTyping", d.showTyping),
+                showHolidayThemes = b("showHolidayThemes", d.showHolidayThemes),
+                groupMessages = b("groupMessages", d.groupMessages),
+                embedVideos = b("embedVideos", d.embedVideos),
+                autoplayMedia = b("autoplayMedia", d.autoplayMedia),
+                inlineTweets = b("inlineTweets", d.inlineTweets),
+                embedPastes = b("embedPastes", d.embedPastes),
+                previewSize = prefs.getString(key("previewSize"), d.previewSize) ?: d.previewSize,
+                blurExternal = b("blurExternal", d.blurExternal),
+                removeTrackers = b("removeTrackers", d.removeTrackers),
+                messengerMessageSound = b("messengerMessageSound", d.messengerMessageSound),
+                messengerPresenceSound = b("messengerPresenceSound", d.messengerPresenceSound),
                 showDeletedMessages = b("showDeletedMessages", d.showDeletedMessages),
                 clearFormattingAfterSending = b("clearFormattingAfterSending", d.clearFormattingAfterSending),
                 composeStyle = json("composeStyle", ComposeStyle.serializer()) ?: d.composeStyle,
@@ -142,6 +188,9 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
         b("showRealNames", s.showRealNames)
         b("timestampsOnRight", s.timestampsOnRight)
         b("compactSpacing", s.compactSpacing)
+        e.putString(key("messageLayout"), s.messageLayout)
+        b("markAwayWhenInactive", s.markAwayWhenInactive)
+        e.putInt(key("awayAfterMinutes"), s.awayAfterMinutes)
         b("showSeconds", s.showSeconds)
         b("colouriseNicknames", s.colouriseNicknames)
         b("convertEmoji", s.convertEmoji)
@@ -151,6 +200,18 @@ class DeviceSettingsStore(private val prefs: SharedPreferences) {
         b("embedExternalMedia", s.embedExternalMedia)
         b("embedOnCellular", s.embedOnCellular)
         b("shareTyping", s.shareTyping)
+        b("showTyping", s.showTyping)
+        b("showHolidayThemes", s.showHolidayThemes)
+        b("groupMessages", s.groupMessages)
+        b("embedVideos", s.embedVideos)
+        b("autoplayMedia", s.autoplayMedia)
+        b("inlineTweets", s.inlineTweets)
+        b("embedPastes", s.embedPastes)
+        b("blurExternal", s.blurExternal)
+        b("removeTrackers", s.removeTrackers)
+        b("messengerMessageSound", s.messengerMessageSound)
+        b("messengerPresenceSound", s.messengerPresenceSound)
+        e.putString(key("previewSize"), s.previewSize)
         b("showDeletedMessages", s.showDeletedMessages)
         b("clearFormattingAfterSending", s.clearFormattingAfterSending)
         e.putString(key("composeStyle"), SiteJson.encodeToString(ComposeStyle.serializer(), s.composeStyle))

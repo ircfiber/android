@@ -2,6 +2,7 @@ package com.kevinpostal.fiberirc.ui.shell
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -32,10 +33,21 @@ fun HubHomeTab(
     val clients by controller.manager.clients.collectAsState()
     stores.networkLayout.networkOrder.collectAsState().value
     val servers = controller.drawerRows().filterIsInstance<BufferRow.Network>().mapNotNull { clients.getOrNull(it.client) }
-    val selected = router.shownNetwork(servers.map(::stripKey))
+    val selected = router.selectedNetwork?.takeIf { key -> servers.any { stripKey(it) == key } }
+    androidx.compose.runtime.SideEffect { controller.pinScope = selected }
     Column(modifier.fillMaxSize().background(LocalFiberIrcColors.current.background)) {
-        NavBar("Home")
-        ServerStrip(controller, stores, servers, selected, router::selectNetwork, pending)
+        NavBar(if (selected == null) "All servers" else "Home", trailing = {
+            if (selected != null) androidx.compose.material3.TextButton(onClick = { router.selectNetwork("") }) { androidx.compose.material3.Text("All servers") }
+            else if (controller.holiday != null) androidx.compose.material3.TextButton(onClick = { controller.hubPage = "holiday" }) { androidx.compose.material3.Text("Seasonal card") }
+            androidx.compose.material3.TextButton(onClick = { controller.hubPage = "layout" }) { androidx.compose.material3.Text("Layout") }
+        })
+        HubRail(controller, router)
+        ServerStrip(controller, stores, servers, selected, { key ->
+            if (key == selected) router.selectNetwork("") else {
+                router.selectNetwork(key)
+                servers.firstOrNull { stripKey(it) == key }?.let(controller::focusNetwork)
+            }
+        }, pending)
         ChannelList(
             controller = controller,
             stores = stores,
@@ -44,5 +56,8 @@ fun HubHomeTab(
             onRowTap = onRowTap,
             modifier = Modifier.weight(1f),
         )
+        androidx.compose.foundation.layout.Box(Modifier.padding(bottom = com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset.current)) {
+            HubRail(controller, router, footer = true)
+        }
     }
 }

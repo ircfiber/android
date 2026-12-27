@@ -41,6 +41,12 @@ internal data class VoiceState(
     val profile: VoiceAudioProfile = VoiceAudioProfile.SPEECH,
     val membershipSounds: Boolean = true, val participantVolumes: Map<String, Float> = emptyMap(),
     val micLevel: Float? = null,
+    val media: VoiceMedia = VoiceMedia(), val talking: Boolean = false,
+    val testError: String? = null, val screenBusy: Boolean = false,
+    val connectedAt: Long = 0, val recovery: VoiceRecovery? = null,
+    val quality: Map<String, String> = emptyMap(), val shareAudio: Set<String> = emptySet(),
+    val moderationPending: Boolean = false,
+    val pin: VideoTileKey? = null,
     /** A camera publish is in flight (`requesting`, cancellable like the mic request). */
     val cameraBusy: Boolean = false,
     /** Which way the published camera faces (front after every fresh publish). */
@@ -81,7 +87,19 @@ class VoiceRoomOwner(
     private var browserSender: Job? = null
     private val micTest = VoiceMicTest(scope, { level ->
         _state.update { if (it.micLevel == level) it else it.copy(micLevel = level) }
-    }, ::report)
+    }, { testFailed() })
+    private val gate = VoiceInputGate()
+    private var release: Job? = null
+    private var cameraRequest = 0L
+    private var screenRequest = 0L
+    private var lastHealthy = 0L
+    private var recoveryJob: Job? = null
+    private var retryLeave: String? = null
+    private var testRequest = 0L
+    internal val accountId get() = account
+    internal fun pin(key: VideoTileKey?) { _state.update { it.copy(pin = key) } }
+    internal var requestScreen: (suspend () -> android.content.Intent?)? = null
+    internal val preferences get() = app.getSharedPreferences("voice_device_preferences", 0)
     private var roomEvents: Job? = null
     private var reconcile: Job? = null
     private var refreshJob: Job? = null
@@ -120,8 +138,12 @@ class VoiceRoomOwner(
             micTest.stop()
             // The app entering background turns the camera off (unpublish + PATCH false); no camera
             // foreground-service type is added, so capture must not outlive the foreground.
-            if (state.value.session?.camera == true) perform { turnCameraOff() }
-        } else refresh()
+            if (state.value.session?.camera == true) perform { setCameraEnabled(false) }
+            releaseTalk(immediate = true)
+        } else {
+            refresh()
+            if (state.value.recovery != null) scheduleRecovery()
+        }
     }
     internal val isVisible: Boolean get() = visible
     fun openAudio() { _state.update { it.copy(openAudio = true) } }
@@ -144,15 +166,24 @@ class VoiceRoomOwner(
                 this@VoiceRoomOwner.join(roomId, replacing = state.value.session?.id)
                 // The admitted session reads `joining` (cannot speak) until the SFU activation lands:
                 // poll the snapshot up to 5 s, then unmute. A refusal leaves the call up, muted.
+                val joined = state.value.session?.takeIf { it.roomId == roomId }?.id ?: return
+                val intent = captureGeneration
                 var tries = 0
                 while (tries++ < 10) {
                     val s = state.value.session
-                    if (s?.status == VoiceSessionStatus.CONNECTED && s.canSpeak) break
+                    if (s?.id != joined || intent != captureGeneration) return
+                    if (s.status == VoiceSessionStatus.CONNECTED && s.canSpeak) break
                     delay(500)
                     refreshNow()
                 }
-                runCatching { setMuted(false) }
-                    .onFailure { android.util.Log.w("FiberIRC/voice", "call unmute failed: ${it.javaClass.simpleName}") }
+                if (state.value.session?.id != joined || intent != captureGeneration || state.value.media.pushToTalk) return
+                try {
+                    setMuted(false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (state.value.session?.id == joined) report(e)
+                }
             }
             override suspend fun leave(roomId: String) {
                 leave()
@@ -167,6 +198,26 @@ class VoiceRoomOwner(
     /** Call-layer hooks (set by the call owner): raw `call_event` frames and socket opens. Null until bound. */
     var onCallFrame: ((event: String, call: kotlinx.serialization.json.JsonObject) -> Unit)? = null
     var onSocketOpen: (() -> Unit)? = null
+    private val holiday = MutableStateFlow<String?>(null)
+    val holidayTheme = holiday.asStateFlow()
+    private val support = MutableStateFlow(0L)
+    val supportRevision = support.asStateFlow()
+    private val layout = MutableStateFlow(0L)
+    val hubRevision = layout.asStateFlow()
+    private val directory = MutableStateFlow(0L)
+    val directoryRevision = directory.asStateFlow()
+    private fun hubEvent(frame: JsonObject) {
+        when ((frame["type"] as? kotlinx.serialization.json.JsonPrimitive)?.content) {
+            "stat_user", "holiday_theme" -> holiday.value = (frame["holidayTheme"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+            "support_update" -> support.value++
+            "friends_update", "contacts_update" -> directory.value++
+            "pref_update" -> when ((frame["key"] as? kotlinx.serialization.json.JsonPrimitive)?.content) {
+                "hubFolders", "hubFooter", "hubRailOrder", "networkOrder", "collapsed", "pinned", "archived", "bufferPrefs",
+                "messengerPrefs", "language", "showSidebarTooltips", "welcomeTour", "clientPrefs", "displayPrefs",
+                "notificationPolicy", "ignores" -> layout.value++
+            }
+        }
+    }
 
     fun bind(accountId: String?) {
         if (account == accountId) return
@@ -179,6 +230,7 @@ class VoiceRoomOwner(
         val prefs = app.getSharedPreferences("voice_device_preferences", 0)
         val prefix = "$accountId.participantVolume."
         _state.value = VoiceState(
+            media = VoiceMedia.load(prefs, accountId),
             volume = prefs.getFloat("$accountId.volume", 1f).finiteVolume(1f),
             profile = parseVoiceAudioProfile(prefs.getString("$accountId.profile", null)),
             membershipSounds = prefs.getBoolean("$accountId.membershipSounds", true),
@@ -189,12 +241,18 @@ class VoiceRoomOwner(
         events = VoiceEvents(http, baseUrl, deviceId, { if (epoch == generation) refresh() }, {
             if (epoch == generation) { unbind(); _state.update { it.copy(error = "Session expired — sign in again") } }
         }, onCallEvent = { event, call -> onCallFrame?.invoke(event, call) },
-            onOpen = { onSocketOpen?.invoke() }).also { it.start() }
+            onOpen = { onSocketOpen?.invoke() }, onHubEvent = ::hubEvent).also { it.start() }
         reconcile = scope.launch { while (account == accountId) { refreshNow(); delay(5_000) } }
     }
     /** Immediate local hardware/output stop precedes every account/cookie teardown await. */
     fun unbind() {
+        holiday.value = null
+        layout.value = 0L
+        directory.value = 0L
+        support.value = 0L
         val oldApi = api; val id = _state.value.session?.takeIf { it.ownedByThisClient }?.id
+        recoveryJob?.cancel(); recoveryJob = null
+        retryLeave = null; ++testRequest
         ++generation; ++captureGeneration
         closeRoom()
         events?.close(); events = null
@@ -216,6 +274,10 @@ class VoiceRoomOwner(
             if (a !== api || epoch != generation) return
             val current = _state.value.session
             val authoritative = newestVoiceSession(current, snapshot.session)
+            if (state.value.phase == "connected" && current?.ownedByThisClient == true && authoritative?.id == current.id && snapshot.available) lastHealthy = arrived
+            if (state.value.recovery != null && authoritative != null && !authoritative.ownedByThisClient) {
+                recoveryJob?.cancel(); _state.update { it.copy(recovery = null) }
+            }
             if (current != null && current.ownedByThisClient && !state.value.pending &&
                 snapshot.available && (authoritative == null || authoritative.id != current.id || !authoritative.ownedByThisClient || authoritative.status == VoiceSessionStatus.REVOKING)) {
                 android.util.Log.w("FiberIRC/voice", "snapshot ended the session: present=${authoritative != null} " +
@@ -226,17 +288,18 @@ class VoiceRoomOwner(
                 restartEvents()
                 return
             }
-            if (authoritative?.serverMuted == true || authoritative?.canSpeak == false ||
-                (authoritative?.muted == true && capture.active)) {
+            if ((authoritative?.serverMuted == true || authoritative?.canSpeak == false || authoritative?.muted == true) &&
+                (capture.active || !state.value.muted)) {
                 ++captureGeneration; stopCapture()
             }
             val session = if (current?.ownedByThisClient == true && authoritative?.id == current.id) authoritative else if (room == null) authoritative else current
             val joined = session?.takeIf { it.ownedByThisClient }?.let { owned -> snapshot.rooms.firstOrNull { it.id == owned.roomId } }
             _state.update { it.copy(snapshot = snapshot, session = session,
-                muted = it.muted || authoritative?.muted == true || authoritative?.serverMuted == true,
+                muted = it.muted || authoritative?.muted == true || authoritative?.serverMuted == true || authoritative?.canSpeak == false,
                 deafened = it.deafened || authoritative?.deafened == true,
                 // Every snapshot restarts the clock: `watch.nowMs` is the server's time when this one was built.
                 watchArrivedAt = if (joined?.watch != null) arrived else 0) }
+            if (room != null && !state.value.pending) enforceMediaPolicy()
             if (joined != null && membershipRule.settle(joined)) playMembershipCue(true)
             micTest.updateEligibility(canTestMicrophone)
             if (state.value.deafened) membershipCues.stop()
@@ -244,6 +307,41 @@ class VoiceRoomOwner(
             subscribe()
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { if (epoch == generation && a === api) report(e) }
+    }
+    /** Only explicit public-room admission applies locally opted-in capture choices. Recovery always listens first. */
+    internal fun joinRoom(roomId: String, replacing: String?) = perform {
+        recoveryJob?.cancel()
+        _state.update { it.copy(recovery = null) }
+        val choices = state.value.media
+        val a = controlApi
+        val epoch = generation
+        _state.update { it.copy(pending = true) }
+        try {
+            val fresh = a.snapshot()
+            checkCurrent(epoch, a)
+            check(fresh.session?.id == replacing) { "Voice session changed. Refresh before moving." }
+            check(voiceRoomJoinBlockedReason(fresh, roomId, fresh.session) == null) { "This room is no longer available." }
+            withTimeout(30_000) { join(roomId, replacing) }
+        } catch (e: Exception) {
+            if (api === a && generation == epoch) _state.update { it.copy(pending = false) }
+            if (api === a && state.value.session == null && (e !is CancellationException || e is TimeoutCancellationException)) {
+                offerRecovery(roomId, null, false, SystemClock.elapsedRealtime(), e)
+            }
+            if (e is TimeoutCancellationException) error("Joining timed out. Retry or cancel.")
+            throw e
+        }
+        val id = state.value.session?.id ?: return@perform
+        if (choices.muteOnJoin && !choices.cameraOnJoin) return@perform
+        val intent = captureGeneration
+        for (i in 0 until 10) {
+            if (state.value.session?.id != id || intent != captureGeneration || !visible) return@perform
+            if (state.value.session?.status == VoiceSessionStatus.CONNECTED) break
+            delay(500); refreshNow()
+        }
+        val s = state.value.session ?: return@perform
+        if (s.id != id || !s.canSpeak || s.serverMuted || !visible || intent != captureGeneration) return@perform
+        if (!choices.muteOnJoin && !choices.pushToTalk && !state.value.media.muteOnJoin) perform { setMuted(false) }
+        if (choices.cameraOnJoin && state.value.media.cameraOnJoin && state.value.mayPublish(false)) setCameraEnabled(true)
     }
     suspend fun join(roomId: String, replacing: String? = null) {
         micTest.stop()
@@ -282,7 +380,8 @@ class VoiceRoomOwner(
                 }
                 r.connect(join.liveKitUrl, join.token, ConnectOptions(autoSubscribe = false, audio = false, video = false))
                 if (epoch != generation || api !== a || room !== r) { r.disconnect(); r.release(); throw CancellationException("Voice session changed") }
-                _state.update { it.copy(phase = "connected", muted = true) }
+                lastHealthy = SystemClock.elapsedRealtime()
+                _state.update { it.copy(phase = "connected", muted = true, connectedAt = lastHealthy, recovery = null) }
                 subscribe(); refresh()
             } catch (e: Exception) {
                 if (epoch == generation && api === a) {
@@ -329,6 +428,7 @@ class VoiceRoomOwner(
                             }
                             val result = a.control(s, false, false)
                             checkCurrent(epoch, a); checkCapture(intent)
+                            check(state.value.session?.let { it.id == s.id && it.canSpeak && !it.serverMuted && it.controlRevision <= result.controlRevision } == true) { "Speaking is no longer authorized." }
                             check(!result.muted && !result.deafened && !result.serverMuted && result.canSpeak) { "Speaking was not authorized" }
                             allowed = result
                             _state.update { it.copy(session = result) }
@@ -336,7 +436,10 @@ class VoiceRoomOwner(
                         create = {
                             micTest.stop()
                             r.setMicrophoneMute(false)
-                            OwnedTrack(r, r.localParticipant.createAudioTrack("microphone", policy.captureOptions()))
+                            gate.gain = if (state.value.media.pushToTalk) 0f else state.value.media.input
+                            OwnedTrack(r, r.localParticipant.createAudioTrack("microphone", policy.captureOptions()).also {
+                                it.setAudioBufferCallback(gate)
+                            })
                         },
                         publish = { owned ->
                             owned.track.start()
@@ -351,6 +454,9 @@ class VoiceRoomOwner(
                         allowed?.let { granted -> _state.update { it.copy(session = granted, muted = true) } }
                         perform { setMuted(true) }
                     }
+                    if (e is SecurityException) throw IllegalStateException(
+                        "Microphone permission denied. You can keep listening; allow it in Android app settings, then tap Unmute.",
+                    )
                     throw e
                 }
             }
@@ -384,6 +490,14 @@ class VoiceRoomOwner(
     suspend fun shareLink(text: String) {
         val a = controlApi; val epoch = generation
         val room = sharedRoom()
+        val sessionId = state.value.session?.id
+        fun permitted(): Boolean {
+            val current = state.value
+            return current.phase == "connected" && current.session?.id == sessionId &&
+                current.snapshot?.available == true && current.snapshot.enabled &&
+                sharedRoom().let { it.id == room.id && it.screenShareAllowed }
+        }
+        check(permitted()) { "Sharing isn't available in this room." }
         when (val step = shareLinkStep(text, room.browser)) {
             ShareLinkStep.Invalid -> throw VoiceApiError(400, "voice_watch_invalid", app.getString(R.string.voice_link_invalid), JsonNull)
             is ShareLinkStep.Watch -> a.putWatch(room.id, step.videoId, true,
@@ -405,6 +519,7 @@ class VoiceRoomOwner(
                             _state.update { it.copy(error = closing, errorCode = e.code) }
                             delay(1_000)
                             checkCurrent(epoch, a)
+                            check(permitted()) { "Sharing is no longer available." }
                         }
                     }
                 } finally { _state.update { if (it.error == closing) it.copy(error = null, errorCode = null) else it } }
@@ -430,11 +545,15 @@ class VoiceRoomOwner(
     fun queueBrowser(command: JsonObject) {
         val a = api ?: return
         val roomId = state.value.session?.takeIf { it.ownedByThisClient }?.roomId ?: return
+        val browser = state.value.snapshot?.rooms?.firstOrNull { it.id == roomId }?.browser ?: return
+        if (!browser.canControl || !browser.running) return
         browserQueue += command
         if (browserSender?.isActive == true) return
         browserSender = scope.launch {
             while (browserQueue.isNotEmpty()) {
                 delay(BROWSER_SEND_INTERVAL_MS)
+                val active = state.value.snapshot?.rooms?.firstOrNull { it.id == roomId }?.browser
+                if (active?.id != browser.id || !active.running || !active.canControl) { browserQueue.clear(); break }
                 try { a.browserCommands(roomId, JsonArray(takeBrowserBatch(browserQueue))) }
                 catch (e: CancellationException) { throw e }
                 catch (e: Exception) { browserQueue.clear(); report(e) }
@@ -444,7 +563,7 @@ class VoiceRoomOwner(
 
     /**
      * True while the room screen or mini player is visible. Remote camera/screen-share subscribes only
-     * then (autosubscribe stays off); screen share is view-only.
+     * then (autosubscribe stays off).
      */
     fun setVideoVisible(visibleVideo: Boolean) {
         if (state.value.videoVisible == visibleVideo) return
@@ -452,102 +571,100 @@ class VoiceRoomOwner(
         subscribe()
     }
 
-    /**
-     * Camera-on order (mirrors the mic's server-first rule): CAMERA runtime permission, then PATCH
-     * `control {camera:true}` with the current muted/deafened/controlRevision, then wait up to 5 s for
-     * the LiveKit participant permission to include CAMERA, then publish the front camera. Off is
-     * unpublish, then PATCH `{camera:false}`. Failures unwind (unpublish + PATCH false).
-     */
-    suspend fun setCameraEnabled(on: Boolean) {
-        if (!on) {
-            turnCameraOff()
-            return
-        }
-        micTest.stop()
-        val epoch = generation; val a = controlApi
-        transitions.withLock {
-            checkCurrent(epoch, a)
-            val owned = state.value.session?.takeIf { it.ownedByThisClient }
-                ?: error("Join a voice room before turning the camera on")
-            val voiceRoom = state.value.snapshot?.rooms?.firstOrNull { it.id == owned.roomId }
-                ?: error("This voice room is unavailable")
-            check(voiceRoom.cameraAllowed) { "Camera is off in this room" }
-            check(visible) { "Open the app to turn the camera on" }
-            _state.update { it.copy(cameraBusy = true, error = null, errorCode = null) }
-            try {
-                val gates = object : CameraOrderGates {
-                    override suspend fun ensurePermission(): Boolean {
-                        if (ContextCompat.checkSelfPermission(app, Manifest.permission.CAMERA) ==
-                            PackageManager.PERMISSION_GRANTED) return true
-                        check(visible) { "Open the app to allow camera access" }
-                        return requestCamera?.invoke() == true
-                    }
-                    override suspend fun patchCameraOn(): VoiceSession {
-                        checkCurrent(epoch, a)
-                        val current = checkNotNull(state.value.session).also { check(it.ownedByThisClient) }
-                        val result = a.control(current, state.value.muted, state.value.deafened, camera = true)
-                        checkCurrent(epoch, a)
-                        _state.update { it.copy(session = result) }
-                        return result
-                    }
-                    override suspend fun awaitPublishPermission(): Boolean {
-                        return withTimeoutOrNull(5_000) {
-                            while (true) {
-                                val live = room
-                                if (live == null || epoch != generation || api !== a) return@withTimeoutOrNull false
-                                if (live.localParticipant.permissions?.canPublishSources
-                                    ?.contains(Track.Source.CAMERA) == true) return@withTimeoutOrNull true
-                                delay(200)
-                            }
-                            @Suppress("UNREACHABLE_CODE") true
-                        } == true
-                    }
-                    override suspend fun publish(): Boolean {
-                        val live = room ?: return false
-                        if (epoch != generation || api !== a) return false
-                        return live.localParticipant.setCameraEnabled(true)
-                    }
-                    override suspend fun patchCameraOff() {
-                        if (epoch != generation || api !== a) return
-                        val current = state.value.session?.takeIf { it.ownedByThisClient } ?: return
-                        val result = a.control(current, state.value.muted, state.value.deafened, camera = false)
-                        if (epoch == generation && api === a) _state.update { it.copy(session = result) }
-                    }
-                    override suspend fun unpublish() {
-                        runCatching { room?.localParticipant?.setCameraEnabled(false) }
-                    }
-                }
-                cameraTurnOn(gates)
-                checkCurrent(epoch, a)
-                _state.update { it.copy(frontCamera = true) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (epoch == generation && api === a) report(e)
-                throw e
-            } finally {
-                if (epoch == generation && api === a) _state.update { it.copy(cameraBusy = false) }
-            }
-        }
-        service?.update()
-    }
+    suspend fun setCameraEnabled(on: Boolean) = publishVideo(screen = false, on)
+    internal fun toggleScreen() = perform { publishVideo(true, !state.value.screenBusy && state.value.session?.screenShare != true) }
 
-    private suspend fun turnCameraOff() {
-        val a = api ?: return
-        val epoch = generation
-        transitions.withLock {
-            runCatching { room?.localParticipant?.setCameraEnabled(false) }
-            if (epoch != generation || api !== a) return
-            val owned = state.value.session?.takeIf { it.ownedByThisClient } ?: return
-            if (!owned.camera) return
-            try {
-                val result = a.control(owned, state.value.muted, state.value.deafened, camera = false)
-                if (epoch == generation && api === a) _state.update { it.copy(session = result) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (epoch == generation && api === a) report(e)
+    private fun stopVideoLocally(live: Room, screen: Boolean) {
+        val source = if (screen) Track.Source.SCREEN_SHARE else Track.Source.CAMERA
+        val local = live.localParticipant
+        val track = local.videoTrackPublications.firstOrNull { it.first.source == source }?.second as? LocalVideoTrack ?: return
+        runCatching { track.stop() }
+        runCatching { local.unpublishTrack(track, true) }
+    }
+    private fun enforceMediaPolicy() {
+        val s = state.value
+        for (screen in listOf(false, true)) {
+            val enabled = if (screen) s.session?.screenShare else s.session?.camera
+            val busy = if (screen) s.screenBusy else s.cameraBusy
+            val live = s.videoTracks.any { it.local && (it.source == VoiceVideoSource.SCREEN) == screen }
+            if ((!s.mayPublish(screen) && (live || busy || enabled == true)) || (live && enabled != true && !busy)) {
+                perform { publishVideo(screen, false) }
             }
+        }
+    }
+    /** The picker grant is single-use and stays on this stack. Stop invalidates any suspended request
+     * immediately, even when a permission dialog or server authorization still owns the mutex. */
+    private suspend fun publishVideo(screen: Boolean, on: Boolean) {
+        val live = room ?: error("Join a voice room first")
+        val epoch = generation; val a = controlApi
+        val ticket = if (screen) ++screenRequest else ++cameraRequest
+        fun current() = room === live && epoch == generation && ticket == (if (screen) screenRequest else cameraRequest)
+        fun busy(value: Boolean) = _state.update { if (screen) it.copy(screenBusy = value) else it.copy(cameraBusy = value) }
+        fun allowed() {
+            if (!current()) throw CancellationException("Video request cancelled")
+            check(visible && state.value.mayPublish(screen)) { "Video is not permitted right now." }
+        }
+        suspend fun patch(value: Boolean) {
+            if (room !== live || epoch != generation) return
+            val s = state.value.session?.takeIf { it.ownedByThisClient } ?: return
+            if (!value && !(if (screen) s.screenShare else s.camera)) return
+            val result = a.control(s, state.value.muted, state.value.deafened,
+                camera = value.takeUnless { screen }, screenShare = value.takeIf { screen })
+            checkCurrent(epoch, a)
+            _state.update { it.copy(session = newestVoiceSession(it.session, result)) }
+            if (value) check(if (screen) result.screenShare else result.camera) { "Video was not authorized." }
+        }
+        if (!on) {
+            busy(false)
+            stopVideoLocally(live, screen)
+            transitions.withLock { if (current()) patch(false) }
+            refreshVideoTracks(); service?.update(); return
+        }
+        allowed(); micTest.stop(); busy(true); clearError()
+        try {
+            val grant = if (screen) {
+                requestScreen?.invoke() ?: error("Screen sharing cancelled or unavailable. Choose an app or screen to share.")
+            } else {
+                check(ContextCompat.checkSelfPermission(app, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED ||
+                    requestCamera?.invoke() == true) { "Camera permission denied. Allow Camera in Android app settings, then try again." }
+                null
+            }
+            transitions.withLock {
+                allowed()
+                try {
+                    patch(true)
+                    val source = if (screen) Track.Source.SCREEN_SHARE else Track.Source.CAMERA
+                    val ready = withTimeoutOrNull(5_000) {
+                        while (live.localParticipant.permissions?.canPublishSources?.contains(source) != true) {
+                            allowed(); delay(100)
+                        }
+                        true
+                    }
+                    allowed(); check(ready == true) { "Server did not allow this video source." }
+                    val published = if (screen) {
+                        // Android LiveKit's playback capturer mixes into the mic track. Never attach it.
+                        val params = io.livekit.android.room.track.screencapture.ScreenCaptureParams(checkNotNull(grant),
+                            onStop = { scope.launch { if (current()) perform { publishVideo(true, false) } } })
+                        live.localParticipant.setScreenShareEnabled(true, params)
+                    } else {
+                        val front = state.value.media.front
+                        live.videoTrackCaptureDefaults = live.videoTrackCaptureDefaults.copy(
+                            position = if (front) CameraPosition.FRONT else CameraPosition.BACK)
+                        _state.update { it.copy(frontCamera = front) }
+                        live.localParticipant.setCameraEnabled(true)
+                    }
+                    allowed()
+                    check(published) { if (screen) "Could not start screen sharing." else "Camera unavailable. Check other apps and try again." }
+                } catch (e: Exception) {
+                    if (room === live) {
+                        stopVideoLocally(live, screen)
+                        withContext(NonCancellable) { withTimeoutOrNull(5_000) { runCatching { patch(false) } } }
+                    }
+                    throw e
+                }
+            }
+        } finally {
+            if (current()) { busy(false); refreshVideoTracks(); service?.update() }
         }
     }
 
@@ -558,6 +675,7 @@ class VoiceRoomOwner(
             checkCurrent(epoch, a)
             val live = room ?: error("Join a voice room before switching cameras")
             val video = live.localParticipant.videoTrackPublications
+                .filter { it.first.source == Track.Source.CAMERA }
                 .mapNotNull { (publication, _) -> (publication as? LocalTrackPublication)?.track as? LocalVideoTrack }
                 .firstOrNull() ?: error("Turn the camera on before switching cameras")
             val next = if (state.value.frontCamera) CameraPosition.BACK else CameraPosition.FRONT
@@ -606,7 +724,8 @@ class VoiceRoomOwner(
                 Track.Source.SCREEN_SHARE -> VoiceVideoSource.SCREEN
                 else -> null
             } ?: continue
-            out += VoiceVideoTrackInfo(selfId, source, local = true, live = session.camera && !publication.muted, track = videoTrackId(track))
+            val enabled = if (source == VoiceVideoSource.SCREEN) session.screenShare else session.camera
+            out += VoiceVideoTrackInfo(selfId, source, local = true, live = enabled && !publication.muted, track = videoTrackId(track))
         }
         for (participant in live.remoteParticipants.values) {
             val sid = participant.identity?.value ?: continue
@@ -621,28 +740,101 @@ class VoiceRoomOwner(
                     live = remote.subscribed && !remote.muted && remote.track != null, track = videoTrackId(track))
             }
         }
-        _state.update { if (it.videoTracks == out) it else it.copy(videoTracks = out) }
+        val quality = buildMap {
+            put(selfId, live.localParticipant.connectionQuality.name.lowercase())
+            live.remoteParticipants.values.forEach { p -> p.identity?.value?.let { put(it, p.connectionQuality.name.lowercase()) } }
+        }
+        val audio = live.remoteParticipants.values.mapNotNull { p ->
+            p.identity?.value?.takeIf { p.audioTrackPublications.any { it.first.source == Track.Source.SCREEN_SHARE_AUDIO } }
+        }.toSet()
+        _state.update { if (it.videoTracks == out && it.quality == quality && it.shareAudio == audio) it
+                        else it.copy(videoTracks = out, quality = quality, shareAudio = audio) }
     }
     /** Stop locally now; logout must not wait indefinitely for a remote removal operation. */
     fun stopBeforeCredentialLoss() { scope.launch(start = CoroutineStart.UNDISPATCHED) { leave() } }
+    private fun offerRecovery(roomId: String, previous: String?, deafened: Boolean, healthy: Long, error: Exception? = null) {
+        val now = SystemClock.elapsedRealtime()
+        val target = state.value.snapshot?.rooms?.firstOrNull { it.id == roomId } ?: return
+        if (target.kind == VoiceRoomKind.CALL || healthy + 120_000 <= now) return
+        val wait = (error as? VoiceApiError)?.retryAfter?.toLongOrNull()?.coerceIn(1, 120) ?: 3L
+        _state.update { it.copy(recovery = VoiceRecovery(roomId, previous, healthy + 120_000, deafened, now + wait * 1000),
+            error = it.error ?: "Voice disconnected. Rejoin muted or cancel.") }
+        if (error == null) scheduleRecovery()
+    }
+    private fun scheduleRecovery() {
+        val offer = state.value.recovery ?: return
+        if (recoveryJob?.isActive == true || !visible) return
+        recoveryJob = scope.launch {
+            delay((offer.retryAfter - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+            if (visible && offer == state.value.recovery) recover(offer)
+        }
+    }
+    private suspend fun recover(offer: VoiceRecovery) {
+        val now = SystemClock.elapsedRealtime()
+        if (!visible || state.value.pending || state.value.recovery != offer || now < offer.retryAfter) return
+        if (now >= offer.until) {
+            _state.update { it.copy(recovery = null, error = "Rejoin expired. Choose a voice room again.") }; return
+        }
+        val a = controlApi
+        try {
+            withTimeout(minOf(30_000L, offer.until - now)) {
+                val fresh = a.snapshot()
+                if (state.value.recovery != offer || !visible) return@withTimeout
+                val current = fresh.session
+                check(current == null || current.ownedByThisClient && current.id == offer.previous && current.roomId == offer.roomId) {
+                    "Voice changed on another device. Open Voice to review."
+                }
+                check(fresh.rooms.any { it.id == offer.roomId && it.kind == VoiceRoomKind.ROOM } &&
+                    voiceRoomJoinBlockedReason(fresh, offer.roomId, current) == null) { "This room is no longer available." }
+                join(offer.roomId, current?.id)
+                if (offer.deafened) setDeafened(true)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException && e !is TimeoutCancellationException) throw e
+            if (api === a && state.value.recovery == offer) {
+                report(if (e is TimeoutCancellationException) IllegalStateException("Rejoining timed out.") else e)
+                offerRecovery(offer.roomId, offer.previous, offer.deafened, offer.until - 120_000, e)
+            }
+        }
+    }
+    internal fun retryVoice() {
+        val offer = state.value.recovery
+        if (offer != null) {
+            recoveryJob?.cancel(); recoveryJob = scope.launch { recover(offer) }
+        } else if (retryLeave != null) perform { leave() } else refresh()
+    }
+    internal fun cancelPending() {
+        recoveryJob?.cancel(); recoveryJob = null
+        if (state.value.pending && retryLeave == null || state.value.recovery != null && state.value.session?.ownedByThisClient == true) {
+            perform { leave() }; return
+        }
+        retryLeave = null
+        _state.update { it.copy(pending = false, recovery = null, error = null, errorCode = null) }
+    }
     suspend fun leave() {
-        val a = api; val s = state.value.session?.takeIf { it.ownedByThisClient }
+        recoveryJob?.cancel(); recoveryJob = null
+        val a = api; val id = state.value.session?.takeIf { it.ownedByThisClient }?.id ?: retryLeave
+        retryLeave = id
         ++captureGeneration; ++generation; val epoch = generation
         closeRoom(); serviceReady?.cancel(); serviceReady = null
         service?.finish(); service = null; micQualified = false
-        _state.update { it.copy(session = null, phase = "disconnected", pending = s != null, muted = true, deafened = false, speakers = emptySet()) }
+        _state.update { it.copy(session = null, phase = "disconnected", pending = id != null, muted = true, deafened = false,
+            speakers = emptySet(), recovery = null, error = null, errorCode = null) }
         // Rebuild account event callbacks after a connection generation changes; the instance stays in memory.
         restartEvents()
-        try { if (s != null && a != null) a.leave(s.id) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { if (epoch == generation) report(e) }
-        finally { if (epoch == generation) { _state.update { it.copy(pending = false) }; refresh() } }
+        try {
+            if (id != null && a != null) withTimeout(30_000) { a.leave(id) }
+            if (epoch == generation) retryLeave = null
+        } catch (e: Exception) {
+            if (e is CancellationException && e !is TimeoutCancellationException) throw e
+            if (epoch == generation && retryLeave != null) report(IllegalStateException("Could not finish leaving voice. Retry or cancel."))
+        } finally { if (epoch == generation) { _state.update { it.copy(pending = retryLeave != null) }; refresh() } }
     }
     private fun restartEvents() {
         events?.close()
         if (api != null) events = VoiceEvents(http, baseUrl, deviceId, { refresh() }, { unbind() },
             onCallEvent = { event, call -> onCallFrame?.invoke(event, call) },
-            onOpen = { onSocketOpen?.invoke() }).also { it.start() }
+            onOpen = { onSocketOpen?.invoke() }, onHubEvent = ::hubEvent).also { it.start() }
     }
     internal fun serviceAttached(value: VoiceConnectionService, instance: String, epoch: Long): Boolean {
         if (api?.instanceId != instance || epoch != generation || state.value.session?.ownedByThisClient != true) return false
@@ -684,8 +876,13 @@ class VoiceRoomOwner(
         runCatching { track.stop() }
         runCatching { track.dispose() }
     }
-    private fun stopCapture() { runCatching { room?.setMicrophoneMute(true) }; capture.stop() }
+    private fun stopCapture() {
+        releaseTalk(immediate = true); gate.gain = 0f
+        runCatching { room?.setMicrophoneMute(true) }; capture.stop()
+    }
     private fun closeRoom() {
+        ++screenRequest; ++cameraRequest
+        pin(null)
         micTest.stop(); membershipCues.stop(); membershipRule.clear(); watchMounted = false; abandonRetakenFocus()
         browserSender?.cancel(); browserSender = null; browserQueue.clear()
         stopCapture(); roomEvents?.cancel(); roomEvents = null
@@ -698,7 +895,8 @@ class VoiceRoomOwner(
             runCatching { r.release() }
         }
         focusListener = null; deviceListener = null; routeDevice = null
-        _state.update { it.copy(devices = emptyList(), route = null, videoTracks = emptyList(), cameraBusy = false) }
+        _state.update { it.copy(devices = emptyList(), route = null, videoTracks = emptyList(), cameraBusy = false,
+            screenBusy = false, quality = emptyMap(), shareAudio = emptySet(), connectedAt = 0) }
     }
     private fun subscribe() {
         val r = room
@@ -714,14 +912,17 @@ class VoiceRoomOwner(
             val participantAccount = allowed[participant.identity?.value]
             if (remote.kind == Track.Kind.VIDEO) {
                 // Autosubscribe stays off: remote camera/screen-share subscribes only while the room
-                // screen or mini player is visible. Screen share is view-only.
+                // screen or mini player is visible.
                 remote.setSubscribed(showVideo && participantAccount != null &&
                     (remote.source == Track.Source.CAMERA || remote.source == Track.Source.SCREEN_SHARE))
             } else {
                 val receive = voiceMayReceive(state.value.deafened, participantAccount != null) && remote.kind == Track.Kind.AUDIO
                 remote.setSubscribed(receive)
-                (remote.track as? RemoteAudioTrack)?.setVolume(if (!receive) 0.0 else effectiveVoiceVolume(
-                    state.value.volume, state.value.participantVolumes[participantAccount] ?: 1f).toDouble())
+                val s = state.value
+                val shared = remote.source == Track.Source.SCREEN_SHARE_AUDIO
+                val muted = if (shared) s.media.shareMuted else participantAccount in s.media.mutedAccounts
+                val gain = if (shared) s.media.shareVolume else s.participantVolumes[participantAccount] ?: 1f
+                (remote.track as? RemoteAudioTrack)?.setVolume(if (!receive || muted) 0.0 else effectiveVoiceVolume(s.volume, gain).toDouble())
             }
         }
         refreshVideoTracks()
@@ -735,10 +936,26 @@ class VoiceRoomOwner(
                 micTest.stop(); membershipCues.stop()
                 _state.update { it.copy(muted = true, phase = "disconnected", speakers = emptySet()) }
                 // Predecessor removal is expected while an explicit move/takeover admission drains.
-                if (!state.value.pending) scope.launch { leave() }
+                if (!state.value.pending) {
+                    val s = state.value
+                    val previous = s.session?.takeIf { it.ownedByThisClient }
+                    val target = s.snapshot?.rooms?.firstOrNull { it.id == previous?.roomId }
+                    if (previous == null || target?.kind != VoiceRoomKind.ROOM || lastHealthy + 120_000 <= SystemClock.elapsedRealtime()) {
+                        scope.launch { leave() }
+                    } else {
+                        ++generation; closeRoom(); service?.finish(); service = null; micQualified = false; restartEvents()
+                        offerRecovery(previous.roomId, previous.id, s.deafened, lastHealthy)
+                    }
+                }
             }
             is RoomEvent.TrackMuted -> if (event.participant === r.localParticipant) interrupt(state.value.phase) else refreshVideoTracks()
-            is RoomEvent.ParticipantPermissionsChanged -> if (event.participant === r.localParticipant) refresh()
+            is RoomEvent.ConnectionQualityChanged, is RoomEvent.TrackUnpublished, is RoomEvent.TrackUnsubscribed -> refreshVideoTracks()
+            is RoomEvent.ParticipantPermissionsChanged -> if (event.participant === r.localParticipant) {
+                val grants = r.localParticipant.permissions?.canPublishSources.orEmpty()
+                if (state.value.session?.camera == true && Track.Source.CAMERA !in grants && !state.value.cameraBusy) perform { setCameraEnabled(false) }
+                if (state.value.session?.screenShare == true && Track.Source.SCREEN_SHARE !in grants && !state.value.screenBusy) perform { publishVideo(true, false) }
+                refresh()
+            }
             is RoomEvent.ActiveSpeakersChanged -> { _state.update { it.copy(speakers = event.speakers.mapNotNull { p -> p.identity?.value }.toSet()) }; refreshVideoTracks() }
             is RoomEvent.ParticipantConnected -> { membershipCue(true, event.participant.identity?.value); subscribe(); refresh() }
             is RoomEvent.ParticipantDisconnected -> { membershipCue(false, event.participant.identity?.value); subscribe(); refresh() }
@@ -804,6 +1021,8 @@ class VoiceRoomOwner(
         handler.stop(); handler.start()
     }
     fun selectOutput(name: String) {
+        micTest.stop()
+        if (!state.value.muted || capture.active) perform { setMuted(true) }
         val handler = room?.audioSwitchHandler ?: return
         account?.let { app.getSharedPreferences("voice_device_preferences", 0).edit().putString("$it.route", name).apply() }
         handler.availableAudioDevices.firstOrNull { it.name == name }?.let { handler.selectDevice(it) }
@@ -815,6 +1034,7 @@ class VoiceRoomOwner(
     }
     internal suspend fun setProfile(profile: VoiceAudioProfile) {
         if (profile == state.value.profile) return
+        stopMicrophoneTest()
         _state.update { it.copy(profile = profile) }
         account?.let { app.getSharedPreferences("voice_device_preferences", 0).edit().putString("$it.profile", profile.value).apply() }
         // Invalidates in-flight authorization too; the next explicit unmute captures the new policy.
@@ -857,16 +1077,77 @@ class VoiceRoomOwner(
     }
     val hasMicrophonePermission: Boolean get() =
         ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    val canTestMicrophone: Boolean get() = state.value.session?.ownedByThisClient == true &&
-        micTestEligible(state.value.phase == "connected", state.value.muted, state.value.deafened, hasMicrophonePermission, visible,
-            busy = transitions.isLocked || state.value.pending || capture.active)
-    fun testMicrophone() {
-        if (!hasMicrophonePermission) {
-            _state.update { it.copy(error = "Microphone permission denied. You can keep listening; allow it in Android app settings to speak.") }
-            return
+    internal fun updateMedia(value: VoiceMedia) {
+        val id = account ?: return
+        val old = state.value.media
+        if (old.pushToTalk != value.pushToTalk || old.key != value.key) {
+            ++captureGeneration; stopCapture()
+            if (!state.value.muted) perform { setMuted(true) }
         }
-        if (!canTestMicrophone) return
-        runCatching { micTest.start() }.onFailure { report(IllegalStateException(it.message ?: "Microphone test failed")) }
+        _state.update { it.copy(media = value) }
+        gate.gain = if (state.value.muted || value.pushToTalk && !state.value.talking) 0f else value.input
+        value.save(preferences, id)
+        if (old.shareVolume != value.shareVolume || old.shareMuted != value.shareMuted || old.mutedAccounts != value.mutedAccounts) subscribe()
     }
-    fun stopMicrophoneTest() { micTest.stop() }
+    internal fun pressTalk() {
+        val s = state.value
+        if (!s.media.pushToTalk || !visible || s.muted || s.deafened || s.pending || !capture.active || s.phase != "connected") return
+        release?.cancel(); gate.gain = s.media.input
+        _state.update { it.copy(talking = true) }
+    }
+    internal fun releaseTalk(immediate: Boolean) {
+        release?.cancel()
+        if (!state.value.media.pushToTalk) return
+        fun silence() { gate.gain = 0f; _state.update { it.copy(talking = false) } }
+        if (immediate || state.value.media.delayMs == 0) silence()
+        else release = scope.launch { delay(state.value.media.delayMs.toLong()); silence() }
+    }
+    internal val testsAllowed get() = (state.value.phase == "disconnected" || state.value.phase == "connected") &&
+        state.value.muted && !state.value.deafened && !state.value.pending && state.value.recovery == null &&
+        !transitions.isLocked && !capture.active && !state.value.screenBusy && !state.value.cameraBusy
+    val canTestMicrophone get() = testsAllowed && visible && hasMicrophonePermission
+    private fun testFailed() { _state.update { it.copy(testError = "Audio test failed. Check your device and Android permissions, then try again.") } }
+    internal suspend fun testMicrophone(monitor: Boolean) {
+        val request = ++testRequest; val epoch = generation
+        _state.update { it.copy(testError = null) }
+        try {
+            val allowed = hasMicrophonePermission || requestMicrophone?.invoke() == true
+            if (request != testRequest || epoch != generation) return
+            check(allowed && canTestMicrophone)
+            micTest.start(if (monitor) state.value.volume else 0f, state.value.media.input)
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { testFailed() }
+    }
+    fun stopMicrophoneTest() { ++testRequest; micTest.stop() }
+    internal fun diagnostics(show: (String) -> Unit) {
+        val live = room ?: return show("Join voice to see connection statistics.")
+        val policy = VoiceAudioPolicy.policy(state.value.profile)
+        val input = if (capture.active) gate.format else "Mic off"
+        live.getSubscriberRTCStats { report ->
+            val stats = report.statsMap
+            val result = buildString {
+                appendLine("$input · echo cancellation: "+policy.echoCancellation+" · noise suppression: "+policy.noiseSuppression+" · auto gain: "+policy.autoGainControl)
+                stats.values.forEach { stat ->
+                    val m = stat.members
+                    if (stat.type == "inbound-rtp" && m["kind"] == "audio") {
+                        val codec = stats[m["codecId"]?.toString()]?.members
+                        appendLine(listOfNotNull(codec?.get("mimeType"), codec?.get("clockRate"), codec?.get("channels")?.let { if (it.toString() == "1") "mono" else "$it ch" }).joinToString(" · "))
+                        for (key in listOf("packetsLost", "jitter", "concealedSamples", "fecPacketsReceived")) m[key]?.let { appendLine("$key: $it") }
+                    }
+                    if (stat.type == "candidate-pair" && m["nominated"] == true) {
+                        val candidate = stats[m["localCandidateId"]?.toString()]?.members
+                        appendLine(if (candidate?.get("candidateType") == "relay") "Relay" else "Direct")
+                        appendLine("Transport: "+candidate?.get("protocol")+" · RTT (s): "+m["currentRoundTripTime"])
+                        m["availableOutgoingBitrate"]?.let { appendLine("Available bitrate: $it bps") }
+                    }
+                }
+            }
+            scope.launch { if (room === live) show(result) }
+        }
+    }
+    internal fun moderate(roomId: String, accountId: String, action: String) = perform {
+        check(accountId != account && state.value.snapshot?.rooms?.any { it.id == roomId && it.canModerate } == true)
+        _state.update { it.copy(moderationPending = true) }
+        try { controlApi.moderate(roomId, accountId, action); refreshNow() }
+        finally { _state.update { it.copy(moderationPending = false) } }
+    }
 }

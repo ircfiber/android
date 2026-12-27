@@ -39,6 +39,7 @@ internal class VoiceEvents(
     private val changed: () -> Unit, private val unauthorized: () -> Unit,
     private val onCallEvent: (event: String, call: JsonObject) -> Unit = { _, _ -> },
     private val onOpen: () -> Unit = {},
+    private val onHubEvent: (JsonObject) -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val client = http.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(25, TimeUnit.SECONDS).build()
@@ -58,8 +59,19 @@ internal class VoiceEvents(
                 if (text.length > 1_048_576) { webSocket.close(1009, null); return }
                 val calls = callEventsOf(text)
                 val voice = voiceEventsOf(text)
-                if (calls.isEmpty() && voice.isEmpty()) return
+                val hub = if (text.contains("holidayTheme") || text.contains("holiday_theme") || text.contains("support_update") ||
+                    text.contains("pref_update") || text.contains("friends_update") || text.contains("contacts_update")) {
+                    val value = runCatching { Json.parseToJsonElement(text) }.getOrNull()
+                    (if (value is JsonArray) value else listOf(value)).filterIsInstance<JsonObject>().filter {
+                        when ((it["type"] as? JsonPrimitive)?.content) {
+                            "stat_user", "holiday_theme", "support_update", "pref_update", "friends_update", "contacts_update" -> true
+                            else -> false
+                        }
+                    }
+                } else emptyList()
+                if (calls.isEmpty() && voice.isEmpty() && hub.isEmpty()) return
                 onMain(webSocket) {
+                    for (event in hub) onHubEvent(event)
                     for ((event, call) in calls) onCallEvent(event, call)
                     if (voice.isNotEmpty()) changed()
                 }

@@ -77,7 +77,31 @@ fun ChannelListScreen(client: IrcClient, onClose: () -> Unit) {
         )
         onDispose { active = false }
     }
-    val rows = remember(entries, query) { ChannelListing.rows(entries, query) }
+    var order by remember { mutableStateOf("Members") }
+    var selected by remember { mutableStateOf<ChannelListEntry?>(null) }
+    val rows = remember(entries, query, order) {
+        val matched = ChannelListing.rows(entries, query)
+        when (order) {
+            "Name" -> matched.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            "Topic" -> matched.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.topic })
+            else -> matched
+        }
+    }
+    selected?.let { entry ->
+        var key by remember(entry) { mutableStateOf("") }
+        androidx.compose.material3.AlertDialog(onDismissRequest = { selected = null }, title = { Text("Join ${entry.name}") },
+            text = { androidx.compose.material3.OutlinedTextField(key, { key = it }, label = { Text("Key (optional)") },
+                singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = {
+                selected = null
+                if (key.isEmpty()) AppRouter.open(BufferLink.Join(client.settings.networkId, entry.name)) else {
+                    client.joinChannel(entry.name, key)
+                    AppRouter.open(BufferLink.Buffer(com.kevinpostal.fiberirc.data.irc.IrcSessionManager.networkKey(client), entry.name))
+                }
+                onClose()
+            }, enabled = key.none { it.isWhitespace() || it.isISOControl() }) { Text("Join") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { selected = null }) { Text("Cancel") } })
+    }
     val colors = LocalFiberIrcColors.current
 
     BackHandler(onBack = onClose)
@@ -95,14 +119,16 @@ fun ChannelListScreen(client: IrcClient, onClose: () -> Unit) {
                 )
             },
         )
+        androidx.compose.foundation.layout.Row {
+            for (label in listOf("Members", "Name", "Topic")) androidx.compose.material3.TextButton(onClick = { order = label }) {
+                Text(if (label == order) "By $label" else label)
+            }
+        }
         LazyColumn(Modifier.fillMaxSize().testTag("channelList")) {
             items(rows, key = { it.name }) { entry ->
                 Column(
                     Modifier.fillMaxWidth()
-                        .clickable {
-                            onClose()
-                            AppRouter.open(BufferLink.Join(client.settings.networkId, entry.name))
-                        }
+                        .clickable { selected = entry }
                         .padding(horizontal = Grid.margin, vertical = Grid.gutter),
                 ) {
                     Text(

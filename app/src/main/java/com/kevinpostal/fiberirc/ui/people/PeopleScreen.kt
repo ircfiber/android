@@ -569,6 +569,11 @@ private fun PersonRow(
                     }
                     PersonSecondLine(row = row, clients = clients, recentCalls = recentCalls, now = now)
                 }
+                val availability by people.availability.collectAsState()
+                val available = row.members.firstOrNull { reachFor(availability, it.net.networkId, it.nick) == com.kevinpostal.fiberirc.data.calls.CallReach.AVAILABLE }
+                if (available != null) clients.firstOrNull { it.settings.networkId == available.net.networkId }?.let { client ->
+                    com.kevinpostal.fiberirc.ui.voice.ContactButton(client, available.nick, blockList.isBlocked(available.nick), known = true)
+                }
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     row.last?.let {

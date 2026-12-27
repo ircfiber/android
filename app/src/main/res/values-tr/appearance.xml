@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_label_settings">Ayarlar</string>
+    <string name="app_label_account">Hesap</string>
+    <string name="app_label_login_sessions">Oturumlar</string>
+    <string name="app_label_this_device">Bu cihaz</string>
+    <string name="app_label_encryption">Şifreleme</string>
+    <string name="app_label_display">Ekran</string>
+    <string name="app_label_notifications">Bildirimler</string>
+    <string name="app_label_highlight_words">Vurgulanan kelimeler</string>
+    <string name="app_label_blocked_users">Engellenen kullanıcılar</string>
+    <string name="app_label_search_settings">Ayarlarda ara</string>
+    <string name="app_label_language">Dil</string>
+    <string name="app_label_display_language">Görüntüleme dili</string>
+    <string name="app_label_appearance">Görünüm</string>
+    <string name="app_label_text_size">Metin boyutu</string>
+    <string name="app_label_reset_text">Metin boyutunu sıfırla</string>
+    <string name="app_label_undo">Geri al</string>
+    <string name="app_label_home">Ana sayfa</string>
+    <string name="app_label_people">Kişiler</string>
+    <string name="app_label_voice">Ses</string>
+    <string name="app_label_activity">Etkinlik</string>
+</resources>

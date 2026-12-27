@@ -20,6 +20,7 @@ data class FoundLink(val range: IntRange, val link: ChatLink)
  */
 object ChatLinks {
     private val urlPattern = Regex("""(?i)(?<![\w@])(?:https?://|mailto:|www\.)[^\s<>"]+""")
+    private val emailPattern = Regex("""(?i)(?<![\w@.+-])[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?![\w@-])""")
 
     /** `#name` at the start or after whitespace, `[` or `(` (web autolinker.ts). */
     private val channelPattern = Regex("""(?:^|(?<=[\s\[(]))(#[^\s<>"',&;\[\]()]+)""")
@@ -53,12 +54,16 @@ object ChatLinks {
             val url = if (lower.startsWith("www.")) "http://$raw" else raw
             out += FoundLink(m.range.first until end, ChatLink.Url(url))
         }
-        val urlRanges = out.map { it.range }
+        if ('@' in text) for (email in emailPattern.findAll(text)) {
+            if (out.none { it.range.first <= email.range.last && email.range.first <= it.range.last }) {
+                out += FoundLink(email.range, ChatLink.Url("mailto:${email.value}"))
+            }
+        }
         for (m in channelPattern.findAll(text)) {
             val group = m.groups[1] ?: continue
             val r = group.range
             if (notChannelPattern.matches(group.value)) continue
-            if (urlRanges.any { it.first <= r.last && r.first <= it.last }) continue
+            if (out.any { it.range.first <= r.last && r.first <= it.range.last }) continue
             out += FoundLink(r, ChatLink.Channel(group.value))
         }
         out.sortBy { it.range.first }

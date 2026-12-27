@@ -94,6 +94,7 @@ data class Paste(
     val lines: Int,
     val body: String,
     val createdAt: Long,
+    val userId: String = "",
 )
 
 /** One page of a newest-first list; [total] counts all of them. */
@@ -101,9 +102,6 @@ data class MediaPage<T>(val items: List<T>, val total: Int)
 
 @Serializable
 private class UploadsAnswer(val uploads: List<Upload>, val total: Int)
-
-@Serializable
-private class PastebinsAnswer(val pastebins: List<Paste>, val total: Int)
 
 /**
  * Uploads, snippets and raw media bytes (ports the "Uploads and snippets" part of `SiteAPI.swift:651-767` and
@@ -116,6 +114,7 @@ class MediaApi(
 ) {
     /** The site [api] talks to: snippet pages ([MediaUrls.pasteUrl]) link here, not to the build's default site. */
     val siteBase: String get() = api.baseUrl
+    internal val library by lazy { MediaLibrary(api, uploadClient) }
 
     /** Uploads may take longer than the 20 s API timeouts; same connection pool and interceptors. */
     private val uploadClient: OkHttpClient by lazy {
@@ -182,18 +181,25 @@ class MediaApi(
             },
         ).decodeAs(Paste.serializer())
 
-    /** GET /api/pastebins — newest first. */
-    suspend fun pastebins(offset: Int, limit: Int): Result<MediaPage<Paste>> =
-        api.getJson(listOf("api", "pastebins"), mapOf("offset" to "$offset", "limit" to "$limit"))
-            .decodeAs(PastebinsAnswer.serializer())
-            .map { MediaPage(it.pastebins, it.total) }
-
     suspend fun deletePastebin(id: String): Result<Unit> = api.deletePath(listOf("api", "pastebins", id))
 
-    /** A text response (a snippet's raw body), UTF-8, cached in memory. */
-    suspend fun text(url: String): Result<String> {
+    internal fun invalidateText(url: String) { texts.remove(url) }
+
+    /** Inline uploads get only a head, even if the server does not honor Range. Never use it as editor input. */
+    internal suspend fun textHead(url: String): Result<String> {
         texts[url]?.let { return Result.success(it) }
-        return bytes(url).map { String(it, Charsets.UTF_8) }.onSuccess { texts.put(url, it) }
+        return withContext(Dispatchers.IO) {
+            attempt {
+                val local = localUpload(siteBase, url) ?: error("Not a site upload")
+                val request = Request.Builder().url("$local?raw=1").header("Range", "bytes=0-11999").build()
+                client.newCall(request).await().use {
+                    if (!it.isSuccessful) throw MediaLoadError.Status(it.code)
+                    val source = checkNotNull(it.body).source()
+                    source.request(12_000)
+                    source.readUtf8(minOf(12_000L, source.buffer.size))
+                }
+            }.onSuccess { texts.put(url, it) }
+        }
     }
 
     /** The whole response (the viewer's full-size image, a GIF to save); [MediaLoadError.Status] on non-2xx. */

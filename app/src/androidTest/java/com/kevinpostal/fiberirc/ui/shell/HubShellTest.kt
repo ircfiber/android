@@ -68,8 +68,9 @@ class HubShellTest {
     fun setUp() {
         server = FakeSiteServer(InstrumentationRegistry.getInstrumentation().targetContext)
         // The shell reopens the last session's buffer; another test's choice must not decide which buffer shows.
-        app.getSharedPreferences(ShellController.PREFS_FILE, Context.MODE_PRIVATE).edit()
-            .remove(ShellController.KEY_LAST_BUFFER).commit()
+        val prefs = app.getSharedPreferences(ShellController.PREFS_FILE, Context.MODE_PRIVATE)
+        prefs.edit().remove(ShellController.KEY_LAST_BUFFER).commit()
+        HubRouter(prefs).selectNetwork("")
     }
 
     @After
@@ -203,15 +204,19 @@ class HubShellTest {
         session.registerOn(session.transports.getValue(settings2), "#lobby")
         waitFor("home list") { hubRows("#general").fetchSemanticsNodes().isNotEmpty() }
 
-        // The strip carries both servers; the list shows the selected one's channels only.
-        fun tile(name: String) = compose.onNode(hasContentDescription(name) and hasAnyAncestor(hasTestTag("serverStrip")))
-        assertEquals(0, hubRows("#lobby").fetchSemanticsNodes().size)
-        tile("Second Net").performClick()
+        // Home lists both networks. A tile opens that network's last chat or log; Back keeps its filter.
+        fun focusServer(name: String) {
+            compose.onNode(hasContentDescription(name) and hasAnyAncestor(hasTestTag("serverStrip"))).performClick()
+            waitFor("selected network thread") { compose.onAllNodesWithTag("hubBack").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("hubBack").performClick()
+        }
+        waitFor("all networks") { hubRows("#lobby").fetchSemanticsNodes().isNotEmpty() && hubRows("#general").fetchSemanticsNodes().isNotEmpty() }
+        focusServer("Second Net")
         waitFor("second server's list") {
             hubRows("#lobby").fetchSemanticsNodes().isNotEmpty() && hubRows("#general").fetchSemanticsNodes().isEmpty()
         }
-        tile("Test Net").performClick()
-        waitFor("home list") { hubRows("#general").fetchSemanticsNodes().isNotEmpty() }
+        focusServer("Test Net")
+        waitFor("first server's list") { hubRows("#general").fetchSemanticsNodes().isNotEmpty() && hubRows("#lobby").fetchSemanticsNodes().isEmpty() }
 
         // One tap opens the thread; it survives a tab switch and Back returns to the list.
         hubRows("#general").onFirst().performClick()

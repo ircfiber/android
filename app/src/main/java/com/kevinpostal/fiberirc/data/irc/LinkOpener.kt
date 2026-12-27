@@ -23,8 +23,35 @@ object LinkOpener {
         return scheme == "http" || scheme == "https"
     }
 
-    fun open(context: Context, url: String, openLinksInApp: Boolean) {
-        if (opensInApp(url, openLinksInApp)) openInCustomTab(context, url) else openExternally(context, url)
+    private val tracking = setOf("fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igshid", "twclid", "ttclid")
+
+    private val sentUrl = Regex("""(?i)\bhttps?://[^\s<>"\p{Cc}]+""")
+
+    internal fun cleanMessage(text: String): String {
+        if ('?' !in text || !text.contains("://")) return text
+        return sentUrl.replace(text) { match ->
+            val raw = match.value
+            val url = raw.trimEnd('.', ',', ';', '!', ':', ')', ']', '}', '\'')
+            withoutTrackers(url) + raw.substring(url.length)
+        }
+    }
+
+    internal fun withoutTrackers(url: String): String {
+        if ('?' !in url || !opensInApp(url, true)) return url
+        val head = url.substringBefore('#')
+        if ('?' !in head) return url
+        val parts = head.substringAfter('?').split('&')
+        val kept = parts.filterNot { entry ->
+            val key = entry.substringBefore('=').lowercase()
+            key.startsWith("utm_") || key in tracking
+        }
+        if (kept.size == parts.size) return url
+        return head.substringBefore('?') + (if (kept.isEmpty()) "" else kept.joinToString("&", prefix = "?")) + url.substring(head.length)
+    }
+
+    fun open(context: Context, url: String, openLinksInApp: Boolean, removeTrackers: Boolean = false) {
+        val target = if (removeTrackers) withoutTrackers(url) else url
+        if (opensInApp(target, openLinksInApp)) openInCustomTab(context, target) else openExternally(context, target)
     }
 
     /** A Custom Tab whatever the setting (the image viewer's Open in Browser, Send Feedback). */

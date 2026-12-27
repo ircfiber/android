@@ -53,7 +53,7 @@ data class DisplayPrefs(
     val formatColors: Boolean = true,
     val showTimestamps: Boolean = true,
     val timestampFormat: TimestampFormat = TimestampFormat.AUTO,
-    /** Message text size in percent: 80–140, a multiple of 5 (the app's slider snaps to 10). */
+    /** Message text size in percent: 80–140, a multiple of 5. */
     val chatScalePct: Int = 100,
 ) {
     /** Chat text size multiplier ([chatScalePct] as a ratio). */
@@ -125,9 +125,20 @@ class AccountSettingsStore(
     private val saveDisplay: (suspend (JsonObject) -> DisplayPrefs)?,
     private val saveHighlightWords: (suspend (List<String>) -> List<String>)?,
     private val saveShowMemberPrefixes: (suspend (Boolean) -> Unit)?,
+    private val saveLanguage: (suspend (String) -> Unit)? = null,
+    val scrollback: ScrollbackStore? = null,
+    val clientProfile: ClientProfile? = null,
+    private val api: SiteApi? = null,
 ) {
-    constructor(context: Context, api: SiteApi) : this(
+    constructor(context: Context, api: SiteApi, device: DeviceSettingsStore) : this(
+        api = api,
+        clientProfile = ClientProfile(api, device),
         prefs = accountPrefs(context),
+        scrollback = ScrollbackStore(context, api),
+        saveLanguage = { code ->
+            val answer = api.postJson("api/me/language", buildJsonObject { put("language", code) }).getOrThrow()
+            if ((answer as? JsonObject)?.get("language") != JsonPrimitive(code)) throw SiteApiError.Malformed
+        },
         saveDisplay = { patch ->
             val answer = api.postJson("api/me/display-prefs", patch).getOrThrow()
             val obj = runCatching { answer.jsonObject["displayPrefs"]!!.jsonObject }.getOrElse { throw SiteApiError.Malformed }
@@ -143,6 +154,31 @@ class AccountSettingsStore(
         },
     )
 
+    private val _language = MutableStateFlow(prefs.getString(KEY_LANGUAGE, "").orEmpty().takeIf { it in languages }.orEmpty())
+    val language: StateFlow<String> = _language.asStateFlow()
+    private var languageRevision = 0
+    private val languageMutex = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun changeLanguage(code: String) {
+        require(code in languages)
+        val revision = languageRevision
+        languageMutex.lock()
+        try {
+            if (revision != languageRevision || code == _language.value) return
+            val old = _language.value
+            _language.value = code
+            try {
+                saveLanguage?.invoke(code)
+                if (revision == languageRevision) prefs.edit().putString(KEY_LANGUAGE, code).apply()
+            } catch (e: Exception) {
+                if (revision == languageRevision) _language.value = old
+                throw e
+            }
+        } finally {
+            languageMutex.unlock()
+        }
+    }
+
     private val _display = MutableStateFlow(storedDisplay(prefs))
     val display: StateFlow<DisplayPrefs> = _display.asStateFlow()
     private val _highlightWords = MutableStateFlow(prefs.getStringList(KEY_WORDS) ?: emptyList())
@@ -153,6 +189,40 @@ class AccountSettingsStore(
     val highlightOptions: StateFlow<HighlightOptions> = _highlightOptions.asStateFlow()
     private val _showMemberPrefixes = MutableStateFlow(prefs.getBoolean(KEY_PREFIXES, false))
     val showMemberPrefixes: StateFlow<Boolean> = _showMemberPrefixes.asStateFlow()
+    internal val welcome = WelcomeProgress()
+    private val _arrival = MutableStateFlow("flash")
+    private val _closedAway = MutableStateFlow(true)
+    private val _sidebarTooltips = MutableStateFlow(true)
+    val arrival = _arrival.asStateFlow()
+    val closedAway = _closedAway.asStateFlow()
+    val sidebarTooltips = _sidebarTooltips.asStateFlow()
+    private var owner = ""
+    private var savedVersion = -1L
+    private var revision = 0L
+
+    private suspend fun <T> saveSetting(flow: MutableStateFlow<T>, value: T, save: suspend () -> Unit) {
+        val previous = flow.value
+        if (previous == value) return
+        val at = revision
+        flow.value = value
+        try { save() } catch (error: Exception) {
+            if (at == revision && flow.value == value) flow.value = previous
+            throw error
+        }
+    }
+
+    suspend fun setSidebarTooltips(value: Boolean) = saveSetting(_sidebarTooltips, value) {
+        checkNotNull(api).postJson("api/me/sidebar-tooltips", buildJsonObject { put("showSidebarTooltips", value) }).getOrThrow()
+    }
+
+    suspend fun setArrival(api: SiteApi, value: String) = saveSetting(_arrival, value) {
+        require(value in listOf("open", "flash", "badge"))
+        api.postJson("api/me/messenger-prefs", buildJsonObject { put("arrival", value) }).getOrThrow()
+    }
+
+    suspend fun setClosedAway(api: SiteApi, value: Boolean) = saveSetting(_closedAway, value) {
+        api.postJson("api/me/messenger-prefs", buildJsonObject { put("markAwayWhenClosed", value) }).getOrThrow()
+    }
 
     /** Bumped by every local edit (and [reset]): a save's answer, or its revert, applies only while no newer edit happened. */
     private var displayRevision = 0
@@ -168,7 +238,24 @@ class AccountSettingsStore(
      * notification policy's highlight settings win over the v1 `highlightWords`.
      */
     fun load(me: Me) {
+        scrollback?.refresh(me)
+        clientProfile?.load(me)
+        welcome.load(me)
+        if (me.id != owner || me.prefVersion > savedVersion) {
+            revision++
+            owner = me.id
+            savedVersion = me.prefVersion
+            _arrival.value = (me.messengerPrefs?.get("arrival") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it == "open" || it == "badge" } ?: "flash"
+            _closedAway.value = (me.messengerPrefs?.get("markAwayWhenClosed") as? JsonPrimitive)?.booleanOrNull ?: true
+            _sidebarTooltips.value = me.showSidebarTooltips ?: true
+        }
         var changed = false
+        val language = me.language
+        if (language != null && language in languages && language != _language.value && !languageMutex.isLocked) {
+            _language.value = language
+            prefs.edit().putString(KEY_LANGUAGE, language).apply()
+        }
         val d = me.displayPrefs?.let(DisplayPrefs::fromJson)
         if (d != null && displayInFlight == 0 && d != _display.value) {
             _display.value = d
@@ -204,6 +291,11 @@ class AccountSettingsStore(
     }
 
     /** Applies [change] at once and saves the changed keys; the server's answer then wins. */
+    suspend fun saveDefaults() {
+        check(displayInFlight == 0 && prefixesInFlight == 0) { "Wait for the current settings to finish saving." }
+        checkNotNull(clientProfile).copyDefaults()
+    }
+
     suspend fun updateDisplay(change: (DisplayPrefs) -> DisplayPrefs) {
         val old = _display.value
         val next = change(old)
@@ -269,7 +361,18 @@ class AccountSettingsStore(
 
     /** Sign-out and account deletion: back to the defaults; answers of saves still in flight are dropped. */
     fun reset() {
+        scrollback?.bind(null, null, null)
+        clientProfile?.reset()
+        revision++
+        welcome.reset()
+        owner = ""
+        savedVersion = -1L
+        _arrival.value = "flash"
+        _closedAway.value = true
+        _sidebarTooltips.value = true
         displayRevision++
+        languageRevision++
+        _language.value = ""
         wordsRevision++
         prefixesRevision++
         _display.value = DisplayPrefs()
@@ -277,7 +380,7 @@ class AccountSettingsStore(
         _highlightOptions.value = HighlightOptions()
         _showMemberPrefixes.value = false
         prefs.edit().remove(KEY_DISPLAY).remove(KEY_WORDS).remove(KEY_WHOLE_WORD).remove(KEY_CASE_SENSITIVE)
-            .remove(KEY_PREFIXES).apply()
+            .remove(KEY_PREFIXES).remove(KEY_LANGUAGE).apply()
     }
 
     private fun setDisplay(value: DisplayPrefs) {
@@ -309,6 +412,11 @@ class AccountSettingsStore(
     }
 
     companion object {
+        private const val KEY_LANGUAGE = "language"
+        val languages = linkedMapOf(
+            "" to "Automatic", "en" to "English", "es" to "Español", "pt-BR" to "Português (Brasil)",
+            "fr" to "Français", "de" to "Deutsch", "it" to "Italiano", "ru" to "Русский", "tr" to "Türkçe", "id" to "Bahasa Indonesia",
+        )
         const val KEY_DISPLAY = "display_prefs"
         const val KEY_WORDS = "highlight_words"
         const val KEY_WHOLE_WORD = "highlight_whole_word"

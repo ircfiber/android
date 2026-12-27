@@ -52,7 +52,7 @@ import org.junit.runner.RunWith
 /**
  * The media half of the signed-in app through the real [SessionHost]: inline previews and the full-screen
  * [ImageViewerScreen], the composer's upload sheet ([UploadConfirmScreen] → a real multipart `POST /api/upload`),
- * File Uploads ([UploadsScreen], [UploadPreviewScreen]) and text snippets ([SnippetEditorScreen], [SnippetsScreen]).
+ * File Uploads ([UploadsScreen], [UploadPreviewScreen]) and text snippets ([SnippetEditorScreen]).
  * Every byte comes from [FakeSiteServer]; the system document picker is answered by a test
  * [ActivityResultRegistry] (the production `rememberLauncherForActivityResult` code path, minus the picker UI).
  */
@@ -196,14 +196,16 @@ class MediaE2eTest {
      */
     @Test
     fun documentUploadPostsMultipartAndSendsLink() {
-        val picked = File(app.cacheDir, "report.txt").apply { writeText("hello upload") }
-        val pickers = FakePickers().apply { result = Uri.fromFile(picked) }
-        val uploadedUrl = "$base/uploads/notes.txt"
+        val picked = File(app.cacheDir, "report.bin").apply { writeText("hello upload") }
+        val pickers = FakePickers().apply { result = listOf(Uri.fromFile(picked)) }
+        val uploadedUrl = "$base/uploads/report.bin"
+        server.on("PATCH", "/api/uploads/up1", body = """{"status":"ok"}""")
+        // Staging starts at selection; hold the receipt until the user has reviewed and sent.
+        val release = java.util.concurrent.CountDownLatch(1)
         server.onEach("POST", "/api/upload") {
-            // Stall the upload so the composer's progress shows before the link is sent.
-            Thread.sleep(1_000)
+            release.await(20, java.util.concurrent.TimeUnit.SECONDS)
             MockResponse().setResponseCode(200)
-                .setBody("""{"id":"up1","url":"$uploadedUrl","pageUrl":"$uploadedUrl","name":"notes.txt","size":12}""")
+                .setBody("""{"id":"up1","url":"$uploadedUrl","pageUrl":"$uploadedUrl","name":"report.bin","size":12}""")
         }
         val session = startSession(pickers)
 
@@ -211,14 +213,18 @@ class MediaE2eTest {
         compose.onNodeWithText("Choose Document").performClick()
         compose.waitUntil(timeoutMillis = 5_000) { pickers.launched.isNotEmpty() }
         waitForText("Upload")
-        compose.onNode(hasSetTextAction() and hasText("report.txt")).performTextReplacement("notes.txt")
-        compose.onNode(hasSetTextAction() and hasText("Add a message")).performTextInput("here it is")
-        compose.onNodeWithText("Send").performClick()
-
-        // The confirm sheet closes at once; the upload's progress shows in the composer until the link is sent.
-        waitGone("Upload")
-        waitForText("Uploading notes.txt…")
-        compose.onNodeWithTag("uploadProgress").assertExists()
+        try {
+            compose.waitUntil(5_000) { requests("POST", "/api/upload").isNotEmpty() }
+            compose.onNode(hasSetTextAction() and hasText("report.bin")).performTextReplacement("notes")
+            compose.onNode(hasSetTextAction() and hasText("Add a message")).performTextInput("here it is")
+            assertTrue(session.sent().none { it.startsWith("PRIVMSG ") })
+            compose.onNodeWithTag("uploadSendButton").performClick()
+            waitGone("Upload")
+            waitForText("Uploading notes…")
+            compose.onNodeWithTag("uploadProgress").assertExists()
+        } finally {
+            release.countDown()
+        }
 
         compose.waitUntil(timeoutMillis = 10_000) { session.sent().any { it == "PRIVMSG #general :here it is $uploadedUrl" } }
         compose.waitUntil(timeoutMillis = 5_000) {
@@ -231,11 +237,13 @@ class MediaE2eTest {
         val parts = multipartParts(contentType.substringAfter("boundary="), request.body.clone().readUtf8())
         assertEquals(listOf("buffer", "filename", "networkId", "file"), parts.map { it.name })
         assertEquals("#general", parts[0].body)
-        assertEquals("notes.txt", parts[1].body)
+        assertEquals("report.bin", parts[1].body)
+        val renamed = requests("PATCH", "/api/uploads/up1").single().body.clone().readUtf8()
+        assertEquals("notes.bin", Json.parseToJsonElement(renamed).jsonObject.getValue("filename").jsonPrimitive.content)
         assertEquals("net1", parts[2].body)
         val file = parts[3]
-        assertTrue(file.headers, file.headers.contains("filename=\"notes.txt\""))
-        assertTrue(file.headers, file.headers.contains("Content-Type: text/plain"))
+        assertTrue(file.headers, file.headers.contains("filename=\"report.bin\""))
+        assertTrue(file.headers, file.headers.contains("Content-Type: application/octet-stream"))
         assertEquals("hello upload", file.body)
     }
 
@@ -245,8 +253,8 @@ class MediaE2eTest {
      */
     @Test
     fun failedUploadShowsRetryAlert() {
-        val picked = File(app.cacheDir, "doomed.txt").apply { writeText("doomed") }
-        val pickers = FakePickers().apply { result = Uri.fromFile(picked) }
+        val picked = File(app.cacheDir, "doomed.bin").apply { writeText("doomed") }
+        val pickers = FakePickers().apply { result = listOf(Uri.fromFile(picked)) }
         server.on("POST", "/api/upload", code = 500, body = """{"error":"boom"}""")
         val session = startSession(pickers)
 
@@ -275,17 +283,16 @@ class MediaE2eTest {
         val png = pngBytes()
         server.on(
             "GET",
-            "/api/uploads",
+            "/api/upload-library",
             body = """
-                {"uploads":[
-                  {"id":"u1","url":"$base/uploads/cat.png","name":"cat.png","mimeType":"image/png","size":1234,
-                   "buffer":"#general","networkId":"net1","createdAt":1700000000000},
-                  {"id":"u2","url":"$base/uploads/notes.txt","name":"notes.txt","mimeType":"text/plain","size":12,
-                   "buffer":"#general","networkId":"net1","createdAt":1690000000000}
-                ],"total":2}
+                {"entries":[
+                  {"id":"u1","kind":"upload","local":true,"category":"image","url":"$base/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png","name":"cat.png","mimeType":"image/png","size":1234},
+                  {"id":"u2","kind":"upload","local":true,"category":"text","url":"$base/uploads/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt","name":"notes.txt","mimeType":"text/plain","size":12}
+                ],"total":2,"counts":{"all":2,"image":1,"text":1,"video":0}}
             """.trimIndent(),
         )
-        server.onEach("GET", "/uploads/cat.png") { pngResponse(png) }
+        server.onEach("GET", "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png") { pngResponse(png) }
+        server.on("GET", "/api/uploads/u2/text-summary", body = """{"editable":false,"lines":1,"excerpt":"text"}""")
         server.on("DELETE", "/api/uploads/u2")
         startSession()
 
@@ -297,21 +304,26 @@ class MediaE2eTest {
         compose.onNodeWithContentDescription("notes.txt").performClick()
         waitForText("Share")
         compose.onNodeWithText("Delete").performClick()
+        waitForText("Yup, trash it")
+        server.on("GET", "/api/upload-library", body = """{"entries":[{"id":"u1","kind":"upload","local":true,"category":"image","url":"$base/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png","name":"cat.png","mimeType":"image/png","size":1234}],"total":1,"counts":{"all":1,"image":1}}""")
+        compose.onNodeWithText("Yup, trash it").performClick()
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithContentDescription("notes.txt").fetchSemanticsNodes().isEmpty()
         }
         assertEquals(1, requests("DELETE", "/api/uploads/u2").size)
         assertTrue(compose.onAllNodesWithText("Share").fetchSemanticsNodes().isEmpty())
 
+        waitForDescription("cat.png")
         compose.onNodeWithContentDescription("cat.png").performClick()
+        waitForDescription("Open image")
+        compose.onNodeWithContentDescription("Open image").performClick()
         waitForDescription("Save to Photos")
         compose.waitUntil(timeoutMillis = 10_000) {
             runCatching { compose.onNodeWithContentDescription("Save to Photos").assertIsEnabled() }.isSuccess
         }
         compose.onNodeWithTag("imageViewerDone").performClick()
         compose.waitUntil { compose.onAllNodesWithContentDescription("Save to Photos").fetchSemanticsNodes().isEmpty() }
-        // Back on File Uploads, the image is still listed.
-        waitForDescription("cat.png")
+        waitForDescription("Open image")
     }
 
     /**
@@ -354,14 +366,14 @@ class MediaE2eTest {
 
     /**
      * Upload sheet → Start a Text Snippet → Send as Messages sends each line as its own message; Text Snippets
-     * lists the account's snippets from `GET /api/pastebins`.
+     * filters the unified library to text.
      */
     @Test
     fun snippetSendAsMessagesAndList() {
         server.on(
             "GET",
-            "/api/pastebins",
-            body = """{"pastebins":[{"id":"abcd1234ef","name":"hello.py","syntax":"python","lines":2,"body":"a\nb","createdAt":1700000000000}],"total":1}""",
+            "/api/upload-library",
+            body = """{"entries":[{"id":"abcd1234ef","kind":"paste","category":"text","name":"hello.py","syntax":"python","lines":2,"excerpt":"a\nb","createdAt":1700000000000}],"total":1,"counts":{"all":1,"text":1}}""",
         )
         val session = startSession()
 

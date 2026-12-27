@@ -15,7 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Article
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import coil3.compose.AsyncImage
+import com.kevinpostal.fiberirc.ui.components.TextButton
+import com.kevinpostal.fiberirc.data.media.Snippet
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
@@ -41,7 +45,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -75,10 +78,8 @@ fun mediaTap(item: MediaItem, imagesInBrowser: Boolean, siteBase: String = Build
     return MediaTap.Link(item.url)
 }
 
-/** Text size of a snippet preview (`Theme.monoSmall`). */
-private val MonoSmall = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp)
-private val SnippetLineHeight = 14.dp
 internal val Caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
+private val trustedImages = listOf("imgur.com", "media.discordapp.net", "cdn.discordapp.com", "giphy.com", "tenor.com", "pbs.twimg.com")
 
 /**
  * An inline preview under its message (ports `InlineMediaCell`, `ios/UI/Media/InlineMediaCell.swift:112-383`):
@@ -90,19 +91,58 @@ internal val Caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
  * Images load through Coil's singleton loader, which [FiberImageLoader.install] makes the cookie-carrying one.
  */
 @Composable
-fun InlineMediaCard(
+internal fun InlineMediaCard(
     item: MediaItem,
     textWidth: Dp,
     media: MediaApi,
     onOpen: (MediaItem) -> Unit,
+    onClose: () -> Unit,
+    onGo: () -> Unit,
+    rowKey: String,
+    channel: String,
+    postedAt: Long,
+    autoplay: Boolean,
+    inlineText: Boolean,
     modifier: Modifier = Modifier,
     siteBase: String = BuildConfig.API_BASE_URL,
+    hideExternal: Boolean = false,
 ) {
-    Column(modifier.padding(vertical = Grid.unit)) {
-        when (item) {
-            is MediaItem.File -> FileRow(item, textWidth, onOpen)
-            is MediaItem.Paste -> PastePreview(item, textWidth, media, siteBase, onOpen)
-            is MediaItem.Image, is MediaItem.YouTube -> ImagePreview(item, textWidth, siteBase, onOpen)
+    val player = LocalPlayer.current
+    var revealed by remember(item.url) {
+        val host = android.net.Uri.parse(item.url).host.orEmpty().lowercase()
+        mutableStateOf(trustedImages.any { host == it || host.endsWith(".$it") })
+    }
+    Column(modifier.width(textWidth).padding(vertical = Grid.unit)) {
+        if (!revealed && hideExternal && item is MediaItem.Image && !InlineMedia.isSite(item.url, siteBase)) {
+            TextButton(onClick = { revealed = true }) { Text("Reveal image from ${android.net.Uri.parse(item.url).host.orEmpty()}") }
+        } else when (item) {
+            is MediaItem.File -> if (inlineText && Snippet.isText(item.name, "")) InlineSource(media, item, onOpen)
+                else FileRow(item, textWidth, onOpen)
+            is MediaItem.Paste -> InlineSource(media, item, onOpen)
+            is MediaItem.Image -> ImagePreview(item, textWidth, siteBase, onOpen)
+            is MediaItem.Klipy -> {
+                var url by remember(item) { mutableStateOf<String?>(null) }
+                LaunchedEffect(item) { url = media.library.klipy(item.slug).getOrNull() }
+                url?.let { AsyncImage(it, "KLIPY GIF", Modifier.width(textWidth).height(180.dp).clickable { onOpen(item) }) }
+            }
+            is MediaItem.Post -> ProviderFrame(
+                "https://platform.twitter.com/embed/Tweet.html?dnt=true&frame=false&id=${item.id}&origin=https%3A%2F%2Fircfiber.com",
+                Modifier.width(textWidth).height(360.dp),
+            )
+            is MediaItem.YouTube -> VideoCard(Playing(item, rowKey, channel, onGo), autoplay, postedAt) { play ->
+                ImagePreview(item, textWidth, siteBase) { play() }
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton(onClick = { onOpen(item) }) { Text(when (item) {
+                is MediaItem.Post -> "Open post"
+                is MediaItem.Klipy -> "Open KLIPY"
+                else -> "Open original"
+            }) }
+            TextButton(onClick = {
+                if (player?.current?.row == rowKey) player.current = null
+                onClose()
+            }) { Text("Close Preview") }
         }
     }
 }
@@ -207,55 +247,3 @@ private fun Placeholder(isYouTube: Boolean) {
     )
 }
 
-private sealed interface PasteContent {
-    data object Loading : PasteContent
-    data class Text(val preview: String, val lines: Int) : PasteContent
-    data object Failed : PasteContent
-}
-
-@Composable
-private fun PastePreview(item: MediaItem.Paste, textWidth: Dp, media: MediaApi, siteBase: String, onOpen: (MediaItem) -> Unit) {
-    val c = LocalFiberIrcColors.current
-    var content by remember(item) { mutableStateOf<PasteContent>(PasteContent.Loading) }
-    LaunchedEffect(item, siteBase) {
-        val source = InlineMedia.sourceUrl(item, siteBase)
-        content = if (source == null) {
-            PasteContent.Failed
-        } else {
-            media.text(source).fold(
-                { val (preview, lines) = InlineMedia.pastePreview(it); PasteContent.Text(preview, lines) },
-                { PasteContent.Failed },
-            )
-        }
-    }
-    val boxHeight = { lines: Int -> SnippetLineHeight * lines + Grid.gutter * 2 }
-    when (val s = content) {
-        is PasteContent.Text -> {
-            val shown = s.lines.coerceIn(1, InlineMedia.PASTE_PREVIEW_LINES)
-            val caption = InlineMedia.caption(item, s.lines).orEmpty()
-            PreviewBox(textWidth, boxHeight(shown), { onOpen(item) }, caption) {
-                Text(
-                    s.preview,
-                    style = MonoSmall,
-                    color = c.chatText,
-                    maxLines = InlineMedia.PASTE_PREVIEW_LINES,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(Grid.gutter).align(Alignment.TopStart),
-                )
-            }
-            CaptionText(caption, textWidth)
-        }
-        PasteContent.Loading -> {
-            PreviewBox(textWidth, boxHeight(InlineMedia.PASTE_PREVIEW_LINES), { onOpen(item) }, "Text snippet") {
-                CircularProgressIndicator(Modifier.size(20.dp), color = c.textTertiary)
-            }
-            CaptionText(InlineMedia.caption(item, null), textWidth)
-        }
-        PasteContent.Failed -> {
-            PreviewBox(textWidth, Grid.tapTarget, { onOpen(item) }, "Text snippet") {
-                Icon(Icons.AutoMirrored.Outlined.Article, contentDescription = null, tint = c.textTertiary)
-            }
-            CaptionText(InlineMedia.caption(item, null), textWidth)
-        }
-    }
-}

@@ -73,20 +73,23 @@ private const val OLDER_PAGE_BUDGET = 10
  */
 @Composable
 fun BufferSearchScreen(
+    api: com.kevinpostal.fiberirc.data.api.SiteApi,
     client: IrcClient,
     buffer: IrcBuffer,
     blockList: BlockListStore,
     accountSettings: AccountSettingsStore,
     deviceSettings: DeviceSettingsStore,
     onSelect: (IrcLine) -> Unit,
+    onLive: (String) -> Unit,
     onClose: () -> Unit,
+    initial: String = "",
 ) {
     val masks by blockList.masks.collectAsState()
     val display by accountSettings.display.collectAsState()
     val device by deviceSettings.settings.collectAsState()
     val colors = LocalFiberIrcColors.current
 
-    var query by remember { mutableStateOf("") }
+    var query by remember(initial) { mutableStateOf(initial) }
     var results by remember { mutableStateOf(emptyList<BufferSearch.Match>()) }
     /** Bumped by live rows (debounced re-search) and by events that change the footer. */
     var liveRevision by remember { mutableIntStateOf(0) }
@@ -96,7 +99,10 @@ fun BufferSearchScreen(
     var resultsBeforeOlder by remember { mutableIntStateOf(0) }
 
     fun runSearch() {
-        results = BufferSearch.matches(buffer.lines, query) { line -> line.sender?.let(blockList::isBlocked) ?: false }
+        results = BufferSearch.matches(buffer.lines, query) { line ->
+            buffer.kind != com.kevinpostal.fiberirc.data.irc.IrcBufferKind.QUERY &&
+                blockList.matchesIdentity(line.sender.orEmpty(), line.senderMask)
+        }
         chromeRevision++
     }
 
@@ -150,7 +156,10 @@ fun BufferSearchScreen(
         onDispose { client.removeObserver(listener) }
     }
     // Paged-in history stays while it is searched.
-    LaunchedEffect(buffer) { buffer.onScreen = true }
+    DisposableEffect(buffer) {
+        buffer.searching = true
+        onDispose { buffer.searching = false }
+    }
     var searchedOnce by remember { mutableStateOf(false) }
     // Typing and live rows re-run the search once things settle; the first run is immediate.
     LaunchedEffect(query, liveRevision, masks) {
@@ -163,6 +172,17 @@ fun BufferSearchScreen(
     LaunchedEffect(Unit) { focus.requestFocus() }
 
     val blank = query.isBlank()
+    var allowance by remember { mutableStateOf<String?>(null) }
+    var canSearchArchive by remember { mutableStateOf(false) }
+    var archive by remember { mutableStateOf(false) }
+    LaunchedEffect(api, buffer) {
+        val me = api.me().getOrNull()
+        allowance = com.kevinpostal.fiberirc.ui.settings.historyAllowance(me?.historyPlan)
+        canSearchArchive = buffer.kind == com.kevinpostal.fiberirc.data.irc.IrcBufferKind.CHANNEL &&
+            client.settings.viaBouncer && client.settings.networkId.isNotBlank() &&
+            me?.capabilities?.get("messageSearch") == kotlinx.serialization.json.JsonPrimitive(true)
+        if (query.isEmpty()) archive = canSearchArchive && client.lockDecision(buffer.name) == com.kevinpostal.fiberirc.data.irc.IrcLockDecision.OFF
+    }
     Column(Modifier.fillMaxSize().background(colors.background)) {
         NavBar(
             "Search",
@@ -176,6 +196,16 @@ fun BufferSearchScreen(
                 )
             },
         )
+        allowance?.let { Text("Chat history allowance: $it", color = colors.textSecondary, modifier = Modifier.padding(Grid.margin)) }
+        if (canSearchArchive) {
+            OutlinedButton(onClick = { archive = !archive; query = "" }) {
+                Text(if (archive) "Search on this device instead" else "Search channel history on the server")
+            }
+            if (archive) {
+                ArchiveResultsPane(api, client.settings.networkId, buffer.name, query, { query = it }, blockList, onLive)
+                return@Column
+            }
+        }
         if (results.isEmpty() && blank) {
             Box(Modifier.weight(1f).fillMaxWidth().imePadding(), contentAlignment = Alignment.Center) { EmptyText("Search the messages in ${buffer.name}.") }
             return@Column

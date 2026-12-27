@@ -43,8 +43,10 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -71,7 +73,7 @@ import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
 import com.kevinpostal.fiberirc.data.prefs.ShareTargetsStore
 import com.kevinpostal.fiberirc.data.push.PendingCounts
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
-import com.kevinpostal.fiberirc.data.voice.miniPlayerTrack
+import com.kevinpostal.fiberirc.ui.voice.voiceNick
 import com.kevinpostal.fiberirc.ui.actions.ModerationDialogs
 import com.kevinpostal.fiberirc.ui.actions.rememberModerationController
 import com.kevinpostal.fiberirc.ui.activity.ActivityScreen
@@ -155,6 +157,8 @@ fun HubScaffold(
     val manager = controller.manager
     val moderation = rememberModerationController(api, stores.blockList)
     var switcherOpen by rememberSaveable { mutableStateOf(false) }
+    var shortcutsOpen by remember { mutableStateOf(false) }
+    if (shortcutsOpen) CommandHelp("") { shortcutsOpen = false }
     var membersFor by remember(manager) { mutableStateOf<Pair<IrcClient, IrcBuffer>?>(null) }
     val showMemberPrefixes by stores.accountSettings.showMemberPrefixes.collectAsState()
 
@@ -162,7 +166,7 @@ fun HubScaffold(
     DisposableEffect(controller, router) {
         controller.onShown = { client, buffer ->
             membersFor = null
-            router.selectNetwork(stripKey(client))
+            if (router.tab != HubTab.HOME || !router.selectedNetwork.isNullOrEmpty()) router.selectNetwork(stripKey(client))
             onPopToRoot(router.tab)
             router.openThread(BufferKey.of(client, buffer))
         }
@@ -170,6 +174,23 @@ fun HubScaffold(
     }
 
     // Links from intents, notifications and other screens.
+    val destination by AppRouter.pendingHub.collectAsState()
+    LaunchedEffect(destination) {
+        val page = destination ?: return@LaunchedEffect
+        controller.messenger = null
+        membersFor = null
+        onPopToRoot(router.tab)
+        when (page) {
+            "people", "activity" -> {
+                controller.hubPage = null
+                val target = if (page == "people") HubTab.PEOPLE else HubTab.ACTIVITY
+                router.popToRoot(target)
+                router.select(target)
+            }
+            else -> controller.hubPage = page
+        }
+        AppRouter.pendingHub.compareAndSet(page, null)
+    }
     val pending by AppRouter.pending.collectAsState()
     LaunchedEffect(pending) {
         val link = pending ?: return@LaunchedEffect
@@ -231,7 +252,21 @@ fun HubScaffold(
     // Tab switches move the shown buffer; a dead route (a buffer that went away) pops.
     val tab = router.tab
     val top = router.top()
-    LaunchedEffect(tab, top) {
+    val messenger = controller.messenger
+    var underneath by remember(controller) { mutableStateOf<ShownBuffer?>(null) }
+    LaunchedEffect(tab, top, messenger) {
+        if (messenger != null) {
+            if (underneath == null) underneath = controller.current
+            val client = routeClient(controller.clients, messenger.network)
+            val b = client?.buffer(messenger.buffer)
+            if (client != null && b != null) controller.show(b, client, userInitiated = false, recordHistory = false)
+            return@LaunchedEffect
+        }
+        val restore = underneath
+        underneath = null
+        if (restore != null && top !is HubRoute.Thread && restore.client in controller.clients && restore.buffer in restore.client.buffers) {
+            controller.show(restore.buffer, restore.client, userInitiated = false, recordHistory = false)
+        }
         val route = top as? HubRoute.Thread ?: return@LaunchedEffect
         val client = manager.client(route.key.network) ?: run { router.pop(); return@LaunchedEffect }
         val buffer = client.buffer(route.key.buffer) ?: run { router.pop(); return@LaunchedEffect }
@@ -252,12 +287,30 @@ fun HubScaffold(
     val peopleRevision = manager.revision.collectAsState().value
     val clients by manager.clients.collectAsState()
     val toasts = remember(people, calls) { HubToasts() }
-    stores.bufferPrefs.values.collectAsState().value
+    val bufferOverrides by stores.bufferPrefs.values.collectAsState()
+    val notificationDefaults by stores.notificationPolicy.view.collectAsState()
+    LaunchedEffect(bufferOverrides, notificationDefaults?.policy?.networks, clients) {
+        for (client in clients) for (chat in client.buffers) {
+            if (chat.highlightCount > 0 && client.isMuted(chat)) chat.highlightCount = 0
+        }
+    }
     stores.archiveList.keys.collectAsState().value
+    val ignored by stores.blockList.masks.collectAsState()
+    var previousIgnored by remember(stores) { mutableStateOf(ignored) }
+    LaunchedEffect(ignored) {
+        if (ignored != previousIgnored) {
+            previousIgnored = ignored
+            for (cl in clients) {
+                for (b in cl.buffers) if (b.kind != IrcBufferKind.SERVER) cl.recomputeUnread(b)
+                manager.onBufferUpdated(cl, cl.serverBuffer)
+            }
+        }
+    }
     val pendingCounts by pendingBadges.collectAsState()
     val folded = HubBadges.withPending(
         clients.flatMap { cl ->
-            cl.buffers.map { b ->
+            cl.buffers.mapNotNull { b ->
+                if (controller.hidden(cl, b)) return@mapNotNull null
                 val muted = controller.effective(BufferPrefsStore.Key.MUTE, cl, b)
                 KeyedHubBuffer(
                     BufferKey.of(cl, b),
@@ -278,7 +331,18 @@ fun HubScaffold(
     )
     val flags = folded.map { it.buffer }
     val voiceState by voice.state.collectAsState()
-    val voiceLive = voicePillVisible(voiceState.session?.ownedByThisClient == true, voiceState.pending)
+    val voiceLive = voicePillVisible(voiceState.session?.ownedByThisClient == true, voiceState.pending) || voiceState.recovery != null
+    var lastChatTab by remember { mutableStateOf(HubTab.HOME) }
+    var previousRoom by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(tab, top, voiceState.session?.id, voiceState.pending, voiceState.recovery) {
+        if (tab != HubTab.VOICE && (top is HubRoute.Thread || top is HubRoute.Person)) lastChatTab = tab
+        val current = voiceState.session?.takeIf { it.ownedByThisClient }?.roomId
+        if (current == null && previousRoom != null && voiceState.recovery == null && !voiceState.pending &&
+            tab == HubTab.VOICE && top is HubRoute.Room && top.roomId == previousRoom) {
+            router.dropRoom(top.roomId); router.select(lastChatTab)
+        }
+        if (!voiceState.pending && voiceState.recovery == null) previousRoom = current
+    }
     // The mini player and the dock open the room of the session.
     val openVoiceRoom = {
         router.select(HubTab.VOICE)
@@ -292,7 +356,16 @@ fun HubScaffold(
     // Home sums each server's badge, as iOS does: a mention outranks unreads within its own server only.
     val homeBadge = HubBadges.format(folded.groupBy { it.key.network }.values.sumOf { net -> HubBadges.networkBadge(net.map { it.buffer }) })
     val peopleBadge = HubBadges.format(HubBadges.peopleBadge(flags, unseenMissed))
-    val activityBadge = HubBadges.format(HubBadges.activityBadge(folded))
+    val dismissed = controller.hub.dismissed
+    val dismissedByBuffer = remember(dismissed) { dismissed.groupBy { it.substringBeforeLast(':') } }
+    val dismissedUnread = if (dismissed.isEmpty()) 0 else folded.sumOf { item ->
+        val flag = item.buffer
+        if (item.muted || flag.archived || flag.isQuery || flag.isServer || flag.highlights == 0) return@sumOf 0
+        val entries = dismissedByBuffer[item.key.string.lowercase()] ?: return@sumOf 0
+        val marker = manager.client(item.key.network)?.buffer(item.key.buffer)?.readMarker?.toEpochMilli() ?: Long.MIN_VALUE
+        entries.count { (it.substringAfterLast(':').toLongOrNull() ?: Long.MIN_VALUE) > marker }.coerceAtMost(flag.highlights)
+    }
+    val activityBadge = HubBadges.format(HubBadges.activityBadge(folded) - dismissedUnread)
 
     val density = LocalDensity.current
     // The keyboard covers the floating bars, as on iOS; the content then rests on the keyboard instead.
@@ -316,12 +389,43 @@ fun HubScaffold(
             .fillMaxSize()
             .background(c.background)
             .trackPress(LocalLastPress.current)
+            // Let editable controls consume a typed question mark before treating it as Help.
+            .onKeyEvent { e ->
+                if (e.type == KeyEventType.KeyDown && e.key == Key.Slash && e.isShiftPressed &&
+                    !e.isCtrlPressed && !e.isMetaPressed && !e.isAltPressed &&
+                    pushed == null && !switcherOpen && !shortcutsOpen && controller.prompt == null) {
+                    shortcutsOpen = true
+                    true
+                } else false
+            }
             .onPreviewKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown || switcherOpen || controller.prompt != null) return@onPreviewKeyEvent false
-                shortcut(controller, e.key, e.isCtrlPressed, e.isShiftPressed, e.isAltPressed) { switcherOpen = true }
+                if (pushed != null || shortcutsOpen) return@onPreviewKeyEvent false
+                val command = e.isCtrlPressed || e.isMetaPressed
+                if (e.key == Key.Slash && command && !e.isAltPressed) {
+                    shortcutsOpen = true
+                    return@onPreviewKeyEvent true
+                }
+                if (command && !e.isShiftPressed && !e.isAltPressed && e.key == Key.Backslash && messenger == null) {
+                    if (top is HubRoute.Thread) {
+                        membersFor = null
+                        controller.closeThread()
+                        router.select(HubTab.HOME)
+                        router.popToRoot()
+                    } else if (currentKey != null) router.openThread(currentKey)
+                    return@onPreviewKeyEvent true
+                }
+                if (command && e.isShiftPressed && e.key == Key.M && top is HubRoute.Thread) {
+                    membersFor = if (membersFor == null) controller.current?.takeIf { it.buffer.kind == IrcBufferKind.CHANNEL }
+                        ?.let { it.client to it.buffer } else null
+                    return@onPreviewKeyEvent true
+                }
+                if (membersFor != null && !e.isShiftPressed && (e.key == Key.Slash || command && e.key == Key.K)) return@onPreviewKeyEvent false
+                shortcut(controller, e.key, command, e.isShiftPressed, e.isAltPressed) { switcherOpen = true }
             },
     ) {
-        CompositionLocalProvider(LocalBottomBarInset provides barsHeight, LocalScreenBackdrop provides backdrop) {
+        val hub = remember(controller) { HubPeople(controller, people, calls, router, stores, toasts) }
+        CompositionLocalProvider(LocalBottomBarInset provides barsHeight, LocalScreenBackdrop provides backdrop, LocalHubPeople provides hub) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -329,7 +433,12 @@ fun HubScaffold(
                     .twoFingerSwipe(with(density) { 60.dp.toPx() }) { back -> controller.twoFingerSwipe(back) },
             ) {
                 when {
+                    messenger != null -> MessengerPane(hub, messenger) { linked ->
+                        BufferScreen(controller, stores, deviceSettings, moderation, slots, navigationBar = false,
+                            linked = linked, active = pushed == null && !switcherOpen && controller.prompt == null && controller.profile == null)
+                    }
                     top is HubRoute.Thread -> BufferScreen(
+                        active = pushed == null && membersFor == null && !switcherOpen && !shortcutsOpen && controller.prompt == null,
                         controller = controller,
                         stores = stores,
                         deviceSettings = deviceSettings,
@@ -393,12 +502,23 @@ fun HubScaffold(
                         )
                     }
                 }
+                if (controller.friendsOpen) FriendsSheet(hub)
+                controller.card?.let { (cl, room, nick) -> androidx.compose.runtime.key(cl, room, nick) { PersonCard(hub, cl, room, nick) } }
+                controller.profile?.let { key ->
+                    com.kevinpostal.fiberirc.ui.components.PageSheet(onDismiss = { controller.profile = null }) {
+                        PersonScreen(key.string, people, calls, clients, peopleRevision, controller, stores, deviceSettings,
+                            moderation, slots, toasts, stores.blockList, { cl, b -> controller.profile = null; openThread(cl, b) },
+                            { controller.profile = null }, about = true)
+                    }
+                }
+                NoticeCard(controller)
                 membersFor?.takeIf { top is HubRoute.Thread }?.let { (client, buffer) ->
                     controller.membersRevision
                     MembersScreen(
                         client = client,
                         buffer = buffer,
                         showMemberPrefixes = showMemberPrefixes,
+                        showAway = controller.effective(BufferPrefsStore.Key.SHOW_AWAY, client, buffer),
                         moderation = moderation,
                         onBack = { membersFor = null },
                         onWhois = { cl, nick -> controller.navigation.whois(cl, nick) },
@@ -419,6 +539,7 @@ fun HubScaffold(
                     )
                 }
                 pushed?.invoke()
+                HubDestinations(hub, voice, deviceSettings) { onPopToRoot(router.tab) }
             }
         }
 
@@ -429,28 +550,12 @@ fun HubScaffold(
                 voice.setVideoVisible(true)
                 onDispose { voice.setVideoVisible(false) }
             }
-            if (top !is HubRoute.Room && voiceState.videoTracks.any { it.live && !it.local }) {
-                val miniFocus = miniPlayerTrack(voiceState.videoTracks, voiceState.speakers.toList())
-                val miniShown = miniFocus?.let { key ->
-                    voiceState.snapshot?.rooms?.firstNotNullOfOrNull { room ->
-                        room.participants?.firstOrNull { it.sessionId == key.sessionId }?.let { room to it }
-                    }
-                }
-                // The server browser's bot is not a person to name: its picture is the shared browser.
-                val miniTitle = when {
-                    miniShown == null -> ""
-                    !miniShown.second.bot -> miniShown.second.username
-                    else -> miniShown.first.browser?.let { stringResource(R.string.voice_browser_tile, it.starterUsername) }.orEmpty()
-                }
-                VoiceMiniPlayer(
-                    visible = true,
-                    tracks = voiceState.videoTracks,
-                    speaking = voiceState.speakers.toList(),
-                    video = { key -> LiveKitVideoRenderer(voice, key.sessionId, key.source, mirror = false) },
-                    title = miniTitle,
-                    onOpen = openVoiceRoom,
-                    modifier = Modifier.statusBarsPadding().padding(bottom = barsHeight),
-                )
+            if (top !is HubRoute.Room && voiceState.session?.ownedByThisClient == true) {
+                VoiceMiniPlayer(voice, apiBaseUrl, openVoiceRoom,
+                    onMessage = { person ->
+                        fiberVoiceClient(manager)?.let { client -> openThread(client, client.queryBuffer(client.voiceNick(person.username))) }
+                    },
+                    modifier = Modifier.statusBarsPadding().padding(bottom = barsHeight))
             }
         }
 
@@ -462,10 +567,22 @@ fun HubScaffold(
                     Box(Modifier.onSizeChanged { dockHeight = with(density) { it.height.toDp() } }) {
                         if (voiceLive) VoiceLivePill(owner = voice, onOpen = openVoiceRoom, calls = calls)
                     }
+                    val layout = controller.hub.layout
+                    val tabs = remember(layout) {
+                        (layout.rail.mapNotNull {
+                            when (it) {
+                                "home" -> HubTab.HOME
+                                "dms" -> HubTab.PEOPLE
+                                "activity" -> HubTab.ACTIVITY
+                                "voice" -> HubTab.VOICE
+                                else -> null
+                            }
+                        } + HubTab.entries).distinct()
+                    }
                     FloatingTabBar(
-                        items = HubTab.entries.map { t ->
+                        items = tabs.map { t ->
                             TabItem(
-                                title = t.title,
+                                title = com.kevinpostal.fiberirc.ui.settings.appLabel(t.title),
                                 icon = when (t) {
                                     HubTab.HOME -> Icons.Outlined.Home
                                     HubTab.PEOPLE -> Icons.Outlined.People
@@ -487,10 +604,12 @@ fun HubScaffold(
                                 testTag = t.testTag,
                             )
                         },
-                        selectedIndex = tab.ordinal,
+                        selectedIndex = tabs.indexOf(tab),
                         onSelect = { i ->
-                            val t = HubTab.entries[i]
+                            val t = tabs[i]
+                            controller.messenger = null
                             if (t == tab) {
+                                if (t == HubTab.HOME) router.selectNetwork("")
                                 membersFor = null
                                 onPopToRoot(t)
                                 router.popToRoot(t)
@@ -553,7 +672,8 @@ fun HubScaffold(
 
     if (switcherOpen) {
         QuickSwitcher(
-            entries = remember { controller.quickSwitchEntries() },
+            entries = controller.quickSwitchEntries(people.friends.collectAsState().value),
+            onPopup = { cl, b -> controller.openMessenger(cl, b) },
             onPick = { cl, b ->
                 openThread(cl, b)
                 switcherOpen = false
@@ -561,13 +681,22 @@ fun HubScaffold(
             onDismiss = { switcherOpen = false },
         )
     }
+    BackupNudge(controller)
+    controller.versions?.let { (client, channel) -> Versions(controller, client, channel) }
+    LaunchedEffect(controller.showRoster) {
+        if (controller.showRoster) {
+            controller.showRoster = false
+            membersFor = controller.current?.let { it.client to it.buffer }
+        }
+    }
+    LayoutControls(controller)
     ShellPrompts(controller)
     ModerationDialogs(moderation)
 }
 
 /**
- * IRCCloud's shortcuts (`SessionViewController.keyCommands`), Ctrl standing in for ⌘: Ctrl+K jump to channel,
- * Ctrl+↑/↓ previous/next channel, Ctrl+Shift+↑/↓ or Alt(+Shift)+↑/↓ previous/next unread, Ctrl+R mark channel read,
+ * Ctrl or Meta + K jumps to a channel. Alt+↑/↓ previous/next channel,
+ * Ctrl+Shift+↑/↓ or Alt+Shift+↑/↓ previous/next unread, Ctrl+R mark channel read,
  * Ctrl+Shift+R mark all read, Ctrl+, Settings.
  */
 private fun shortcut(
@@ -581,11 +710,11 @@ private fun shortcut(
     val up = key == Key.DirectionUp
     val down = key == Key.DirectionDown
     when {
-        ctrl && !shift && !alt && key == Key.K -> openSwitcher()
-        ctrl && !shift && !alt && up -> controller.step(-1, unreadOnly = false)
-        ctrl && !shift && !alt && down -> controller.step(1, unreadOnly = false)
-        ((ctrl && shift && !alt) || (alt && !ctrl)) && up -> controller.step(-1, unreadOnly = true)
-        ((ctrl && shift && !alt) || (alt && !ctrl)) && down -> controller.step(1, unreadOnly = true)
+        ctrl && !alt && key == Key.K -> openSwitcher()
+        alt && !ctrl && up -> controller.step(-1, unreadOnly = shift)
+        alt && !ctrl && down -> controller.step(1, unreadOnly = shift)
+        ctrl && shift && !alt && up -> controller.step(-1, unreadOnly = true)
+        ctrl && shift && !alt && down -> controller.step(1, unreadOnly = true)
         ctrl && !shift && !alt && key == Key.R -> controller.markChannelRead()
         ctrl && shift && !alt && key == Key.R -> controller.markAllChannelsRead()
         ctrl && !shift && !alt && key == Key.Comma -> controller.openSettings()

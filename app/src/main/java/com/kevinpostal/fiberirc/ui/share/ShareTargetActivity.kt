@@ -128,8 +128,8 @@ internal object ShareForm {
  * Share row picked ([ShortcutManagerCompat.EXTRA_SHORTCUT_ID] / [Intent.EXTRA_LOCUS_ID]) is preselected, else the
  * first target.
  *
- * `ACTION_SEND` (plain text, images, videos, any file) and `ACTION_SEND_MULTIPLE` (only the first attachment:
- * iOS takes at most one file). Same process as the app, so it uses the app's [Deps] graph: the shared cookie jar
+ * `ACTION_SEND` and `ACTION_SEND_MULTIPLE` accept text and up to ten attachments.
+ * Same process as the app, so it uses the app's [Deps] graph: the shared cookie jar
  * (one in-memory [CookieJarStore]), this install's [DeviceIdentity], [SiteApi], [MediaApi] and the published
  * [ShareTargetsStore] targets.
  */
@@ -188,8 +188,13 @@ internal class ShareSheetController(
     var selected by mutableStateOf<ShareTarget?>(null)
     var message by mutableStateOf("")
     var query by mutableStateOf("")
-    var file by mutableStateOf<SharedFile?>(null)
+    var files by mutableStateOf<List<SharedFile>>(emptyList())
         private set
+    fun remove(file: SharedFile) {
+        if (sending) return
+        files = files - file
+        file.file.delete()
+    }
     var fileError by mutableStateOf<String?>(null)
         private set
     var loading by mutableStateOf(true)
@@ -203,9 +208,7 @@ internal class ShareSheetController(
         private set
     private var uploadDisclosed = false
 
-    /** The cache-dir copy, set on the IO thread as soon as it exists; deleted by whichever of the copy and
-     * [dispose] sees the other second (both volatile, so at least one of them does). */
-    @Volatile private var copied: File? = null
+    private val copied = java.util.concurrent.ConcurrentLinkedQueue<File>()
     @Volatile private var destroyed = false
 
     /** Preselects the Direct Share conversation (else the first target) and reads [intent]'s shared item. */
@@ -218,7 +221,7 @@ internal class ShareSheetController(
     /** The sheet is gone: drop the cached copy of the shared file. */
     fun dispose() {
         destroyed = true
-        copied?.delete()
+        copied.forEach { it.delete() }
     }
 
     // region Input
@@ -232,7 +235,7 @@ internal class ShareSheetController(
         return null
     }
 
-    /** Reads the shared item: the first attachment (copied) and the text for the message (`loadInput`). */
+    /** Keep attachment order and copy while temporary URI grants are still valid. */
     private fun loadInput(intent: Intent) {
         val multiple = intent.action == Intent.ACTION_SEND_MULTIPLE
         val texts: List<String> = if (multiple) {
@@ -242,18 +245,20 @@ internal class ShareSheetController(
             listOfNotNull(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
         }
         message = ShareForm.messageText(texts)
-        val uri: Uri? = if (multiple) {
-            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.firstOrNull()
-        } else {
-            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-        } ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-        if (uri == null) {
+        val streams = if (multiple) {
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        } else listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+        val uris = streams.ifEmpty {
+            intent.clipData?.let { clip -> (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri } }.orEmpty()
+        }
+        if (uris.isEmpty() || uris.size > 10 || uris.any { it.scheme != "content" }) {
+            if (uris.isNotEmpty()) fileError = "Share up to 10 files from a document or photo provider."
             loading = false
             return
         }
         scope.launch {
             try {
-                file = withContext(Dispatchers.IO) { copy(uri) }
+                files = withContext(Dispatchers.IO) { uris.map(::copy) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: FileTooLarge) {
@@ -276,7 +281,7 @@ internal class ShareSheetController(
         val mime = resolver.getType(uri) ?: UploadFile.mimeType(name, "application/octet-stream")
         val ext = name.substringAfterLast('.', "").takeIf { it.isNotEmpty() && it != name } ?: "bin"
         val out = UploadFile.copyToCache(context, uri, ext)
-        copied = out
+        copied.add(out)
         if (destroyed) out.delete()
         val thumbnail = if (mime.startsWith("image/")) runCatching { UploadFile.decodeScaled(out, 288) }.getOrNull() else null
         return SharedFile(out, name, mime, thumbnail)
@@ -297,17 +302,17 @@ internal class ShareSheetController(
         if (sending) return
         sending = true
         val text = message.trim()
-        val shared = file
+        val shared = files
         scope.launch {
             val result = post(target, text, shared)
             result.onSuccess { outcome ->
                 when (outcome) {
                     Outcome.Posted -> {
-                        shared?.file?.delete()
+                        shared.forEach { it.file.delete() }
                         finish(true)
                     }
                     is Outcome.Saved -> {
-                        shared?.file?.delete()
+                        shared.forEach { it.file.delete() }
                         continueInApp(outcome.draftId)
                     }
                     Outcome.NeedsUploadDisclosure -> {
@@ -338,18 +343,23 @@ internal class ShareSheetController(
      * `{"target","text"}`. Otherwise (after the upload disclosure, for a file): upload, then seal the text and link
      * as a pending draft — nothing is posted.
      */
-    private suspend fun post(target: ShareTarget, message: String, shared: SharedFile?): Result<Outcome> {
+    private suspend fun post(target: ShareTarget, message: String, shared: List<SharedFile>): Result<Outcome> {
         val gate = external.check(target.networkId, target.buffer)
         var draftAccount: E2eeExternalAccount? = null
         if (gate is E2eeExternalGate.ContinueInApp) {
             Log.i(TAG, "share continues in the app (${gate.reason})")
             draftAccount = gate.account ?: return Result.failure(IllegalStateException("Open IRC Fiber and sign in first."))
-            if (shared != null && !uploadDisclosed) return Result.success(Outcome.NeedsUploadDisclosure)
+            if (shared.isNotEmpty() && !uploadDisclosed) return Result.success(Outcome.NeedsUploadDisclosure)
         }
         var text = message
-        if (shared != null) {
-            val upload = media.upload(shared.file, shared.name, shared.mime, target.networkId, target.buffer)
-                .getOrElse { return Result.failure(it) }
+        val ids = ArrayList<String>()
+        for (file in shared) {
+            val upload = media.upload(file.file, file.name, file.mime, target.networkId, target.buffer)
+                .getOrElse { error ->
+                    ids.forEach { media.deleteUpload(it) }
+                    return Result.failure(error)
+                }
+            ids += upload.id
             text = UploadFile.message(text, upload.url)
         }
         if (gate is E2eeExternalGate.Plaintext) {
@@ -382,7 +392,7 @@ internal fun ShareSheet(share: ShareSheetController) {
     val query = share.query
     val rows = remember(targets, query) { ShareForm.filter(targets, query) }
     val sending = share.sending
-    val canPost = ShareForm.canPost(share.selected, share.file != null, share.message, share.loading, sending)
+    val canPost = share.fileError == null && ShareForm.canPost(share.selected, share.files.isNotEmpty(), share.message, share.loading, sending)
 
     Column(Modifier.fillMaxSize().background(colors.groupedBackground).navigationBarsPadding()) {
         NavBar(
@@ -419,7 +429,7 @@ internal fun ShareSheet(share: ShareSheetController) {
                 maxLines = 5,
                 enabled = !sending,
             )
-            val file = share.file
+            val file = share.files.firstOrNull()
             val thumbnail = file?.thumbnail
             when {
                 share.loading -> Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {
@@ -431,6 +441,14 @@ internal fun ShareSheet(share: ShareSheetController) {
                     modifier = Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)),
                     contentScale = ContentScale.Crop,
                 )
+            }
+        }
+        if (share.files.isNotEmpty()) {
+            androidx.compose.foundation.lazy.LazyRow {
+                items(share.files.size) { index ->
+                    val file = share.files[index]
+                    TextButton(onClick = { share.remove(file) }, enabled = !sending) { Text("Remove ${file.name}") }
+                }
             }
         }
         share.fileError?.let {

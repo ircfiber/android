@@ -81,11 +81,12 @@ fun ArtCanvas(
     cellHeight: Dp,
     blockColumns: Int,
     modifier: Modifier = Modifier,
+    font: FontFamily = FontFamily.Monospace,
 ) {
     val measurer = rememberTextMeasurer(cacheSize = 64)
     // Monospace advance width in px per sp of font size ("M" at 100sp / 100).
-    val advancePerSp = remember(measurer) {
-        measurer.measure("M", TextStyle(fontFamily = FontFamily.Monospace, fontSize = 100.sp)).size.width / 100f
+    val advancePerSp = remember(measurer, font) {
+        measurer.measure("M", TextStyle(fontFamily = font, fontSize = 100.sp)).size.width / 100f
     }
     Canvas(
         modifier
@@ -95,7 +96,7 @@ fun ArtCanvas(
         val cw = cellWidth.toPx()
         val h = size.height
         val fontSize = (cw / advancePerSp).sp
-        val regular = TextStyle(fontFamily = FontFamily.Monospace, fontSize = fontSize)
+        val regular = TextStyle(fontFamily = font, fontSize = fontSize)
         val bold = regular.copy(fontWeight = FontWeight.Bold)
 
         for ((i, g) in row.glyphs.withIndex()) {

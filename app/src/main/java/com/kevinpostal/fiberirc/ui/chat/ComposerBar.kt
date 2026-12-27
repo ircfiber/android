@@ -107,13 +107,33 @@ object ComposerSend {
     /** Swift `Character.isNewline` separators (`split(whereSeparator: \.isNewline)`), CRLF as one. */
     private val newline = Regex("\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]")
 
+    fun isMultiline(text: String): Boolean = newline.containsMatchIn(text)
+
+    fun hasCommandLine(text: String): Boolean = newline.splitToSequence(text).any(::isCommand)
+
     /** A slash command (`//text` is text with its first `/` dropped by the client). */
     fun isCommand(plain: String): Boolean = plain.startsWith("/") && !plain.startsWith("//")
+
+    fun styleable(plain: String) = !isCommand(plain) || plain.startsWith("/me ", ignoreCase = true)
 
     /** The text to send for [plain], or "" when nothing should be sent. */
     fun outgoingText(plain: String, style: ComposeStyle, convertEmoji: Boolean): String {
         if (plain.isEmpty()) return ""
-        var text = if (!isCommand(plain) && style.isActive()) ComposeStylePipeline.render(plain, style) else plain
+        var text = when {
+            !style.isActive() -> plain
+            plain.startsWith("/me ", ignoreCase = true) -> {
+                val body = ComposeStylePipeline.render(plain.drop(4), style, wrapLongLines = false)
+                return lines(body).joinToString("\n") { "/me $it" }
+            }
+            !isCommand(plain) -> {
+                val literal = if ("//" in plain) lines(plain).joinToString("\n") { it.removePrefix("/") } else plain
+                val rendered = ComposeStylePipeline.render(literal, style, wrapLongLines = false)
+                // A banner row beginning with a slash must never be parsed as a command.
+                if ('/' in rendered) lines(rendered).joinToString("\n") { if (it.startsWith('/')) "/$it" else it }
+                else rendered
+            }
+            else -> plain
+        }
         if (text.isEmpty()) return ""
         if (convertEmoji && !text.startsWith("/")) text = EmojiCodes.replaceColons(text)
         return text
@@ -182,7 +202,7 @@ data class ReplyTarget(val nick: String, val excerpt: String)
  * toolbar ([ComposerSpelling]).
  *
  * Sending (Return, the keyboard's Send action, hardware Enter, or the Send button) with text in the field:
- * [interceptSend] gets the plain text first (`/paste`, the snippet offer, `/list` — return true to take over; the
+ * [interceptSend] gets both the plain and rendered text (`/paste`, the snippet offer, `/list` — return true to take over; the
  * screen then clears the field itself); otherwise the field is cleared, [onSend] is called once per outgoing line
  * (see [ComposerSend]), then [afterSend] with the plain text and whether [style] was applied (so the screen can apply
  * "Clear Formatting After Sending", scroll to bottom, donate the shortcut). Shift+Enter inserts a newline.
@@ -217,10 +237,15 @@ fun ComposerBar(
     fieldOverlay: (@Composable () -> Unit)? = null,
     typingText: String = "",
     replyTarget: ReplyTarget? = null,
+    onCancelReply: (() -> Unit)? = null,
+    onJumpToReply: (() -> Unit)? = null,
+    onReverseTab: (() -> Unit)? = null,
+    onEscape: () -> Boolean = { false },
+    onHistory: (backwards: Boolean, edit: Boolean) -> Boolean = { _, _ -> false },
     convertEmoji: Boolean = true,
     autoCapitalization: Boolean = true,
     chatFontScale: Double = 1.0,
-    interceptSend: (plain: String) -> Boolean = { false },
+    interceptSend: (plain: String, rendered: String) -> Boolean = { _, _ -> false },
     afterSend: (plain: String, wasStyled: Boolean) -> Unit = { _, _ -> },
     /** The buffer's encryption lock control, after the field (encrypted networks only). */
     lockControl: (@Composable () -> Unit)? = null,
@@ -232,13 +257,13 @@ fun ComposerBar(
 
     fun send() {
         val plain = value.text
-        if (plain.isEmpty()) return
+        if (plain.isBlank() || value.composition != null) return
         val text = ComposerSend.outgoingText(plain, style, convertEmoji)
         if (text.isEmpty()) return
-        if (interceptSend(plain)) return
+        if (interceptSend(plain, text)) return
         onValueChange(TextFieldValue())
         ComposerSend.lines(text).forEach(onSend)
-        afterSend(plain, !ComposerSend.isCommand(plain) && style.isActive())
+        afterSend(plain, ComposerSend.styleable(plain) && style.isActive())
     }
 
     // Theme.chatFont: 15pt body, scaled by the device's chat text size and rounded.
@@ -262,11 +287,12 @@ fun ComposerBar(
     }
 
     Column(modifier.fillMaxWidth().padding(bottom = Grid.gutter)) {
+        com.kevinpostal.fiberirc.ui.media.PlaybackChip()
         if (showSuggestions && suggestions.isNotEmpty()) {
             CompletionStrip(suggestions, selectedSuggestion, onPickSuggestion, TextStyle(fontSize = 15.sp))
         }
         if (typingText.isNotEmpty()) TypingChip(typingText, Modifier.padding(start = Grid.section, end = Grid.section, top = Grid.unit))
-        replyTarget?.let { ReplyBar(it, Modifier.padding(start = Grid.section, end = Grid.section, top = Grid.unit)) }
+        replyTarget?.let { ReplyBar(it, Modifier.padding(start = Grid.section, end = Grid.section, top = Grid.unit), onCancelReply, onJumpToReply) }
         encryptionBanner?.invoke()
         Row(
             Modifier
@@ -342,12 +368,14 @@ fun ComposerBar(
                                     }
                                     true
                                 }
+                                Key.Escape -> e.type == KeyEventType.KeyDown && value.composition == null && onEscape()
+                                Key.DirectionUp, Key.DirectionDown -> e.type == KeyEventType.KeyDown && value.composition == null &&
+                                    !e.isAltPressed && !e.isShiftPressed && onHistory(e.key == Key.DirectionUp, e.isCtrlPressed || e.isMetaPressed)
                                 Key.Tab -> {
-                                    val plainTab = !e.isShiftPressed && !e.isCtrlPressed && !e.isAltPressed && !e.isMetaPressed
-                                    val completable = suggestions.isNotEmpty() ||
-                                        Completion.word(value.text, value.selection.start) != null
-                                    if (!plainTab || !completable) return@onPreviewKeyEvent false
-                                    if (e.type == KeyEventType.KeyDown) onTabCycle()
+                                    if (e.isCtrlPressed || e.isAltPressed || e.isMetaPressed || value.composition != null ||
+                                        !value.selection.collapsed) return@onPreviewKeyEvent false
+                                    val cycle = if (e.isShiftPressed) onReverseTab ?: return@onPreviewKeyEvent false else onTabCycle
+                                    if (e.type == KeyEventType.KeyDown) cycle()
                                     true
                                 }
                                 else -> {
@@ -464,7 +492,7 @@ private fun typingRise(phase: Float): Float = when {
 
 /** "Replying to nick: excerpt" above a thread's composer (iOS `ReplyBar`). Every send there answers it, so it has no ✕. */
 @Composable
-private fun ReplyBar(target: ReplyTarget, modifier: Modifier) {
+private fun ReplyBar(target: ReplyTarget, modifier: Modifier, cancel: (() -> Unit)?, jump: (() -> Unit)?) {
     val c = LocalFiberIrcColors.current
     Row(
         modifier.height(28.dp).glass(RoundedCornerShape(12.dp), elevation = 4.dp).padding(end = Grid.margin).testTag("replyBar"),
@@ -479,11 +507,13 @@ private fun ReplyBar(target: ReplyTarget, modifier: Modifier) {
                 append(": ")
                 append(target.excerpt)
             },
+            modifier = Modifier.weight(1f).then(if (jump != null) Modifier.clickable(onClick = jump) else Modifier),
             style = MaterialTheme.typography.labelMedium,
             color = c.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (cancel != null) Text("Cancel reply", Modifier.clickable(onClick = cancel), color = c.link)
     }
 }
 

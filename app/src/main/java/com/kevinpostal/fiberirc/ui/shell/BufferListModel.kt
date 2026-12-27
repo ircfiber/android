@@ -74,7 +74,7 @@ object BufferListModel {
             if (c.networkId in collapsed) continue
             fun isArchived(b: IrcBuffer) = c.networkId.isNotEmpty() && "${c.networkId}:${b.name}".lowercase() in archivedKeys
             val listed = sorted(c.buffers.filter { it.kind != IrcBufferKind.SERVER })
-            val open = listed.filterNot(::isArchived)
+            val open = listed.filterNot(::isArchived).sortedBy { if (it.kind == IrcBufferKind.QUERY) 2 else if (it.joined) 0 else 1 }
             val hidden = listed.filter(::isArchived)
             open.mapTo(rows) { BufferRow.Buffer(i, it) }
             if (hidden.isNotEmpty()) {

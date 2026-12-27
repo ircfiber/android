@@ -61,7 +61,12 @@ class UserActionsTest {
         ConnectionSettings(nick = "me", realName = "", autoJoinChannels = ""),
         t, StillPath, Foreground, UnconfinedTestDispatcher(), encryption = IrcEncryptionConfig.Plaintext,
     )
-    private val channel = IrcBuffer("#chan", IrcBufferKind.CHANNEL)
+    private val channel = run {
+        client.connect()
+        t.feed(":s 001 me :hi")
+        t.feed(":me!u@h JOIN #chan")
+        client.buffer("#chan")!!
+    }
 
     @After
     fun tearDown() = client.dispose()
@@ -99,15 +104,21 @@ class UserActionsTest {
     @Test
     fun rankGatesOpVoiceKickBan() {
         channel.setMembers(listOf(IrcMember("me", "%"), bob))
-        assertEquals(
-            listOf("Whois", "Send a Message", "Mention", "Ignore", "Voice", "Kick…", "Ban…", "Copy Hostmask"),
-            titles(bob),
-        )
-        channel.setMembers(listOf(IrcMember("me", "@"), bob.copy(prefixes = "@+")))
-        assertEquals(
-            listOf("Whois", "Send a Message", "Mention", "Ignore", "Deop", "Devoice", "Kick…", "Ban…", "Copy Hostmask"),
-            titles(bob.copy(prefixes = "@+")),
-        )
+        val forbidden = setOf("Op", "Voice", "Kick…", "Ban…", "Halfop")
+        assertEquals(emptySet<String>(), titles(bob).intersect(forbidden))
+        for (prefix in listOf("@", "&", "~")) {
+            val self = IrcMember("me", prefix)
+            val service = bob.copy(nick = "NickServ")
+            channel.setMembers(listOf(self, bob, service))
+            assertEquals(forbidden, titles(bob).intersect(forbidden))
+            assertEquals(emptySet<String>(), titles(self).intersect(forbidden))
+            assertEquals(emptySet<String>(), titles(service).intersect(forbidden))
+        }
+        val op = actions(bob).first { it.title == "Op" }
+        channel.setMembers(listOf(IrcMember("me", "%"), bob))
+        t.sent.clear()
+        op.onClick()
+        assertEquals(emptyList<String>(), t.sent)
     }
 
     @Test
@@ -124,8 +135,6 @@ class UserActionsTest {
 
     @Test
     fun banOffersTheHostMaskAndOpSendsMode() {
-        client.connect()
-        t.feed(":s 001 me :hi")
         channel.setMembers(listOf(IrcMember("me", "@"), bob))
         var mask: String? = null
         val rows = userActions(bob, channel, client, false, {}, null, null, {}, {}, {}, {}, { mask = it }, {})

@@ -69,7 +69,7 @@ private fun account(title: String, get: (DisplayPrefs) -> Boolean, set: (Display
     DisplayRow.Account(AccountToggle(title, get, set))
 
 private val messageLayoutRows: List<DisplayRow> = listOf(
-    device("Nicknames on Separate Line", { it.nicknamesOnSeparateLine }) { s, v -> s.copy(nicknamesOnSeparateLine = v) },
+    device("Group consecutive messages", { it.groupMessages }) { s, v -> s.copy(groupMessages = v) },
     device("Show Real Names", { it.showRealNames }) { s, v -> s.copy(showRealNames = v) },
     device("Right Hand Side Timestamps", { it.timestampsOnRight }) { s, v -> s.copy(timestampsOnRight = v) },
     account("Show Avatars", { it.showUserIcons }) { p, v -> p.copy(showUserIcons = v) },
@@ -91,9 +91,16 @@ private val chatEmbedRows: List<DisplayRow> = listOf(
     device("Show Joins, Parts, Quits", { it.showJoinPartDefault }) { s, v -> s.copy(showJoinPartDefault = v) },
     device("Collapse Joins, Parts, Quits", { it.collapseJoinPart }) { s, v -> s.copy(collapseJoinPart = v) },
     device("Embed Uploaded Files", { it.embedUploads }) { s, v -> s.copy(embedUploads = v) },
-    device("Embed External Media", { it.embedExternalMedia }) { s, v -> s.copy(embedExternalMedia = v) },
+    device("Inline images", { it.embedExternalMedia }) { s, v -> s.copy(embedExternalMedia = v) },
+    device("Inline videos", { it.embedVideos }) { s, v -> s.copy(embedVideos = v) },
+    device("Autoplay new videos muted", { it.autoplayMedia }) { s, v -> s.copy(autoplayMedia = v) },
+    device("Inline X posts", { it.inlineTweets }) { s, v -> s.copy(inlineTweets = v) },
+    device("Inline pastes", { it.embedPastes }) { s, v -> s.copy(embedPastes = v) },
+    device("Remove trackers from sent URLs", { it.removeTrackers }) { s, v -> s.copy(removeTrackers = v) },
+    device("Hide unfamiliar image previews until tapped", { it.blurExternal }) { s, v -> s.copy(blurExternal = v) },
     device("Embed Using Mobile Data", { it.embedOnCellular }) { s, v -> s.copy(embedOnCellular = v) },
     device("Share Typing Status", { it.shareTyping }) { s, v -> s.copy(shareTyping = v) },
+    device("Show Typing Status", { it.showTyping }) { s, v -> s.copy(showTyping = v) },
     device("Show Deleted Messages", { it.showDeletedMessages }) { s, v -> s.copy(showDeletedMessages = v) },
     device("Clear Colours After Sending", { it.clearFormattingAfterSending }) { s, v -> s.copy(clearFormattingAfterSending = v) },
 )
@@ -147,8 +154,7 @@ private fun Appearance.icon(): ImageVector = when (this) {
 /** "110%". */
 internal fun percent(scale: Double): String = "${(scale * 100).roundToInt()}%"
 
-/** Snaps a slider value (percent) to 10 % steps, as a scale (`fontScaleChanged`). */
-internal fun snapFontScale(percentValue: Float): Double = ((percentValue / 10f).roundToInt() * 10) / 100.0
+internal fun snapFontScale(percentValue: Float): Double = ((percentValue.coerceIn(80f, 140f) / 5f).roundToInt() * 5) / 100.0
 
 /**
  * Settings → Display (ports `DisplaySettingsViewController`), in IRCCloud's sections: this device's appearance,
@@ -163,13 +169,20 @@ fun DisplaySettingsScreen(
     accountSettings: AccountSettingsStore,
     deviceSettings: DeviceSettingsStore,
     onBack: () -> Unit,
+    startSection: String? = null,
 ) {
     val c = LocalFiberIrcColors.current
     val scope = rememberCoroutineScope()
     val alerts = rememberAlertState()
     val appearance by displaySettings.appearance.collectAsStateWithLifecycle()
     val prefs by accountSettings.display.collectAsStateWithLifecycle()
+    val language by accountSettings.language.collectAsStateWithLifecycle()
+    var undoSize by remember { mutableStateOf<Pair<TextSizePreset, Int>?>(null) }
+    LaunchedEffect(undoSize) {
+        if (undoSize != null) { kotlinx.coroutines.delay(4000); undoSize = null }
+    }
     val memberPrefixes by accountSettings.showMemberPrefixes.collectAsStateWithLifecycle()
+    val tooltips by accountSettings.sidebarTooltips.collectAsStateWithLifecycle()
     val device by deviceSettings.settings.collectAsStateWithLifecycle()
 
     fun save(change: suspend () -> Unit) {
@@ -210,10 +223,32 @@ fun DisplaySettingsScreen(
         }
     }
 
-    SettingsScaffold(title = "Display", onBack = onBack) {
+    var defaults by remember { mutableStateOf<Confirmation?>(null) }
+    ConfirmDialog(defaults) { defaults = null }
+    val appearanceLabel = appLabel("Appearance")
+    val languageLabel = appLabel("Language")
+    val textSizeLabel = appLabel("Text Size")
+    val sections = buildList {
+        add("Seasonal cards"); add(appearanceLabel); add(languageLabel); add("Message layout"); add("Messages"); add("Chat & embeds")
+        if (accountSettings.clientProfile != null) add("Typing & presence")
+        if (accountSettings.scrollback != null) add("Local history")
+        add("Device"); add(textSizeLabel); add("Photo sharing")
+    }
+    val start = when (startSection) {
+        "Appearance" -> appearanceLabel; "Language" -> languageLabel; "Text size" -> textSizeLabel; else -> startSection
+    }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState(sections.indexOf(start.orEmpty()).coerceAtLeast(0))
+    SettingsScaffold(title = appLabel("Display"), onBack = onBack, listState = listState, below = {
+        PopUpRow("On this page", sections, sections[listState.firstVisibleItemIndex.coerceAtMost(sections.lastIndex)], { it }) { name ->
+            scope.launch { listState.scrollToItem(sections.indexOf(name)) }
+        }
+    }) {
+        settingsSection(key = "holidayThemes", header = "Seasonal cards", rows = listOf({
+            SettingsSwitchRow("Holiday themes", device.showHolidayThemes) { next -> deviceSettings.update { it.copy(showHolidayThemes = next) } }
+        }))
         settingsSection(
             key = "appearance",
-            header = "Appearance",
+            header = appearanceLabel,
             footer = "This device only.",
             rows = Appearance.entries.map { option ->
                 {
@@ -221,11 +256,23 @@ fun DisplaySettingsScreen(
                     SettingsRow(
                         option.title(),
                         leading = { Icon(option.icon(), contentDescription = null, tint = c.link) },
-                        onClick = { displaySettings.setAppearance(option) },
+                        onClick = { accountSettings.clientProfile?.changeTheme(option) ?: displaySettings.setAppearance(option) },
                         trailing = if (selected) ({ Icon(Icons.Filled.Check, contentDescription = "Selected", tint = c.accent) }) else null,
                     )
                 }
             },
+        )
+        settingsSection(key = "language", header = languageLabel, rows = listOf({
+            PopUpRow(appLabel("Display language"), AccountSettingsStore.languages.keys.toList(), language,
+                { AccountSettingsStore.languages.getValue(it) }) { code -> save { accountSettings.changeLanguage(code) } }
+        }), footer = "Account setting. Automatic follows your device. Untranslated text stays in English.")
+        settingsSection(
+            key = "layoutStyle", rows = listOf({
+                PopUpRow("Message layout", listOf("compact", "comfortable", "separate", "inline"), device.messageLayout,
+                    { it.replaceFirstChar(Char::uppercase) }) { next ->
+                    deviceSettings.update { it.copy(messageLayout = next, nicknamesOnSeparateLine = next != "inline") }
+                }
+            }),
         )
         settingsSection(
             key = "messageLayout",
@@ -236,9 +283,53 @@ fun DisplaySettingsScreen(
         settingsSection(
             key = "chatEmbeds",
             header = "Chat & Embeds",
-            footer = "This device only. A channel or conversation with its own setting keeps it.",
+            footer = "Per-chat settings take precedence. Unfamiliar image previews stay unloaded until you reveal them. Android doesn’t collect web usage analytics. Release builds can report crashes separately.",
             rows = chatEmbedRows.map { r -> { row(r) } },
         )
+        accountSettings.clientProfile?.let { profile ->
+            item(key = "deviceProfile") {
+                val failed by profile.failed.collectAsStateWithLifecycle()
+                androidx.compose.foundation.layout.Column {
+                    SettingsSwitchRow("Sidebar tooltips", tooltips) { on -> save { accountSettings.setSidebarTooltips(on) } }
+                    SettingsSwitchRow("Mark away when inactive", device.markAwayWhenInactive) { enabled ->
+                        deviceSettings.update { it.copy(markAwayWhenInactive = enabled) }
+                    }
+                    if (device.markAwayWhenInactive) PopUpRow("Away after", listOf(5, 15, 30, 60), device.awayAfterMinutes,
+                        { "$it minutes" }) { minutes -> deviceSettings.update { it.copy(awayAfterMinutes = minutes) } }
+                    PopUpRow("Link preview size", listOf("small", "medium", "large"), device.previewSize,
+                        { it.replaceFirstChar(Char::uppercase) }) { next -> deviceSettings.update { it.copy(previewSize = next) } }
+                    if (failed) SettingsRow("Device settings not saved · Retry", onClick = profile::retry)
+                    SettingsRow("Use as defaults for new devices", onClick = {
+                        defaults = Confirmation("Use as defaults for new devices?", "New devices will start with this profile. Other existing devices won’t change.", "Save defaults") {
+                            save { accountSettings.saveDefaults(); alerts.show("Defaults saved", "New devices will start with this profile.") }
+                        }
+                    })
+                }
+            }
+        }
+        accountSettings.scrollback?.let { store ->
+            item(key = "historyPrivacy") {
+                val consent by store.consent.collectAsStateWithLifecycle()
+                if (consent.owner.isNotBlank()) {
+                    androidx.compose.foundation.layout.Column {
+                        SettingsSwitchRow("Keep recent scrollback on this device", consent.recent) { value ->
+                            save { store.change(value, consent.warm) }
+                        }
+                        Text("Encrypted for up to 24 hours. Saved history is checked with the server before display.")
+                        if (consent.mode != "off" || consent.warm) {
+                            SettingsSwitchRow("Preload channel history on this device", consent.warm) { value ->
+                                save { store.change(consent.recent, value) }
+                            }
+                            Text(if (consent.mode == "shadow") "Preload is being evaluated. No messages are downloaded."
+                                else "While the app is active, joined channels are prepared in the background, pinned first.")
+                        }
+                        consent.error?.let { problem ->
+                            SettingsRow(problem, onClick = { save { store.change(false, false) } })
+                        }
+                    }
+                }
+            }
+        }
         settingsSection(
             key = "device",
             header = "Device",
@@ -247,12 +338,12 @@ fun DisplaySettingsScreen(
         )
         settingsSection(
             key = "fontSize",
-            header = "Font Size",
+            header = textSizeLabel,
             footer = "Chat text on this device, on top of the system font size (Settings → Display → Font size).",
             rows = listOf(
                 {
                     PopUpRow(
-                        title = "Text Size",
+                        title = appLabel("Text Size"),
                         options = TextSizePreset.entries,
                         selected = device.textSize,
                         label = {
@@ -264,9 +355,27 @@ fun DisplaySettingsScreen(
                                 TextSizePreset.XXL -> "Extra Extra Large"
                             }
                         },
-                    ) { size -> deviceSettings.update { it.copy(textSize = size) } }
+                    ) { size ->
+                        undoSize = device.textSize to prefs.chatScalePct
+                        deviceSettings.update { it.copy(textSize = size) }
+                    }
                 },
-                { FontScaleSlider(prefs.chatFontScale) { s -> save { accountSettings.updateDisplay { it.copy(chatScalePct = (s * 100).roundToInt()) } } } },
+                { FontScaleSlider(prefs.chatFontScale) { s ->
+                    undoSize = device.textSize to prefs.chatScalePct
+                    save { accountSettings.updateDisplay { it.copy(chatScalePct = (s * 100).roundToInt()) } }
+                } },
+                {
+                    val undo = undoSize
+                    SettingsRow(if (undo != null) appLabel("Undo") else appLabel("Reset text size"), onClick = {
+                        undoSize = if (undo == null) device.textSize to prefs.chatScalePct else null
+                        val size = undo?.first ?: TextSizePreset.M
+                        val scale = undo?.second ?: 100
+                        save {
+                            accountSettings.updateDisplay { it.copy(chatScalePct = scale) }
+                            deviceSettings.update { it.copy(textSize = size) }
+                        }
+                    })
+                },
                 {
                     androidx.compose.foundation.layout.Row(
                         Modifier.fillMaxWidth().padding(horizontal = Grid.margin, vertical = Grid.gutter),
@@ -326,7 +435,7 @@ private fun FontScaleSlider(scale: Double, onCommit: (Double) -> Unit) {
                 if (pending != scale) onCommit(pending)
             },
             valueRange = range.first.toFloat()..range.last.toFloat(),
-            steps = 5,
+            steps = 11,
             modifier = Modifier.weight(1f).padding(horizontal = Grid.gutter),
         )
         Icon(Icons.Filled.TextIncrease, contentDescription = null, tint = c.textSecondary)

@@ -207,6 +207,9 @@ class IrcSessionManager(
         for (c in _clients.value) {
             val info = infos.firstOrNull { it.id == c.settings.networkId } ?: continue
             c.upstreamCaps = info.caps?.toSet() ?: emptySet()
+            c.services = info.services
+            c.upstreamConnected = info.connected == true
+            c.connectionEpoch = info.connectedAtMs ?: 0L
         }
         e2ee?.contextChanged()
         bump()

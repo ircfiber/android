@@ -128,6 +128,20 @@ class CallCenter(
         }
     }
 
+    internal suspend fun available(network: String, nick: String): Boolean {
+        val id = accountId ?: return false
+        val result = calls.callAvailability(listOf(ContactRef(network, nick)))
+        return accountId == id && result.available.any { it.networkId == network && it.nick.equals(nick, true) }
+    }
+    internal fun contactAction(network: String, nick: String, cancelId: String?) {
+        val id = accountId ?: return
+        scope.launch {
+            if (accountId != id) return@launch
+            if (cancelId != null) {
+                if (_outgoing.value?.id == cancelId) cancel(cancelId)
+            } else if (_active.value == null && _outgoing.value == null && _incoming.value == null) start(network, nick)
+        }
+    }
     /** Dials `nick` on `networkId`: ringback until answered, ended or failed. */
     suspend fun start(networkId: String, nick: String) {
         _lastError.value = null
@@ -316,8 +330,10 @@ class CallCenter(
 
     /** Rebuilds ringing/active state from the server and upserts recent (socket open, foreground, push). */
     suspend fun reconcile() {
-        val list = calls.calls(20)
-        for (call in list) upsertRecent(call)
+        val account = accountId
+        val list = calls.calls(MAX_RECENT_CALLS)
+        if (account != accountId) return
+        _recent.update { old -> (list + old).distinctBy { it.id }.sortedByDescending { it.createdAt }.take(MAX_RECENT_CALLS) }
         _incoming.value = list.firstOrNull { it.state == CallState.RINGING && it.direction == CallDirection.INCOMING }
         _outgoing.value = list.firstOrNull { it.state == CallState.RINGING && it.direction == CallDirection.OUTGOING }
         val active = list.firstOrNull { it.state == CallState.ACTIVE }

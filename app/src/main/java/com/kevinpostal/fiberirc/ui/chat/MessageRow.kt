@@ -16,6 +16,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -221,6 +223,8 @@ class ChatRowCallbacks(
     val onLongPress: (line: IrcLine, url: String?, preview: Boolean) -> Unit = { _, _, _ -> },
     /** Tap on a collapsed membership/MOTD row: toggle [groupId] in [ChatRowsInput.expanded]. */
     val onToggleGroup: (groupId: String) -> Unit = {},
+    val onNickname: (IrcLine, String) -> Unit = { _, _ -> },
+    val onRetry: ((IrcLine) -> Boolean)? = null,
 )
 
 /** A line's band, shared by its inline media rows (iOS `MessageCell.band(for:style:)`). */
@@ -305,7 +309,25 @@ fun LetterAvatar(
 }
 
 /** Link spans in a row's body: [ChatLink] at UTF-16 [start]..<[end] of the body text. */
-private class BodyLink(val start: Int, val end: Int, val link: ChatLink)
+private class BodyLink(val start: Int, val end: Int, val link: ChatLink? = null, val nick: String? = null,
+                       val delivery: String? = null) {
+    val label get() = when (link) {
+        is ChatLink.Url -> "Open ${link.url}"
+        is ChatLink.Channel -> "Open ${link.name}"
+        null -> delivery ?: nick?.let { "Open $it" }
+    }
+}
+
+private val nickToken = Regex("""(?<![\p{L}\p{N}_@])@?([\p{L}_\[\]\\`^{}|~][\p{L}\p{N}_\[\]\\`^{}|~-]*)""")
+
+/** UTF-16, as in web previewText, without breaking a surrogate pair at the cutoff. */
+internal fun previewEnd(text: String): Int {
+    var end = minOf(2000, text.length)
+    var breaks = 0
+    for (i in 0 until end) if (text[i] == '\n' && ++breaks == 20) { end = i; break }
+    if (end == text.length || IrcFormatting.isBlockArt(text) || "\u001b[" in text) return text.length
+    return if (end > 0 && text[end - 1].isHighSurrogate()) end - 1 else end
+}
 
 /** The built body: annotated text, its plain reading, and the tappable links in it. */
 private class RowBody(val text: AnnotatedString, val plain: String, val links: List<BodyLink>)
@@ -339,7 +361,7 @@ private fun BodyBuilder.appendSender(sender: String, suffix: String, member: Irc
     append(sender + suffix, SpanStyle(color = style.nickColor(sender), fontWeight = FontWeight.SemiBold, fontSize = boldSize))
 }
 
-private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, emojiSize: TextUnit?): RowBody {
+private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, emojiSize: TextUnit?, expanded: Boolean): RowBody {
     val c = style.colors
     val prefs = style.display
     val sender = line.sender ?: ""
@@ -361,7 +383,9 @@ private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, em
             s.append(placeholder, SpanStyle(color = c.textTertiary, fontStyle = FontStyle.Italic, fontSize = regularSize))
             return
         }
-        val formatted = IrcFormatting.toAnnotatedString(line.text, color, c.background, prefs.formatColors) {
+        val end = previewEnd(line.text)
+        val visible = if (expanded || end == line.text.length) line.text else line.text.substring(0, end)
+        val formatted = IrcFormatting.toAnnotatedString(visible, color, c.background, prefs.formatColors) {
             legible(it, c.dark)
         }
         val start = s.length
@@ -375,6 +399,23 @@ private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, em
             val b = start + found.range.last + 1
             s.b.addStyle(SpanStyle(color = c.link), a, b)
             links += BodyLink(a, b, found.link)
+        }
+        if (style.members.isNotEmpty()) {
+            val ordinaryLinks = links.size
+            var index = 0
+            for (match in nickToken.findAll(formatted.text)) {
+                val a = start + match.range.first
+                val b = start + match.range.last + 1
+                while (index < ordinaryLinks && links[index].end <= a) index++
+                if (index < ordinaryLinks && links[index].start < b) continue
+                val m = style.members[match.groupValues[1].lowercase()] ?: continue
+                links += BodyLink(a, b, nick = m.nick)
+            }
+        }
+        if (end < line.text.length) {
+            val a = s.length
+            s.append(if (expanded) "  Show less" else "… Show more", SpanStyle(color = c.link, fontWeight = FontWeight.SemiBold))
+            links += BodyLink(a, s.length)
         }
     }
 
@@ -419,13 +460,16 @@ private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, em
     if (chat && !line.redacted) {
         EncryptedRowText.status(line)?.let { status ->
             val failed = line.send is IrcSendState.Failed || line.send is IrcSendState.Uncertain
+            val start = s.length
+            val action = if (line.send is IrcSendState.Failed && line.e2e == null) "Retry" else "Options"
             s.append(
-                " $status",
+                if (failed) " $status · $action" else " $status",
                 SpanStyle(
                     color = if (failed) c.error else c.textTertiary,
                     fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal, fontSize = 12.sp,
                 ),
             )
+            if (failed) links += BodyLink(start, s.length, delivery = action)
         }
     }
     return RowBody(s.b.toAnnotatedString(), plain, links)
@@ -475,7 +519,8 @@ fun MessageRow(
     } else {
         null
     }
-    val body = remember(line, style, member, emojiSize) { buildBody(line, style, member, emojiSize) }
+    var expanded by remember(line.id, line.text) { mutableStateOf(false) }
+    val body = remember(line, style, member, emojiSize, expanded) { buildBody(line, style, member, emojiSize, expanded) }
 
     // Author line: a header's nick, then its real name (Show Real Names) when it says something the nick doesn't.
     val showsAuthor = header && sender.isNotEmpty()
@@ -524,6 +569,18 @@ fun MessageRow(
     val currentCallbacks by rememberUpdatedState(callbacks)
     val currentLine by rememberUpdatedState(line)
     val currentBody by rememberUpdatedState(body)
+    val activate by rememberUpdatedState<(BodyLink) -> Unit> { span ->
+        when {
+            span.link != null -> callbacks.onLink(span.link)
+            span.nick != null -> callbacks.onNickname(line, span.nick)
+            span.delivery != null -> {
+                if (line.send !is IrcSendState.Failed || line.e2e != null || callbacks.onRetry?.invoke(line) != true) {
+                    callbacks.onLongPress(line, null, false)
+                }
+            }
+            else -> expanded = !expanded
+        }
+    }
     val tapSlop = with(density) { 4.dp.toPx() }
 
     val label = buildString {
@@ -540,7 +597,7 @@ fun MessageRow(
                 if (band.mentioned) drawRect(c.accent, size = Size(Grid.unit.toPx(), size.height))
             }
             .pointerInput(Unit) {
-                fun linkAt(pos: Offset): ChatLink? {
+                fun linkAt(pos: Offset): BodyLink? {
                     val layout = hit.layout ?: return null
                     val local = pos - hit.origin
                     if (local.x < -tapSlop || local.y < -tapSlop) return null
@@ -549,13 +606,13 @@ fun MessageRow(
                     val found = links.firstOrNull { offset >= it.start && offset < it.end } ?: return null
                     val box = layout.getBoundingBox(offset.coerceAtMost(layout.layoutInput.text.length - 1))
                     val near = Rect(box.left - tapSlop, box.top - tapSlop, box.right + tapSlop, box.bottom + tapSlop)
-                    return if (near.contains(local) || box.contains(local)) found.link else {
+                    return if (near.contains(local) || box.contains(local)) found else {
                         // Between glyphs of the same link (e.g. its last char's trailing edge): accept within the line.
                         val lineIdx = layout.getLineForOffset(offset)
                         val inLine = local.y >= layout.getLineTop(lineIdx) - tapSlop &&
                             local.y <= layout.getLineBottom(lineIdx) + tapSlop &&
                             local.x <= layout.getLineRight(lineIdx) + tapSlop
-                        if (inLine) found.link else null
+                        if (inLine) found else null
                     }
                 }
                 detectTapGestures(
@@ -567,7 +624,7 @@ fun MessageRow(
                             replyTo != null && padded.contains(pos) -> currentCallbacks.onOpenThread(replyTo)
                             else -> {
                                 val link = linkAt(pos)
-                                if (link != null) currentCallbacks.onLink(link) else currentCallbacks.onTap()
+                                if (link != null) activate(link) else currentCallbacks.onTap()
                             }
                         }
                     },
@@ -579,7 +636,7 @@ fun MessageRow(
                         if (!nick.isNullOrEmpty() && chatKind) currentCallbacks.onReplyToSender(nick)
                     },
                     onLongPress = { pos ->
-                        val url = (linkAt(pos) as? ChatLink.Url)?.url
+                        val url = (linkAt(pos)?.link as? ChatLink.Url)?.url
                         currentCallbacks.onLongPress(currentLine, url, false)
                     },
                 )
@@ -588,11 +645,8 @@ fun MessageRow(
                 contentDescription = label
                 if (prefs.showTimestamps) stateDescription = timeText
                 val actions = body.links.map { bl ->
-                    val name = when (val l = bl.link) {
-                        is ChatLink.Url -> l.url
-                        is ChatLink.Channel -> l.name
-                    }
-                    CustomAccessibilityAction("Open $name") { callbacks.onLink(bl.link); true }
+                    val name = bl.label ?: if (expanded) "Show less" else "Show more"
+                    CustomAccessibilityAction(name) { activate(bl); true }
                 }.toMutableList()
                 line.replyTo?.let { parent ->
                     actions += CustomAccessibilityAction("Open Thread") { callbacks.onOpenThread(parent); true }
@@ -653,8 +707,13 @@ fun MessageRow(
         val avatarP = shownPx?.let { m("avatar", Constraints.fixed(it, it)) }
         val replyP = m("reply", Constraints.fixed(12.dp.roundToPx(), 12.dp.roundToPx()))
 
-        val compact = style.device.compactSpacing
-        val top = (if (header) (if (compact) Grid.unit else Grid.gutter) else (if (compact) 0.dp else Grid.unit)).roundToPx()
+        val compact = style.device.compactSpacing || style.device.messageLayout == "compact"
+        val comfortable = style.device.messageLayout == "comfortable" && !compact
+        val top = when {
+            comfortable -> if (header) Grid.gutter + Grid.unit else Grid.gutter
+            header -> if (compact) Grid.unit else Grid.gutter
+            else -> if (compact) 0.dp else Grid.unit
+        }.roundToPx()
         var y = top
         val authorY = y
         if (authorP != null) y += authorP.height
