@@ -1,6 +1,7 @@
 package com.kevinpostal.fiberirc.data.e2ee
 
 import com.kevinpostal.fiberirc.data.irc.IrcLockDecision
+import com.kevinpostal.fiberirc.data.irc.IrcMember
 import com.kevinpostal.fiberirc.ui.encryption.E2eeOrgSignIn
 import com.kevinpostal.fiberirc.ui.encryption.QrCodes
 import kotlinx.serialization.json.Json
@@ -50,19 +51,63 @@ class E2eeUiModelTest {
 
     @Test
     fun audienceReadersAndChipFollowTheWeb() {
-        val members = listOf("Alice", "bob", "carol", "*", "")
-        assertEquals(listOf("alice", "bob", "carol", "me"), E2eeAudience.readers(members, E2eeAudience.EVERYONE, "Me"))
+        val peers = listOf(ReadyPeer("alice", "alice"), ReadyPeer("bob", "bob"), ReadyPeer("carol", "carol"))
+        fun readers(audience: E2eeAudience) = peers.filter(audience::allows).map { it.account } + "me"
+        assertEquals(listOf("alice", "bob", "carol", "me"), readers(E2eeAudience.READY))
         val except = E2eeAudience(E2eeAudience.Mode.EXCEPT, listOf("bob"))
-        assertEquals(listOf("alice", "carol", "me"), E2eeAudience.readers(members, except, "me"))
-        val only = E2eeAudience(E2eeAudience.Mode.ONLY, listOf("carol", "dave"))
-        assertEquals(listOf("carol", "me"), E2eeAudience.readers(members, only, "me"))
-        assertNull(E2eeAudience.EVERYONE.chip)
+        assertEquals(listOf("alice", "carol", "me"), readers(except))
+        val only = E2eeAudience(E2eeAudience.Mode.ONLY, listOf("site:carol", "dave"))
+        assertEquals(listOf("carol", "me"), readers(only))
+        assertNull(E2eeAudience.READY.chip)
         assertEquals("except bob", except.chip)
         assertEquals("only carol, dave", only.chip)
         assertEquals("only 3", E2eeAudience(E2eeAudience.Mode.ONLY, listOf("a", "b", "c")).chip)
         assertEquals("except 0", E2eeAudience(E2eeAudience.Mode.EXCEPT, emptyList()).chip)
         // Round trip through the runtime's JSON lower-cases accounts.
         assertEquals(E2eeAudience(E2eeAudience.Mode.ONLY, listOf("carol")), E2eeAudience.of(E2eeAudience(E2eeAudience.Mode.ONLY, listOf("Carol")).toJson()))
+    }
+
+    @Test
+    fun automaticExclusionFreezesOnlyProvenSiteReaders() {
+        val members = listOf(IrcMember("A", "", account = "different"), IrcMember("B", ""),
+            IrcMember("B2", ""), IrcMember("offline", "", account = "carol"))
+        val response = Json.parseToJsonElement("""{"mode":"ready","accounts":[],"readyPeers":[
+            {"nick":"a","account":"Alice"},{"nick":"B","account":"bob"},{"nick":"B2","account":"bob"}]}""")
+        val snapshot = requireNotNull(AudienceSnapshot.parse(response, members, "me", "my-account"))
+        assertNull(snapshot.peer(members.last()))
+        assertNull(snapshot.peer(members.first().copy(account = "changed")))
+        val next = snapshot.withAccess(requireNotNull(snapshot.peer(members.first())), false)
+        assertEquals(E2eeAudience(E2eeAudience.Mode.ONLY, listOf("site:bob")), next)
+        assertEquals("only bob", next.chip)
+        assertFalse(next.allows(ReadyPeer("carol", "bob")))
+        assertTrue(next.allows(ReadyPeer("bob", "")))
+    }
+
+    @Test
+    fun legacyIrcSelectionsAreNotSiteAccountsAndUnrelatedEntriesSurvive() {
+        val alice = ReadyPeer("alice", "irc-a")
+        val before = E2eeAudience(E2eeAudience.Mode.EXCEPT, listOf("alice", "irc-a", "site:alice", "site:other"))
+        val snapshot = AudienceSnapshot(before, mapOf("a" to alice))
+        val allowed = snapshot.withAccess(alice, true)
+        assertEquals(listOf("alice", "site:other"), allowed.accounts)
+        assertTrue(allowed.allows(alice))
+        assertFalse(allowed.allows(ReadyPeer("someone", "alice")))
+        assertEquals(listOf("alice", "site:other", "site:alice"),
+            snapshot.copy(audience = allowed).withAccess(alice, false).accounts)
+    }
+
+    @Test
+    fun missingOrUntrustedSnapshotsCannotBeUsedForAnAudienceEdit() {
+        val members = listOf(IrcMember("me", ""), IrcMember("a", ""))
+        fun parse(peers: String) = AudienceSnapshot.parse(
+            Json.parseToJsonElement("""{"mode":"ready","accounts":[],"readyPeers":$peers}"""), members, "me", "self")
+        assertNull(parse("null"))
+        assertNull(parse("""[{"nick":"a","account":"self"}]"""))
+        assertNull(parse("""[{"nick":"departed","account":"alice"}]"""))
+        assertNull(parse("""[{"nick":"a","account":"alice"},{"nick":"A","account":"other"}]"""))
+        assertEquals(E2eeAudience.Mode.ONLY,
+            E2eeAudience.of(Json.parseToJsonElement("""{"mode":"everyone","accounts":["alice"]}""")).mode)
+        assertEquals(Json.parseToJsonElement("""{"mode":"ready","accounts":[]}"""), E2eeAudience.READY.toJson())
     }
 
     @Test

@@ -317,7 +317,7 @@ fun ConversationEncryptionScreen(
         turnOff = false; op("Encryption not changed") { service.setLock(networkId, buffer.name, false) }
     }
     if (audienceOpen) {
-        AudienceSheet(service, api, networkId, buffer, client.nick, revision, onDismiss = { audienceOpen = false; reload++ })
+        AudienceSheet(service, client, buffer, revision, onDismiss = { audienceOpen = false; reload++ })
     }
     if (pasteOpen) {
         PeerKeyDialog(peer = buffer.name, onDismiss = { pasteOpen = false }) { armored ->

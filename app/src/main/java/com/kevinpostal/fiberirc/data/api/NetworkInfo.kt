@@ -56,7 +56,8 @@ data class NetworkServices(
     val pins: Map<String, ServicePin> = emptyMap(),
 ) {
     fun trusted(key: String): ServicePin? = pins[key]?.takeIf {
-        provider != "disabled" && server.isNotBlank() && it.nick.isNotBlank() && it.ident.isNotBlank() && it.host.isNotBlank()
+        (provider == "auto" || provider == "atheme" || provider == "anope" && key != "groupserv") &&
+            server.isNotBlank() && it.nick.isNotBlank() && it.ident.isNotBlank() && it.host.isNotBlank()
     }
 }
 

@@ -226,6 +226,26 @@ import kotlinx.serialization.json.*
     }
 }
 
+@Composable internal fun Panel.NativeMemo() {
+    val group = view.inquiry == Inquiry.groupInfo
+    val change = if (group) Change.memoSendGroup else Change.memoSendOps
+    val to = if (group) data.str("group") else "$channel operators"
+    Text(to)
+    if (group) for (key in listOf("founder", "description", "registered", "channel", "url"))
+        data.str(key).takeIf { it.isNotBlank() }?.let { Text("$key: $it") }
+    if (client.services?.trusted("memoserv") == null) {
+        Text("Approve MemoServ in Settings → Services before sending.")
+    } else if (!view.allows(change)) {
+        Text("Sending to $to is not authorized. Refresh to check again.")
+    } else {
+        Text("Plaintext memo to $to. Everyone in this audience may read it.")
+        val text = serviceInput("Memo")
+        val valid = text == text.trim() && text.none(Char::isISOControl)
+        if (!valid) Text("Remove leading or trailing spaces and control characters.")
+        action("Send memo to $to", change, fields("text" to text), valid && text.isNotBlank())
+    }
+}
+
 internal data class MemoKey(val number: Int, val sender: String, val sentAt: String)
 
 @Composable internal fun Panel.MemoPages(
@@ -298,7 +318,8 @@ internal data class MemoKey(val number: Int, val sender: String, val sentAt: Str
                 Text("New memo · plaintext, no sent archive")
                 androidx.compose.material3.OutlinedTextField(recipient, { recipient = it; known = false; verified = "" }, label = { Text("Nickname, account or channel") }, singleLine = true)
                 val room = recipient.startsWith('#') || recipient.startsWith('&')
-                if (!room && recipient.isNotBlank()) {
+                if (recipient.startsWith('!')) Text("Open a GroupServ entry in Saved access to send to a group.")
+                else if (!room && recipient.isNotBlank()) {
                     ServiceButton(if (known) "Use live nick" else "Use as known account") { known = !known; verified = "" }
                     if (!known) ServiceButton("Verify nickname") {
                         val name = recipient
@@ -314,11 +335,13 @@ internal data class MemoKey(val number: Int, val sender: String, val sentAt: Str
                 val text = serviceInput("Memo")
                 val live = !room && !known
                 val to = if (live) verified else recipient
-                if (!room && to.isNotBlank() && view.response.obj("capabilities").obj("memoCheck").str("state") == "allowed") {
+                if (!room && !recipient.startsWith('!') && to.isNotBlank() && view.response.obj("capabilities").obj("memoCheck").str("state") == "allowed") {
                     link("Check last memo to $to", Inquiry.memoCheck, fields("account" to to, "targetNick" to recipient.takeIf { live }))
                 }
                 action("Send memo to $to", Change.memoSend, fields("recipient" to to, "targetNick" to recipient.takeIf { live }, "text" to text),
-                    to.isNotBlank() && text.isNotBlank()) { !live || verifiedView?.current() == true }
+                    !recipient.startsWith('!') && to.isNotBlank() && text.isNotBlank() && text == text.trim()) {
+                    !live || verifiedView?.current() == true
+                }
             }
         }
         Inquiry.memoCheck -> {

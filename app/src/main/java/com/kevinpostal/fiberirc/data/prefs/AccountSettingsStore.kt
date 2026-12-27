@@ -10,6 +10,8 @@ import com.kevinpostal.fiberirc.data.api.SiteJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -157,7 +159,9 @@ class AccountSettingsStore(
     private val _language = MutableStateFlow(prefs.getString(KEY_LANGUAGE, "").orEmpty().takeIf { it in languages }.orEmpty())
     val language: StateFlow<String> = _language.asStateFlow()
     private var languageRevision = 0
-    private val languageMutex = kotlinx.coroutines.sync.Mutex()
+    private val languageMutex = Mutex()
+    private val displayMutex = Mutex()
+    private val prefixMutex = Mutex()
 
     suspend fun changeLanguage(code: String) {
         require(code in languages)
@@ -198,6 +202,15 @@ class AccountSettingsStore(
     val sidebarTooltips = _sidebarTooltips.asStateFlow()
     private var owner = ""
     private var savedVersion = -1L
+    private val _usernameChoice = MutableStateFlow<Me?>(null)
+    internal val usernameChoice = _usernameChoice.asStateFlow()
+    private var resolvedUsername = false
+
+    internal fun usernameChosen(accountId: String) {
+        if (owner != accountId) return
+        resolvedUsername = true
+        _usernameChoice.value = null
+    }
     private var revision = 0L
 
     private suspend fun <T> saveSetting(flow: MutableStateFlow<T>, value: T, save: suspend () -> Unit) {
@@ -238,6 +251,10 @@ class AccountSettingsStore(
      * notification policy's highlight settings win over the v1 `highlightWords`.
      */
     fun load(me: Me) {
+        if (me.id == owner && me.prefVersion < savedVersion) return
+        if (owner != me.id) resolvedUsername = false
+        _usernameChoice.value = if (!resolvedUsername && !me.impersonating && me.usernameFreeRename && me.username.isNotBlank())
+            Me(me.id, me.username, usernameFreeRename = true) else null
         scrollback?.refresh(me)
         clientProfile?.load(me)
         welcome.load(me)
@@ -297,6 +314,13 @@ class AccountSettingsStore(
     }
 
     suspend fun updateDisplay(change: (DisplayPrefs) -> DisplayPrefs) {
+        val session = languageRevision
+        displayMutex.withLock {
+            if (session == languageRevision) saveDisplayChange(change)
+        }
+    }
+
+    private suspend fun saveDisplayChange(change: (DisplayPrefs) -> DisplayPrefs) {
         val old = _display.value
         val next = change(old)
         val patch = next.patch(old)
@@ -341,6 +365,13 @@ class AccountSettingsStore(
 
     /** Shows or hides mode glyphs in the member list (optimistic). */
     suspend fun setShowMemberPrefixes(on: Boolean) {
+        val session = languageRevision
+        prefixMutex.withLock {
+            if (session == languageRevision) savePrefixes(on)
+        }
+    }
+
+    private suspend fun savePrefixes(on: Boolean) {
         val old = _showMemberPrefixes.value
         if (on == old) return
         val revision = ++prefixesRevision
@@ -367,6 +398,8 @@ class AccountSettingsStore(
         welcome.reset()
         owner = ""
         savedVersion = -1L
+        resolvedUsername = false
+        _usernameChoice.value = null
         _arrival.value = "flash"
         _closedAway.value = true
         _sidebarTooltips.value = true

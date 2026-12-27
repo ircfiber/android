@@ -106,6 +106,7 @@ internal fun DevicesScreen(api: SiteApi, refreshCurrent: (Me) -> Unit, onBack: (
                                     note = if (d.current) "Removed this profile. This device may register again on its next request."
                                         else "Device removed. Push registrations removed: ${removed["pushDevicesRemoved"] ?: 0}."
                                     editing = null
+                                    if (d.current) refreshCurrent(api.me().getOrThrow())
                                     load()
                                 }
                             }

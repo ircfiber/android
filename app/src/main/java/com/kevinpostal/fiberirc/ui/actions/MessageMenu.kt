@@ -153,7 +153,7 @@ fun MessageMenuHost(
     val scope = rememberCoroutineScope()
     when (val step = state.step) {
         null -> Unit
-        is MessageMenuState.Step.React -> ReactionPicker(
+        is MessageMenuState.Step.React -> EmojiPicker("More reactions",
             onDismiss = state::dismiss,
             onPick = { client.toggleReaction(buffer, step.msgid, it, addOnly = true); state.dismiss() },
         )

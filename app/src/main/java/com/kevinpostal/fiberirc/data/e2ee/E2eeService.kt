@@ -15,6 +15,7 @@ import com.kevinpostal.fiberirc.data.api.lenientBufferPrefs
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
 import com.kevinpostal.fiberirc.data.diagnostics.AppLog as Log
 import com.kevinpostal.fiberirc.data.irc.AppForegroundMonitoring
+import com.kevinpostal.fiberirc.data.irc.IrcMember
 import com.kevinpostal.fiberirc.data.irc.ProcessForegroundMonitor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +45,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -426,12 +428,13 @@ class E2eeService(
                 return
             }
             val gen = rt.beginGeneration()
+            appliedPeerContextRevision = -1
             runtime = rt
             generation = gen
             unlockProven = false
             startEventConsumer(rt, gen)
             try {
-                val status = rt.dispatch(gen, E2eeOp.Bootstrap, contextArgs(acct, reconnect = false))
+                val status = commitContext(rt, gen, acct, E2eeOp.Bootstrap, reconnect = false)
                 // A rebuilt runtime's status isn't current until its reconnect context lands (below).
                 contextSettled = !rebuild
                 adoptStatus(gen, status)
@@ -634,6 +637,7 @@ class E2eeService(
 
     private fun scheduleContext(delayMs: Long, reconnect: Boolean, resubmit: Boolean = false) {
         if (stopped || runtime == null) return
+        peerContextRevision++
         if (reconnect) contextSettled = false
         // A pending reconnect refresh is never downgraded by a later plain one, but followed by it.
         val pendingReconnect = pendingContextReconnect
@@ -658,12 +662,24 @@ class E2eeService(
     /** Something changed after the reconnect refresh under way (it asks the site, too) took its facts. */
     private var contextOutdated = false
 
+    // A running status can arrive while a roster update is still debounced or in flight. Do not
+    // read badge evidence from the previous context, even if the nickname and prefix are unchanged.
+    private var peerContextRevision = 0L
+    private var appliedPeerContextRevision = -1L
+
+    private suspend fun commitContext(rt: E2eeRuntime, gen: Long, acct: Account, op: E2eeOp, reconnect: Boolean): JsonElement {
+        val revision = peerContextRevision
+        val status = rt.dispatch(gen, op, contextArgs(acct, reconnect))
+        if (runtime === rt && generation == gen) appliedPeerContextRevision = revision
+        return status
+    }
+
     private suspend fun pushContext(reconnect: Boolean) {
         val rt = runtime ?: return
         val acct = account ?: return
         val gen = generation
         try {
-            val status = rt.dispatch(gen, E2eeOp.SetContext, contextArgs(acct, reconnect))
+            val status = commitContext(rt, gen, acct, E2eeOp.SetContext, reconnect)
             if (reconnect && gen == generation && runtime === rt) contextSettled = true
             adoptStatus(gen, status)
         } catch (e: E2eeBridgeException) {
@@ -1090,6 +1106,29 @@ class E2eeService(
         }
     }
 
+    /** Read only existing connection evidence; an older runtime or uncommitted roster has none to show. */
+    internal suspend fun peerClientExpiry(expectedGeneration: Long, networkId: String, channel: String, member: IrcMember): Long? =
+        withContext(Dispatchers.Main.immediate) {
+            val rt = runtime ?: return@withContext null
+            val revision = peerContextRevision
+            fun current() = runtime === rt && generation == expectedGeneration && contextSettled &&
+                peerContextRevision == revision && appliedPeerContextRevision == revision
+            if (!current()) return@withContext null
+            val result = try {
+                rt.dispatch(expectedGeneration, E2eeOp.GetPeerClient, buildJsonObject {
+                    put("networkId", networkId)
+                    put("channel", channel)
+                    put("nick", member.nick)
+                    put("ident", member.user)
+                    put("host", member.host)
+                })
+            } catch (_: E2eeBridgeException) {
+                return@withContext null
+            }
+            if (!current()) return@withContext null
+            (result as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+        }
+
     /**
      * Registers a PRF passkey for the signed-in account (enabling require-unlock enrolls one before saving the
      * toggle) and returns its credential id (standard base64). Only the credential is kept; the caller proves it
@@ -1265,12 +1304,13 @@ class E2eeService(
         eventQueue?.close()
         runCatching { rt.dispatch(gen, E2eeOp.Shutdown) }
         val next = rt.beginGeneration()
+        appliedPeerContextRevision = -1
         generation = next
         unlockProven = false
         lockedByState = localDefaultsRequireUnlock()
         startEventConsumer(rt, next)
         try {
-            val status = rt.dispatch(next, E2eeOp.Bootstrap, contextArgs(acct, reconnect = false))
+            val status = commitContext(rt, next, acct, E2eeOp.Bootstrap, reconnect = false)
             contextSettled = true
             adoptStatus(next, status)
             reportTransport(events.transportEpoch, events.isOpen, events.transportPushReady)

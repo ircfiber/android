@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
 import com.kevinpostal.fiberirc.data.irc.IrcClient
+import com.kevinpostal.fiberirc.data.irc.IrcClientListener
+import com.kevinpostal.fiberirc.data.irc.IrcSessionManager
 import com.kevinpostal.fiberirc.data.irc.IrcFormatting
 import com.kevinpostal.fiberirc.data.irc.IrcLine
 import com.kevinpostal.fiberirc.data.irc.IrcState
@@ -72,6 +74,7 @@ import com.kevinpostal.fiberirc.ui.components.rememberGlassBackdrop
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * What the chat screen hosts from other milestones ([SessionHost] supplies them).
@@ -114,6 +117,7 @@ fun BufferScreen(
     Column(modifier.fillMaxSize().background(LocalFiberIrcColors.current.background)) {
         if (navigationBar || controller.thread != null) ChatNavBar(controller, shown, onNavigateUp, onQuickSwitch, onShowMembers)
         if (shown == null) return@Column
+        if (active && controller.thread == null) com.kevinpostal.fiberirc.ui.settings.UsernameChoice(controller.api, stores.accountSettings)
         key(shown.client, shown.buffer) { NetworkBanner(controller, shown) }
         if (controller.thread == null) com.kevinpostal.fiberirc.ui.voice.VoiceBanner(shown.client, shown.buffer)
         val backdrop = rememberGlassBackdrop()
@@ -202,6 +206,47 @@ private fun titleTapped(controller: ShellController, shown: ShownBuffer) {
     }
 }
 
+/** Throttle only rendering. Network delivery, permission checks and composer state stay live.
+ * Do not wait on edits, redactions, encryption lock changes or a history page the reader requested. */
+@Composable
+private fun transcriptRevision(manager: IrcSessionManager, interval: Int): Long {
+    if (interval == 0) return manager.revision.collectAsState().value
+    return androidx.compose.runtime.produceState(manager.revision.value, manager, interval) {
+        var next = 0L
+        var pending: kotlinx.coroutines.Job? = null
+        fun flush() {
+            pending?.cancel()
+            pending = null
+            next = android.os.SystemClock.uptimeMillis() + interval
+            value = manager.revision.value
+        }
+        val listener = object : IrcClientListener {
+            override fun onLinesChanged(client: IrcClient, buffer: IrcBuffer) = flush()
+            override fun onHistoryLoaded(client: IrcClient, buffer: IrcBuffer, added: Int) = flush()
+            override fun onStateChanged(client: IrcClient, state: IrcState, error: Throwable?) = flush()
+            override fun onLineAppended(client: IrcClient, buffer: IrcBuffer, line: IrcLine) {
+                if (line.sender.equals(client.nick, true) || line.e2e != null) flush()
+            }
+        }
+        manager.addListener(listener)
+        try {
+            manager.revision.collect { revision ->
+                if (value != revision && pending == null) {
+                    val wait = next - android.os.SystemClock.uptimeMillis()
+                    if (wait <= 0) flush() else pending = launch {
+                        delay(wait)
+                        pending = null
+                        flush()
+                    }
+                }
+            }
+        } finally {
+            pending?.cancel()
+            manager.removeListener(listener)
+        }
+    }.value
+}
+
 @Composable
 private fun ChatPane(
     controller: ShellController,
@@ -221,9 +266,10 @@ private fun ChatPane(
     val client = shown.client
     val buffer = shown.buffer
     val thread = controller.thread
-    val revision by controller.manager.revision.collectAsState()
     val display by stores.accountSettings.display.collectAsState()
     val device by deviceSettings.settings.collectAsState()
+    val interval = device.liveUpdateIntervalMs
+    val revision = transcriptRevision(controller.manager, interval)
     val highlightWords by stores.accountSettings.highlightWords.collectAsState()
     val highlightOptions by stores.accountSettings.highlightOptions.collectAsState()
     val bufferPrefs by stores.bufferPrefs.values.collectAsState()
@@ -271,6 +317,9 @@ private fun ChatPane(
         ownNick = client.nick,
         members = buffer.members,
     )
+    val arrivals = remember(rows, revision) { buffer.arrivals }
+    val mentions = remember(rows, revision) { buffer.mentionArrivals }
+    val rendered = androidx.compose.runtime.rememberUpdatedState(if (interval == 0) 0 else arrivals)
     val listState = rememberLazyListState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val window = androidx.compose.ui.platform.LocalWindowInfo.current
@@ -279,23 +328,29 @@ private fun ChatPane(
         onDispose { buffer.onScreen = false }
     }
     if (active && thread == null) {
-        LaunchedEffect(buffer, lifecycle, window, bufferPrefs) {
+        LaunchedEffect(buffer, lifecycle, window, bufferPrefs, interval) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                val key = BufferKey.of(client, buffer)
+                buffer.deferReadUntilRendered = interval > 0
                 stores.accountSettings.scrollback?.visit(client, buffer)
                 try {
                     snapshotFlow {
-                        window.isWindowFocused && controller.current?.buffer === buffer &&
-                            controller.reveal == null && listState.layoutInfo.totalItemsCount > 0 &&
-                            !listState.canScrollForward && !listState.isScrollInProgress
-                    }.collect { atTail ->
+                        val focused = window.isWindowFocused && controller.current?.buffer === buffer
+                        Triple(focused, focused && controller.reveal == null && listState.layoutInfo.totalItemsCount > 0 &&
+                            !listState.canScrollForward && !listState.isScrollInProgress, rendered.value)
+                    }.collect { (focused, atTail, displayed) ->
+                        if (focused) controller.visibleChat = key
+                        else if (controller.visibleChat == key) controller.visibleChat = null
                         buffer.foregroundTail = atTail
-                        if (atTail && client.autoMarksRead(buffer)) {
+                        if (atTail && (interval == 0 || displayed == buffer.arrivals) && client.autoMarksRead(buffer)) {
                             client.markRead(buffer)
                             controller.updateMenuState()
                         }
                     }
                 } finally {
                     buffer.foregroundTail = false
+                    buffer.deferReadUntilRendered = false
+                    if (controller.visibleChat == key) controller.visibleChat = null
                 }
             }
         }
@@ -321,8 +376,12 @@ private fun ChatPane(
         onLink = { link -> openLink(context, controller, client, link, device.openLinksInApp, device.removeTrackers) },
         onNickname = { line, nick ->
             val source = merged?.sources?.get(line.id) ?: shown
-            source.buffer.member(nick)?.let { memberActions.open(it, source.buffer, source.client) }
-                ?: run { controller.card = Triple(source.client, source.buffer, nick) }
+            // Linked rows decorate the author with a network label. Never dispatch that label as a nick.
+            val target = if (source !== shown && nick == line.sender) source.buffer.line(line.id)?.sender else nick
+            if (target != null) {
+                source.buffer.member(target)?.let { memberActions.open(it, source.buffer, source.client) }
+                    ?: run { controller.card = Triple(source.client, source.buffer, target) }
+            }
         },
         onOpenThread = controller::openThread,
         onReplyToSender = { controller.requestComposer(ComposerRequest.ReplyToSender(it)) },
@@ -364,8 +423,8 @@ private fun ChatPane(
         callbacks = callbacks,
         header = historyHeaderState(buffer),
         canPage = active && thread == null && client.canRequestOlderHistory(buffer),
-        arrivals = buffer.arrivals,
-        mentionArrivals = buffer.mentionArrivals,
+        arrivals = arrivals,
+        mentionArrivals = mentions,
         revealing = reveal != null,
         modifier = Modifier.fillMaxSize(),
         state = listState,
@@ -428,8 +487,12 @@ internal val LocalPreviewClosed = androidx.compose.runtime.staticCompositionLoca
 /** A URL opens per Open Links In App; a channel name joins (or shows) it on the same network. */
 private fun openLink(context: Context, controller: ShellController, client: IrcClient, link: ChatLink, openLinksInApp: Boolean, removeTrackers: Boolean) {
     when (link) {
-        is ChatLink.Url -> if (!AppRouter.openHub(link.url) && !AppRouter.openStyle(link.url) && !AppRouter.openMedia(link.url)) {
-            LinkOpener.open(context, link.url, openLinksInApp, removeTrackers)
+        is ChatLink.Url -> {
+            val site = controller.api.baseUrl
+            if (!AppRouter.openAccount(link.url, site) && !AppRouter.openHub(link.url, site) &&
+                !AppRouter.openStyle(link.url, site) && !AppRouter.openMedia(link.url, site)) {
+                LinkOpener.open(context, link.url, openLinksInApp, removeTrackers)
+            }
         }
         is ChatLink.Channel -> controller.open(BufferLink.Join(client.settings.networkId, link.name))
     }

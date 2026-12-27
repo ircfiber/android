@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -51,7 +52,8 @@ class SoundRingback(private val context: Context) : Ringback {
 
 /** The voice side [CallCenter] drives to join/leave the call room (implemented by `VoiceRoomOwner`). */
 interface CallVoice {
-    suspend fun join(roomId: String)
+    fun currentSessionId(): String?
+    suspend fun join(roomId: String, replacing: String?)
     suspend fun leave(roomId: String)
     suspend fun refresh()
     fun currentRoomId(): String?
@@ -97,6 +99,12 @@ class CallCenter(
     val missedCalls: SharedFlow<CallView> = _missedCalls.asSharedFlow()
 
     private var accountId: String? = null
+    private var login = 0L
+    private val signedIn = MutableStateFlow(false)
+    private var callRevision = 0L
+    private var dialing = false
+    private var answering: String? = null
+    private var joining: kotlinx.coroutines.Job? = null
 
     /** The account whose pushes this center accepts (null: none bound yet, e.g. a fresh FCM process). */
     fun boundAccount(): String? = accountId
@@ -107,6 +115,12 @@ class CallCenter(
     fun bind(account: String?) {
         if (accountId == account) return
         accountId = account
+        login++
+        dialing = false
+        answering = null
+        joining?.cancel()
+        joining = null
+        joinStartedFor = null
         _incoming.value = null
         _outgoing.value = null
         _active.value = null
@@ -115,7 +129,8 @@ class CallCenter(
         _lastError.value = null
         _joinedCallRoom.value = false
         ringback.stop()
-        if (account != null) scope.launch { reconcile() }
+        signedIn.value = account != null
+        if (account != null) onSocketOpen()
     }
 
     private fun toast(text: String) {
@@ -144,66 +159,78 @@ class CallCenter(
     }
     /** Dials `nick` on `networkId`: ringback until answered, ended or failed. */
     suspend fun start(networkId: String, nick: String) {
+        fun busy() = _active.value != null || _outgoing.value != null || _incoming.value != null
+        if (accountId == null || dialing || busy()) return
+        val attempt = login
+        dialing = true
         _lastError.value = null
         try {
+            val reachable = available(networkId, nick)
+            if (attempt != login || busy()) return
+            if (!reachable) throw CallException(CallError.UNAVAILABLE, "Unavailable")
             val call = calls.startCall(networkId, nick)
-            _localIntent.value = call.id
-            _outgoing.value = call
-            upsertRecent(call)
-            ringback.startOutgoing()
-        } catch (e: CallException) {
-            _lastError.value = e.error
-            toast(callErrorText(e.error, nick))
+            if (attempt != login) return
+            // A socket answer or hang-up may have overtaken the HTTP reply.
+            val latest = _recent.value.firstOrNull { it.id == call.id } ?: call
+            if (latest.state == CallState.ENDED) return
+            _localIntent.value = latest.id
+            if (latest.state == CallState.ACTIVE) onCallEvent("answered", latest)
+            else {
+                onCallEvent("outgoing", latest)
+                ringback.startOutgoing()
+            }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            _lastError.value = CallError.FAILED
-            toast(callErrorText(CallError.FAILED, nick))
+            if (attempt != login) return
+            val error = (e as? CallException)?.error ?: CallError.FAILED
+            _lastError.value = error
+            toast(callErrorText(error, nick))
+        } finally {
+            if (attempt == login) dialing = false
         }
     }
 
     /** Answers the ringing call: joins its voice room when the answer came from here. */
     suspend fun answer(id: String) {
+        // A notification can launch the activity before the session owner binds or the socket opens.
+        if (accountId == null && kotlinx.coroutines.withTimeoutOrNull(5_000) { signedIn.first { it } } != true) return
+        if (answering != null || accountId == null) return
+        val attempt = login
+        answering = id
         _lastError.value = null
         try {
-            _localIntent.value = id
+            if (_incoming.value == null) reconcile()
+            if (attempt != login || _incoming.value?.id != id) return
             val call = calls.answerCall(id)
+            // Only the device whose answer succeeded owns the join, not a racing second tap.
+            if (attempt != login || _recent.value.any { it.id == id && it.state == CallState.ENDED }) return
+            _localIntent.value = id
             onCallEvent("answered", call)
-        } catch (e: CallException) {
-            _localIntent.value = null
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (attempt != login) return
             val current = _incoming.value?.takeIf { it.id == id }
-            _lastError.value = e.error
-            toast(callErrorText(e.error, current?.nick.orEmpty()))
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            _localIntent.value = null
-            _lastError.value = CallError.FAILED
+            val error = (e as? CallException)?.error ?: CallError.FAILED
+            _lastError.value = error
+            toast(callErrorText(error, current?.nick.orEmpty()))
+        } finally {
+            if (attempt == login) answering = null
         }
     }
 
-    suspend fun decline(id: String) {
-        try {
-            onCallEvent("ended", calls.declineCall(id))
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            // A racing callee action (missed sweep, duplicate tap) already ended it.
-        }
-    }
+    suspend fun decline(id: String) = finish { calls.declineCall(id) }
+    suspend fun cancel(id: String) = finish { calls.cancelCall(id) }
+    suspend fun end(id: String) = finish { calls.endCall(id) }
 
-    suspend fun cancel(id: String) {
+    private suspend fun finish(action: suspend () -> CallView) {
+        val attempt = login
         try {
-            onCallEvent("ended", calls.cancelCall(id))
+            val ended = action()
+            if (attempt == login) onCallEvent("ended", ended)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            // Already ended server-side; the event (or sweep) converges the state.
-        }
-    }
-
-    suspend fun end(id: String) {
-        try {
-            onCallEvent("ended", calls.endCall(id))
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            // Already ended server-side; the event (or sweep) converges the state.
+            // A racing tap or server sweep may have already finished it.
+            if (attempt == login) onSocketOpen()
         }
     }
 
@@ -230,6 +257,10 @@ class CallCenter(
         // A ringing frame past its expiry is a stale push redelivery: dropped entirely, never shown
         // and never tracked (an FCM push past expiry never reaches here either).
         if (event == "ringing" && call.expiresAt != null && call.expiresAt <= clock()) return
+        val previous = _recent.value.firstOrNull { it.id == call.id }
+        if (previous?.state == CallState.ENDED ||
+            (previous?.state == CallState.ACTIVE && call.state == CallState.RINGING)) return
+        callRevision++
         upsertRecent(call)
         when (event) {
             "ringing" -> {
@@ -248,7 +279,7 @@ class CallCenter(
                     ringback.stop()
                     if (joinStartedFor != call.id) {
                         joinStartedFor = call.id
-                        scope.launch { joinCallRoom(call) }
+                        joining = scope.launch { joinCallRoom(call) }
                     }
                 } else {
                     // Answered on another device: dismiss our ringing UI.
@@ -261,17 +292,28 @@ class CallCenter(
     }
 
     private fun handleEnded(call: CallView) {
+        if (joinStartedFor == call.id) {
+            joining?.cancel()
+            joining = null
+            joinStartedFor = null
+        }
         if (_incoming.value?.id == call.id) _incoming.value = null
         if (_outgoing.value?.id == call.id) _outgoing.value = null
         if (_active.value?.id == call.id) {
             _active.value = null
             _joinedCallRoom.value = false
         }
-        if (_localIntent.value == call.id) _localIntent.value = null
-        ringback.stop()
+        if (_localIntent.value == call.id) {
+            _localIntent.value = null
+            ringback.stop()
+        }
         val roomId = call.roomId
-        if (roomId != null && voice?.currentRoomId() == roomId) {
-            scope.launch { runCatching { voice?.leave(roomId) } }
+        val owner = voice
+        val attempt = login
+        if (roomId != null && owner != null && owner.currentRoomId() == roomId) {
+            scope.launch {
+                if (attempt == login && owner === voice && owner.currentRoomId() == roomId) runCatching { owner.leave(roomId) }
+            }
         }
         if (call.direction == CallDirection.OUTGOING &&
             (call.endReason == "declined" || call.endReason == "missed" ||
@@ -292,21 +334,29 @@ class CallCenter(
             end(call.id)
             return
         }
-        try {
-            v.join(roomId)
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            // App checks (IllegalStateException) carry fixed text; SDK messages can carry URLs, so class only.
-            android.util.Log.w("FiberIRC/calls", "call room join failed: ${e.javaClass.simpleName}" +
-                if (e is IllegalStateException) ": ${e.message}" else "")
-            // The room can be missing from a stale snapshot: one refresh + retry.
+        // Retry a stale room, never a replacement decision. A new session on the same room
+        // (or a session appearing where there was none) is not covered by the original intent.
+        val replacing = v.currentSessionId()
+        val attempt = login
+        repeat(2) { index ->
             try {
                 v.refresh()
-                v.join(roomId)
-            } catch (e2: Exception) {
-                if (e2 is kotlinx.coroutines.CancellationException) throw e2
-                _lastError.value = CallError.FAILED
-                end(call.id)
+                if (attempt != login || voice !== v || _localIntent.value != call.id || _active.value?.id != call.id) return
+                if (v.currentSessionId() != replacing) {
+                    _lastError.value = CallError.IN_PROGRESS
+                    end(call.id)
+                    return
+                }
+                v.join(roomId, replacing)
+                return
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (attempt != login || _localIntent.value != call.id) return
+                if (index == 1 || e is CallException) {
+                    _lastError.value = (e as? CallException)?.error ?: CallError.FAILED
+                    end(call.id)
+                    return
+                }
             }
         }
     }
@@ -330,18 +380,36 @@ class CallCenter(
 
     /** Rebuilds ringing/active state from the server and upserts recent (socket open, foreground, push). */
     suspend fun reconcile() {
-        val account = accountId
-        val list = calls.calls(MAX_RECENT_CALLS)
-        if (account != accountId) return
+        if (accountId == null) return
+        val attempt = login
+        val revision = callRevision
+        val response = calls.calls(MAX_RECENT_CALLS)
+        if (attempt != login || revision != callRevision) return
+        val now = clock()
+        val known = _recent.value.associateBy { it.id }
+        val list = response.mapNotNull { call ->
+            val previous = known[call.id]
+            when {
+                previous?.state == CallState.ENDED && call.state != CallState.ENDED -> previous
+                previous?.state == CallState.ACTIVE && call.state == CallState.RINGING -> previous
+                call.state == CallState.RINGING && call.expiresAt != null && call.expiresAt <= now -> null
+                else -> call
+            }
+        }
+        // An interrupted socket can miss the terminal frame or the answer to our outgoing call.
+        val active = list.firstOrNull { it.state == CallState.ACTIVE }
+        val localId = _localIntent.value
+        if (localId != null) {
+            val local = list.firstOrNull { it.id == localId }
+            if (local?.state == CallState.ENDED) handleEnded(local)
+            else if (active?.id == localId && joinStartedFor != localId) onCallEvent("answered", active)
+        }
         _recent.update { old -> (list + old).distinctBy { it.id }.sortedByDescending { it.createdAt }.take(MAX_RECENT_CALLS) }
         _incoming.value = list.firstOrNull { it.state == CallState.RINGING && it.direction == CallDirection.INCOMING }
         _outgoing.value = list.firstOrNull { it.state == CallState.RINGING && it.direction == CallDirection.OUTGOING }
-        val active = list.firstOrNull { it.state == CallState.ACTIVE }
         _active.value = active
-        if (active == null) {
-            _joinedCallRoom.value = false
-            ringback.stop()
-        }
+        if (active == null) _joinedCallRoom.value = false
+        if (_outgoing.value == null || _outgoing.value?.id != _localIntent.value) ringback.stop()
     }
 
     /** Marks unseen missed incoming calls with any of `members` seen, locally and on the server. */
@@ -378,9 +446,8 @@ class CallCenter(
         when (data["category"]) {
             "call_ringing" -> {
                 val call = pushRingingCall(data) ?: return
-                upsertRecent(call)
-                _incoming.value = call
-                scope.launch { runCatching { reconcile() } }
+                onCallEvent("ringing", call)
+                onSocketOpen()
             }
             "call_ended", "call_missed" -> {
                 val endReason = if (data["category"] == "call_missed") "missed"
@@ -393,9 +460,8 @@ class CallCenter(
                         networkId = data["networkId"].orEmpty(), nick = data["buffer"].orEmpty(),
                         state = CallState.ENDED, endReason = endReason, endedAt = clock(),
                     )
-                handleEnded(call)
-                upsertRecent(call)
-                scope.launch { runCatching { reconcile() } }
+                onCallEvent("ended", call)
+                onSocketOpen()
             }
             else -> Unit
         }
@@ -407,7 +473,7 @@ class CallCenter(
         if (expiresAt <= clock()) return null
         val networkId = data["networkId"] ?: return null
         val nick = data["nick"] ?: return null
-        if (_incoming.value?.id == id) return null
+        if (_incoming.value?.id == id || _recent.value.any { it.id == id && it.state != CallState.RINGING }) return null
         return CallView(
             id = id, direction = CallDirection.INCOMING, networkId = networkId, nick = nick,
             state = CallState.RINGING, createdAt = data["createdAt"]?.toLongOrNull() ?: clock(),

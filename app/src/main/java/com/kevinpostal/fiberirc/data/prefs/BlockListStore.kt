@@ -9,12 +9,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
 /**
- * The account's ignore list (`prefs.ignores`, shared with the web), ports `BlockList.swift`. Masks are
- * `nick!user@host` globs; the app only knows nicks, so it applies just the masks whose user and host parts are
- * absent or `*` (`nick`, `nick!*`, `nick!*@*`); narrower masks stay web-only and are saved back untouched.
- *
- * Deliberately different from the other account stores: not cached on disk, not cleared on sign-out, loaded only
- * at login (not on foreground refresh), and edits save first and apply only on success.
+ * The account's ignore list (`prefs.ignores`). Only nick masks apply where a user@host is unavailable.
+ * In memory only; edits apply after the server accepts them.
  */
 class BlockListStore(private val save: suspend (List<String>) -> Unit) {
     constructor(api: SiteApi) : this({ masks ->
@@ -24,8 +20,17 @@ class BlockListStore(private val save: suspend (List<String>) -> Unit) {
     private val _masks = MutableStateFlow<List<String>>(emptyList())
     val masks: StateFlow<List<String>> = _masks.asStateFlow()
 
+    private var generation = 0L
+    private var saving = false
+
     fun load(masks: List<String>?) {
+        generation++
+        saving = false
         _masks.value = masks ?: emptyList()
+    }
+
+    internal fun refresh(masks: List<String>) {
+        if (!saving) _masks.value = masks
     }
 
     fun isBlocked(nick: String): Boolean = _masks.value.any { mask -> nickPattern(mask)?.let { glob(it, nick) } ?: false }
@@ -76,8 +81,15 @@ class BlockListStore(private val save: suspend (List<String>) -> Unit) {
     }
 
     private suspend fun commit(next: List<String>) {
-        save(next)
-        _masks.value = next
+        check(!saving) { "Wait for the current ignore change to finish, then try again." }
+        val session = generation
+        saving = true
+        try {
+            save(next)
+            if (session == generation) _masks.value = next
+        } finally {
+            if (session == generation) saving = false
+        }
     }
 
     companion object {

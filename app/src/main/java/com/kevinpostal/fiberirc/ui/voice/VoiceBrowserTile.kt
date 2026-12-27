@@ -41,6 +41,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -130,8 +132,14 @@ internal fun VoiceBrowserTile(owner: VoiceRoomOwner, sessionId: String, browser:
             .testTag("voiceTile.$sessionId.screen")
             .then(if (browser != null) Modifier.semantics { contentDescription = label } else Modifier),
     ) {
-        val steering = controls && browser != null && browser.botSessionId == sessionId && browser.canControl && browser.running && maxWidth >= BROWSER_CONTROLS_MIN_WIDTH
-        val send: (JsonObject) -> Unit = owner::queueBrowser
+        val steering = controls && voice.phase == "connected" && browser != null && browser.botSessionId == sessionId &&
+            browser.canControl && browser.running && maxWidth >= BROWSER_CONTROLS_MIN_WIDTH
+        val send: (JsonObject) -> Unit = { command ->
+            val current = owner.state.value
+            val roomId = current.session?.takeIf { it.ownedByThisClient }?.roomId
+            val active = current.snapshot?.rooms?.firstOrNull { it.id == roomId }?.browser
+            if (active != null && active.id == browser?.id && active.botSessionId == sessionId) owner.queueBrowser(command)
+        }
         val typing = remember { FocusRequester() }
         val keyboard = LocalSoftwareKeyboardController.current
         Column(Modifier.fillMaxSize()) {
@@ -145,7 +153,7 @@ internal fun VoiceBrowserTile(owner: VoiceRoomOwner, sessionId: String, browser:
                 }
                 if (!steering && browser != null) BrowserLabel(label, Modifier.align(Alignment.BottomStart).padding(6.dp))
                 // Not in the bar: the keyboard must stay open, and typing go on, while the bar has no room.
-                if (steering) BrowserTypeField(typing, send)
+                if (steering) androidx.compose.runtime.key(sessionId, browser?.id) { BrowserTypeField(typing, send) }
             }
             if (steering && this@BoxWithConstraints.maxHeight >= Grid.tapTarget + BROWSER_PAGE_MIN_HEIGHT) {
                 if (browser != null) BrowserAddress(owner, browser, send)
@@ -203,6 +211,7 @@ private fun BrowserLabel(label: String, modifier: Modifier = Modifier) {
 @Composable
 private fun BrowserTypeField(focus: FocusRequester, send: (JsonObject) -> Unit) {
     val typeLabel = stringResource(R.string.voice_browser_type)
+    val focusManager = LocalFocusManager.current
     val resting = remember { TextFieldValue(TYPE_REST.toString().repeat(TYPE_REST_RUN), TextRange(TYPE_REST_RUN)) }
     var typed by remember { mutableStateOf(resting) }
     BasicTextField(
@@ -224,6 +233,25 @@ private fun BrowserTypeField(focus: FocusRequester, send: (JsonObject) -> Unit) 
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Send),
         keyboardActions = KeyboardActions { send(BrowserCommands.key("Enter")) },
         modifier = Modifier.size(1.dp).alpha(0f).focusRequester(focus)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.key == Key.Escape && event.isShiftPressed) {
+                    focusManager.clearFocus()
+                    return@onPreviewKeyEvent true
+                }
+                val key = when (event.key) {
+                    Key.Escape -> "Escape"
+                    Key.PageUp -> "PageUp"
+                    Key.PageDown -> "PageDown"
+                    Key.DirectionLeft -> "ArrowLeft"
+                    Key.DirectionRight -> "ArrowRight"
+                    Key.DirectionUp -> "ArrowUp"
+                    Key.DirectionDown -> "ArrowDown"
+                    else -> return@onPreviewKeyEvent false
+                }
+                send(BrowserCommands.key(key))
+                true
+            }
             .onFocusChanged { if (!it.isFocused) typed = resting }
             .testTag("voiceBrowserType")
             .semantics { contentDescription = typeLabel },

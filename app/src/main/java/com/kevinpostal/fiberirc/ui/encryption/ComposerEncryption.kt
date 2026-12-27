@@ -38,7 +38,6 @@ import com.kevinpostal.fiberirc.data.e2ee.E2eeTexts
 import com.kevinpostal.fiberirc.data.e2ee.archivedBy
 import com.kevinpostal.fiberirc.data.e2ee.audience
 import com.kevinpostal.fiberirc.data.e2ee.e2eeBufferKey
-import com.kevinpostal.fiberirc.data.e2ee.E2eeAudience
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
 import com.kevinpostal.fiberirc.data.irc.IrcEncryptionConfig
 import com.kevinpostal.fiberirc.data.irc.IrcBufferKind
@@ -156,7 +155,7 @@ fun ComposerLockControl(enc: ComposerEncryption, onDetails: () -> Unit, onAudien
                 DropdownMenuItem(text = { Text("Use OpenPGP interop…") }, onClick = { menu = false; onDetails() })
             }
             if (enc.channel && lock != ComposerLock.Off) {
-                DropdownMenuItem(text = { Text("Who Can Read…") }, onClick = { menu = false; onAudience() })
+                DropdownMenuItem(text = { Text("Choose who can read…") }, onClick = { menu = false; onAudience() })
             }
             DropdownMenuItem(text = { Text("Encryption Details…") }, onClick = { menu = false; onDetails() })
         }

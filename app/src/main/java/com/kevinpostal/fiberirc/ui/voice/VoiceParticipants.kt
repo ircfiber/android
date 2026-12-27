@@ -51,18 +51,21 @@ internal fun VoiceParticipantsScreen(owner: VoiceRoomOwner, roomId: String, onOp
     val c = LocalFiberIrcColors.current
     val room = state.snapshot?.rooms?.firstOrNull { it.id == roomId }
     val people = room?.participants.orEmpty()
+    val messages = voiceMessaging(owner, roomId, client)
     Column(Modifier.fillMaxSize().background(c.groupedBackground)) {
         NavBar(stringResource(R.string.voice_participants), leading = { NavBackButton(onBack) })
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = LocalBottomBarInset.current)) {
+            messages?.error?.let { error -> item { Text(error, color = c.error) } }
             if (people.isEmpty()) {
                 item { SettingsRow(stringResource(R.string.voice_no_participants), Modifier.background(c.groupedCell)) }
             }
             items(people, key = { it.sessionId }) { person ->
                 val speaking = person.sessionId in state.speakers
+                val nick = messages?.nicks?.get(person.sessionId)
                 val opens = person.accountId != owner.accountId && (!person.bot || room?.canModerate == true)
                 Column(Modifier.background(c.groupedCell)) {
                     SettingsRow(
-                        title = person.username + if (person.bot) " · Bot" else "",
+                        title = nick ?: (person.username + if (person.bot) " · Bot" else ""),
                         modifier = Modifier.testTag("voiceParticipant.${person.accountId}"),
                         subtitle = stringResource(
                             when {
@@ -87,10 +90,13 @@ internal fun VoiceParticipantsScreen(owner: VoiceRoomOwner, roomId: String, onOp
                         onClick = if (opens) ({ onOpen(person) }) else null,
                         trailing = if (opens) ({ Chevron() }) else null,
                     )
+                    if (nick != null && messages != null) {
+                        LinkButton("Message $nick", enabled = messages.pending != person.sessionId) { messages.open?.invoke(person) }
+                    }
                     Separator(start = Grid.margin)
                 }
             }
-            if (room != null && client != null) item { ChannelInvites(room, client, baseUrl, owner) }
+            if (room != null && client != null) item { ChannelInvites(room, client, baseUrl, owner, messages?.nicks.orEmpty()) }
         }
     }
 }
@@ -98,13 +104,24 @@ internal fun VoiceParticipantsScreen(owner: VoiceRoomOwner, roomId: String, onOp
 /** `VoiceParticipantVolumeViewController`: how loud one participant plays here, and moderating them. */
 @Composable
 internal fun VoiceParticipantScreen(owner: VoiceRoomOwner, roomId: String, person: VoiceParticipant, onBack: () -> Unit,
-                                    message: ((VoiceParticipant) -> Unit)?) {
+                                    client: com.kevinpostal.fiberirc.data.irc.IrcClient?) {
     val state by owner.state.collectAsState()
     val session = state.session
+    val current = state.snapshot?.rooms?.firstOrNull { it.id == roomId }?.participants?.firstOrNull {
+        it.sessionId == person.sessionId && it.accountId == person.accountId && it.bot == person.bot
+    }
+    if (current == null || current.accountId == owner.accountId) {
+        VoicePage(person.username, onBack) { Text("No longer in this room.") }
+        return
+    }
+    val messages = voiceMessaging(owner, roomId, client)
+    val nick = messages?.nicks?.get(person.sessionId)
     var moderating by remember { mutableStateOf(false) }
-    VoicePage(person.username, onBack) {
-        if (person.accountId == owner.accountId) return@VoicePage
-        if (!person.bot && message != null && person.username.isNotBlank()) LinkButton("Message "+person.username) { message(person) }
+    VoicePage(nick ?: person.username, onBack) {
+        messages?.error?.let { Text(it, color = LocalFiberIrcColors.current.error) }
+        if (nick != null && messages != null) LinkButton("Message $nick", enabled = messages.pending != person.sessionId) {
+            messages.open?.invoke(person)
+        }
         if (!person.bot && session?.ownedByThisClient == true && session.roomId == roomId && state.phase == "connected" && person.sessionId != session.id) {
             val muted = person.accountId in state.media.mutedAccounts
             LinkButton(if (muted) "Unmute for me" else "Mute for me") {

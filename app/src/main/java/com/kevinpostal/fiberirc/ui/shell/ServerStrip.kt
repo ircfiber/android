@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -75,6 +77,7 @@ fun ServerStrip(
     onSelectNetwork: (String) -> Unit,
     pending: Map<BufferKey, PendingCounts>,
     modifier: Modifier = Modifier,
+    vertical: Boolean = false,
 ) {
     val revision by controller.manager.revision.collectAsState()
     val infos by controller.manager.networkInfos.collectAsState()
@@ -89,13 +92,8 @@ fun ServerStrip(
         val i = visible.indexOfFirst { stripKey(it) == selectedNetwork }.let { if (it < 0) -1 else it + folders.size }
         if (i >= 0 && list.layoutInfo.visibleItemsInfo.none { it.index == i }) list.scrollToItem(i)
     }
-    LazyRow(
-        modifier.fillMaxWidth().height(68.dp).testTag("serverStrip"),
-        state = list,
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val device by controller.appearanceSettings.collectAsState()
+    val tiles: LazyListScope.() -> Unit = {
         items(folders, key = { "folder:${it.id}" }) { folder ->
             androidx.compose.material3.TextButton(enabled = !controller.hub.saving, onClick = {
                 controller.saveHub(layout.copy(folders = layout.folders.map {
@@ -131,6 +129,7 @@ fun ServerStrip(
                 name = folders.firstOrNull { key in it.networkIds }?.let { "${it.name} / ${client.settings.networkName}" } ?: client.settings.networkName,
                 icon = infos.firstOrNull { it.id == client.settings.networkId }?.iconUrl?.let { controller.api.iconSource(it) },
                 selected = selectedNetwork == key,
+                glass = device.liquidGlass,
                 offline = client.state == IrcState.DISCONNECTED,
                 badge = HubBadges.format(HubBadges.networkBadge(flags.map { it.buffer })),
                 dimmed = client.settings.networkId in collapsed,
@@ -140,6 +139,21 @@ fun ServerStrip(
         }
         item(key = "add") { AddTile { controller.navigation.addNetwork(null) } }
     }
+    if (vertical) LazyColumn(
+        modifier.width(84.dp).testTag("serverStrip"),
+        state = list,
+        contentPadding = PaddingValues(bottom = com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset.current),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        content = tiles,
+    ) else LazyRow(
+        modifier.fillMaxWidth().height(68.dp).testTag("serverStrip"),
+        state = list,
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = tiles,
+    )
     menu?.let { target ->
         val index = servers.indexOf(target)
         if (index >= 0) ContextMenu(onDismiss = { menu = null }, row = null) {
@@ -172,6 +186,7 @@ private fun ServerTile(
     name: String,
     icon: String?,
     selected: Boolean,
+    glass: Boolean,
     offline: Boolean,
     badge: String?,
     dimmed: Boolean,
@@ -198,7 +213,8 @@ private fun ServerTile(
                 .clip(shape)
                 .background(if (selected) c.accent else tileColor(name))
                 // The glass highlight along the top edge.
-                .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.16f), 0.45f to Color.Transparent))
+                .then(if (glass) Modifier.background(Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.16f), 0.45f to Color.Transparent)) else Modifier)
                 .then(
                     if (offline) Modifier.border(2.dp, c.offline, shape)
                     else Modifier.border(0.5.dp, Color.White.copy(alpha = 0.22f), shape),

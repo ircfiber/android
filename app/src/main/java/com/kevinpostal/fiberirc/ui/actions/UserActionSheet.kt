@@ -32,13 +32,14 @@ import com.kevinpostal.fiberirc.ui.components.TextButton
  */
 @Stable
 class UserActionsState {
-    internal data class Target(val member: IrcMember, val channel: IrcBuffer, val client: IrcClient)
+    internal data class Target(val member: IrcMember, val channel: IrcBuffer, val client: IrcClient,
+                               val epoch: Long = client.connectionEpoch, val actor: String = client.nick)
 
     internal sealed interface Step {
         data object Sheet : Step
         data class Invite(val channels: List<IrcBuffer>) : Step
         data object Kick : Step
-        data class Review(val operation: String) : Step
+        data class Review(val operation: String, val initialRank: String? = null) : Step
         data class Access(val action: String) : Step
         data object Avatar : Step
         data class Service(val section: String, val room: IrcBuffer) : Step
@@ -100,7 +101,12 @@ fun UserActionsHost(
                 onIgnore = { if (hub != null) hub.shell.card = Triple(client, channel, nick) else moderation.confirmBlock(nick) },
                 onUnignore = { moderation.unblock(nick) },
                 onKick = { state.step = UserActionsState.Step.Kick },
-                onReview = { state.step = UserActionsState.Step.Review(it) },
+                onReview = { operation, rank ->
+                    if (target.epoch != client.connectionEpoch || target.actor != client.nick ||
+                        !client.canReview(channel, member, operation, rank)) {
+                        moderation.showError("Channel changed", IllegalStateException("Check the member and your permissions again."))
+                    } else state.step = UserActionsState.Step.Review(operation, rank)
+                },
                 onAccess = { state.step = UserActionsState.Step.Access(it) },
                 onService = { state.step = UserActionsState.Step.Service(it, channel) },
                 onCopyNick = { copyText(context, "Nickname", nick) },
@@ -111,7 +117,8 @@ fun UserActionsHost(
             )
             ActionSheet(
                 title = if (hostmask != null) member.realname.ifEmpty { nick } else nick,
-                subtitle = hostmask?.let { "($it)" },
+                subtitle = listOfNotNull(hostmask, if (client.activeChannel(channel) && channel.member(nick) != null)
+                    liveRoleLabel(member.prefixes) else null).joinToString("\n").ifEmpty { null },
                 actions = buildList {
                     if (hub != null) {
                         add(SheetAction(if (nick.equals(client.nick, true)) "My profile & status" else "Profile & quick message") {
@@ -134,11 +141,12 @@ fun UserActionsHost(
                     moderation.showError("Invite", IllegalStateException("Review this member and channel again."))
                 } else if (client.services?.trusted("chanserv") != null) {
                     state.step = UserActionsState.Step.Service("invite", b)
-                } else client.invite(nick, b)
+                } else if (!client.settings.viaBouncer && client.settings.networkId.isBlank()) client.invite(nick, b)
+                else moderation.showError("Invite", IllegalStateException("Approve ChanServ before inviting this member."))
             } },
-            onDismiss = state::dismiss,
+            onDismiss = { if (state.step === step) state.dismiss() },
         )
-        is UserActionsState.Step.Review -> ChannelReview(moderation.api, client, channel, member, step.operation, state::dismiss)
+        is UserActionsState.Step.Review -> ChannelReview(moderation.api, client, channel, member, step.operation, step.initialRank, state::dismiss)
         is UserActionsState.Step.Service -> ServiceDialog(moderation.api, client, step.section, step.room, nick, state::dismiss)
         UserActionsState.Step.Avatar -> com.kevinpostal.fiberirc.ui.settings.AvatarSettings(
             moderation.api, client.settings.networkId, state::dismiss,
@@ -193,7 +201,7 @@ internal fun userActions(
     onBan: (mask: String) -> Unit,
     onCopyHostmask: (String) -> Unit,
     onEncryption: (() -> Unit)? = null,
-    onReview: ((String) -> Unit)? = null,
+    onReview: ((String, String?) -> Unit)? = null,
     onAccess: ((String) -> Unit)? = null,
     onService: ((String) -> Unit)? = null,
     onCopyNick: (() -> Unit)? = null,
@@ -231,28 +239,37 @@ internal fun userActions(
         if (client.services?.trusted("memoserv") != null) out += SheetAction("Send memo…") { onService("memos") }
     }
     val others = client.buffers.filter { person && it.kind == IrcBufferKind.CHANNEL && it.joined && it !== channel && it.member(nick) == null }
-    if (others.isNotEmpty()) out += SheetAction("Invite to Channel…") { onInvite(others) }
+    if (others.isNotEmpty() && (client.services?.trusted("chanserv") != null ||
+        !client.settings.viaBouncer && client.settings.networkId.isBlank())) {
+        out += SheetAction("Invite to Channel…") { onInvite(others) }
+    }
     if (!nick.equals(client.nick, ignoreCase = true)) {
         out += if (blocked) SheetAction("Unignore", onClick = onUnignore) else SheetAction("Ignore", onClick = onIgnore)
     }
-    if (client.canModerate(channel, member)) {
-        if (client.settings.networkId.isNotBlank()) {
-            if (onReview == null) return out
-            out += SheetAction("Role until they leave…") { onReview("rank") }
-            if (client.services?.trusted("chanserv") != null) out += SheetAction("Mute…") { onReview("mute") }
-            out += SheetAction("Kick…") { onReview("kick") }
-            out += SheetAction("Ban…") { onReview("ban") }
-            out += SheetAction("Remove ban…") { onReview("unban") }
-        } else {
-            for ((prefix, mode, label) in listOf(Triple('@', 'o', "Op"), Triple('%', 'h', "Halfop"), Triple('+', 'v', "Voice"))) {
-                val remove = prefix in member.prefixes
-                out += SheetAction(if (remove) "De" + label.lowercase() else label) {
-                    if (client.canModerate(channel, member)) client.setMode((if (remove) "-" else "+") + mode, listOf(nick), channel)
-                }
+    if (client.settings.networkId.isNotBlank()) {
+        if (onReview != null) {
+            val modes = client.liveRoleModes(channel, member)
+            if (modes.isNotEmpty()) for ((key, label) in liveRoles) {
+                if (key != "none" && key !in modes) continue
+                val choice = if (key == "none") "Remove live role" else "$label (+$key)"
+                out += SheetAction("$choice until they leave…") { onReview("rank", key) }
             }
-            out += SheetAction("Kick…", onClick = onKick)
-            out += SheetAction("Ban…") { onBan(IrcClient.banMask(nick, member.host)) }
+            if (client.canModerate(channel, member)) {
+                if (client.services?.trusted("chanserv") != null) out += SheetAction("Mute…") { onReview("mute", null) }
+                out += SheetAction("Kick…") { onReview("kick", null) }
+                out += SheetAction("Ban…") { onReview("ban", null) }
+                out += SheetAction("Remove ban…") { onReview("unban", null) }
+            }
         }
+    } else if (!client.settings.viaBouncer && client.canModerate(channel, member)) {
+        for ((prefix, mode, label) in listOf(Triple('@', 'o', "Op"), Triple('%', 'h', "Halfop"), Triple('+', 'v', "Voice"))) {
+            val remove = prefix in member.prefixes
+            out += SheetAction(if (remove) "De" + label.lowercase() else label) {
+                if (client.canModerate(channel, member)) client.setMode((if (remove) "-" else "+") + mode, listOf(nick), channel)
+            }
+        }
+        out += SheetAction("Kick…", onClick = onKick)
+        out += SheetAction("Ban…") { onBan(IrcClient.banMask(nick, member.host)) }
     }
     hostmask(member)?.let { mask -> out += SheetAction("Copy Hostmask") { onCopyHostmask(mask) } }
     return out

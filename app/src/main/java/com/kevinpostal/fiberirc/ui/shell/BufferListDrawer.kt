@@ -142,7 +142,10 @@ fun ChannelList(
                     else BufferRow.Buffer(i, b)
                 }
             }.sortedByDescending { it.buffer.highlightCount > 0 }
-            if (unread.isNotEmpty()) { sections[size] = "unread" to "Unread"; addAll(unread) }
+            if (unread.isNotEmpty()) {
+                sections[size] = "unreadRows" to "Unread"
+                if ("unreadRows" in prefs.folded) add(unread.first()) else addAll(unread)
+            }
         }
         val pinned = listed.any { it is BufferRow.Pinned }
         val seen = HashSet<String>()

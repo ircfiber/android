@@ -82,6 +82,7 @@ enum class E2eeOp(val wire: String) {
     Transport("transport"),
     SetContext("setContext"),
     Status("status"),
+    GetPeerClient("getPeerClient"),
     Policy("policy"),
     SetLock("setLock"),
     GetAudience("getAudience"),

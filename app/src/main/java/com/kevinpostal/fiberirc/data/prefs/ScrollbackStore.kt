@@ -33,7 +33,8 @@ class ScrollbackStore(context: Context, private val api: SiteApi) : IrcClientLis
     private val manifestCursors = mutableMapOf<String, String>()
     private var pins: PinListStore? = null
     @Volatile private var epoch = 0L
-    private val inFlight = mutableSetOf<IrcBuffer>()
+    private data class Visit(val generation: Long, val connection: Long, val chat: String, val revision: Long)
+    private val inFlight = mutableMapOf<IrcBuffer, Visit>()
     private val origin = api.url("api").toString()
 
     fun bind(me: Me?, session: IrcSessionManager?, pinList: PinListStore?) {
@@ -177,12 +178,15 @@ class ScrollbackStore(context: Context, private val api: SiteApi) : IrcClientLis
             visits.remove(id); visits.add(id)
             if (visits.size > 48) visits.remove(visits.first())
         }
-        if (!inFlight.add(b)) return
         val generation = epoch
         val connection = c.connectionEpoch
+        val visit = Visit(generation, connection, chat, b.visitRevision)
+        if (inFlight[b] == visit) return
+        inFlight[b] = visit
         val recentKey = key(network, chat, false)
         val warmKey = key(network, chat, true)
-        fun current() = epoch == generation && c.connectionEpoch == connection && eligible(c, b) && b.onScreen
+        fun current() = inFlight[b] === visit && epoch == generation && c.connectionEpoch == connection &&
+            b.visitRevision == visit.revision && b.name == chat && b.onScreen && eligible(c, b)
         scope.launch {
             try {
                 val warm = if (settings.warm && settings.mode in WARM_MODES && b.kind == IrcBufferKind.CHANNEL) read(warmKey, generation) else null
@@ -218,8 +222,8 @@ class ScrollbackStore(context: Context, private val api: SiteApi) : IrcClientLis
                     }
                 }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { if (generation == epoch) storageFailure() }
-            finally { inFlight.remove(b) }
+            catch (_: Exception) { if (current()) storageFailure() }
+            finally { if (inFlight[b] === visit) inFlight.remove(b) }
         }
     }
 
@@ -234,6 +238,7 @@ class ScrollbackStore(context: Context, private val api: SiteApi) : IrcClientLis
     override fun onBufferRemoved(client: IrcClient, buffer: IrcBuffer) = forget(client, buffer)
     override fun onLinesChanged(client: IrcClient, buffer: IrcBuffer) = forget(client, buffer)
     private fun forget(c: IrcClient, b: IrcBuffer) {
+        inFlight.remove(b)
         if (!state.value.recent && !state.value.warm) return
         val generation = epoch
         val keys = listOf(key(c.settings.networkId, b.name, true), key(c.settings.networkId, b.name, false))

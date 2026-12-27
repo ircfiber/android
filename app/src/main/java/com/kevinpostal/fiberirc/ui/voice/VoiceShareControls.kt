@@ -10,6 +10,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -22,16 +24,32 @@ import kotlinx.serialization.json.JsonObject
 internal fun SharedAudio(owner: VoiceRoomOwner, modifier: Modifier) {
     val state by owner.state.collectAsState()
     val pref = state.media
-    var expanded by remember { mutableStateOf(false) }
-    Column(modifier.background(Color.Black.copy(alpha = .78f)).widthIn(max = 180.dp)) {
-        TextButton(onClick = { expanded = !expanded }) { Text("Shared audio · "+if (pref.shareMuted) "Muted" else "${(pref.shareVolume * 100).toInt()}%", color = Color.White) }
-        if (expanded) {
-            Slider(pref.shareVolume, { owner.updateMedia(pref.copy(shareVolume = it)) }, valueRange = 0f..2f)
-            TextButton(onClick = { owner.updateMedia(pref.copy(shareMuted = !pref.shareMuted)) }) {
-                Text(if (pref.shareMuted) "Unmute shared audio" else "Mute shared audio", color = Color.White)
+    var expanded by remember(state.session?.id) { mutableStateOf(false) }
+    val level = "${(pref.shareVolume * 100).toInt()}%"
+    val status = if (pref.shareMuted) "Muted" else level
+    TextButton(
+        onClick = { expanded = true },
+        modifier = modifier.background(Color.Black.copy(alpha = .78f)).semantics { contentDescription = "Shared audio · $status" },
+    ) { Text("Audio · $status", color = Color.White, maxLines = 1) }
+    // A slider over a thumbnail would be clipped, or cover the shared browser's Stop button.
+    if (expanded) AlertDialog(
+        onDismissRequest = { expanded = false },
+        title = { Text("Shared audio · $level") },
+        text = {
+            Column {
+                Slider(
+                    value = pref.shareVolume,
+                    onValueChange = { owner.updateMedia(pref.copy(shareVolume = it)) },
+                    valueRange = 0f..2f,
+                    modifier = Modifier.semantics { contentDescription = "Shared audio volume" },
+                )
+                TextButton(onClick = { owner.updateMedia(pref.copy(shareMuted = !pref.shareMuted)) }) {
+                    Text(if (pref.shareMuted) "Unmute shared audio" else "Mute shared audio")
+                }
             }
-        }
-    }
+        },
+        confirmButton = { TextButton(onClick = { expanded = false }) { Text("Done") } },
+    )
 }
 
 @Composable

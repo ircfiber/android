@@ -47,13 +47,14 @@ import com.kevinpostal.fiberirc.data.e2ee.E2eeRecoveryKey
 import com.kevinpostal.fiberirc.data.e2ee.E2eeService
 import com.kevinpostal.fiberirc.data.e2ee.E2eeServiceState
 import com.kevinpostal.fiberirc.data.e2ee.E2eeTexts
-import com.kevinpostal.fiberirc.data.e2ee.audience
+import com.kevinpostal.fiberirc.data.e2ee.AudienceSnapshot
 import com.kevinpostal.fiberirc.data.e2ee.backupStatus
 import com.kevinpostal.fiberirc.data.e2ee.policy
-import com.kevinpostal.fiberirc.data.e2ee.setAudience
+import com.kevinpostal.fiberirc.data.e2ee.ReaderSelection
 import com.kevinpostal.fiberirc.data.e2ee.unlockWithPasskey
 import com.kevinpostal.fiberirc.data.e2ee.unlockWithRecoveryKey
 import com.kevinpostal.fiberirc.data.irc.IrcBuffer
+import com.kevinpostal.fiberirc.data.irc.IrcClient
 import com.kevinpostal.fiberirc.ui.components.AlertDialog
 import com.kevinpostal.fiberirc.ui.components.AlertMessage
 import com.kevinpostal.fiberirc.ui.components.Checkbox
@@ -190,65 +191,65 @@ fun UnlockDialog(service: E2eeService, onDismiss: () -> Unit) {
     )
 }
 
-/**
- * A channel's encrypted audience (web `AudiencePopover`, iOS `AudiencePickerViewController`): Everyone /
- * Everyone except… / Only…, over the channel's members that have an IRC account (a member without one can't read
- * encrypted messages). Saved per buffer on this device; the count follows membership changes. Presented as a
- * [PageSheet] with its own bar and Save.
- */
+/** Delivery uses the runtime's proven site identities, never an IRC account guessed to be a site account. */
 @Composable
-fun AudienceSheet(service: E2eeService, api: com.kevinpostal.fiberirc.data.api.SiteApi, networkId: String, buffer: IrcBuffer, ownNick: String, revision: Long, onDismiss: () -> Unit) {
+fun AudienceSheet(service: E2eeService, client: IrcClient, buffer: IrcBuffer, revision: Long, onDismiss: () -> Unit) {
+    val state by service.state.collectAsState()
+    val generation = (state as? E2eeServiceState.Running)?.generation
+    androidx.compose.runtime.key(service, generation, client, client.connectionEpoch, buffer, buffer.name) {
+        val selection = remember { ReaderSelection(service, client, buffer) }
+        AudienceEditor(selection, buffer, client.nick, revision,
+            (state as? E2eeServiceState.Running)?.status?.ktAlarm == false, onDismiss)
+    }
+}
+
+@Composable
+private fun AudienceEditor(selection: ReaderSelection, buffer: IrcBuffer, ownNick: String, revision: Long,
+                           trusted: Boolean, onDismiss: () -> Unit) {
     val c = LocalFiberIrcColors.current
     val scope = rememberCoroutineScope()
+    var snapshot by remember { mutableStateOf<AudienceSnapshot?>(null) }
     var audience by remember { mutableStateOf<E2eeAudience?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        audience = try {
-            service.audience(networkId, buffer.name)
+    var reload by remember { mutableStateOf(0) }
+    LaunchedEffect(reload, trusted) {
+        audience = null
+        snapshot = null
+        error = null
+        try {
+            val result = selection.read()
+            snapshot = result
+            audience = result.audience
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            error = E2eeTexts.error(e)
-            null
+        } catch (_: Exception) {
+            error = "Couldn’t verify channel readers. Check your connection and encryption."
         }
     }
-    val self = service.username.orEmpty()
-    val members = remember(revision, buffer) {
-        buffer.members.filter { !it.nick.equals(ownNick, ignoreCase = true) && !it.account.equals(self, ignoreCase = true) }
+    val members = remember(revision, buffer, ownNick) {
+        buffer.members.filterNot { it.nick.equals(ownNick, ignoreCase = true) }
     }
     val a = audience
+    val source = snapshot
     var query by remember { mutableStateOf("") }
-    val state by service.state.collectAsState()
-    val ready = remember(networkId, buffer) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
-    val candidates = members.map { it.account.lowercase() }.filter { it.isNotBlank() && it != "*" }.distinct()
-    val trusted = (state as? E2eeServiceState.Running)?.status?.ktAlarm == false
-    LaunchedEffect(candidates, trusted) {
-        ready.keys.retainAll(candidates.toSet())
-        if (!trusted) ready.clear() else for (account in candidates) {
-            if (account !in ready) ready[account] = com.kevinpostal.fiberirc.ui.shell.readyReader(api, account)
-        }
-    }
-    val accounts = candidates.filter { trusted && ready[it] == true }
-    val readers = if (a == null) emptySet() else E2eeAudience.readers(accounts, a, self)
+    val verified = remember(source, members) { members.mapNotNull { source?.peer(it) } }
+    val readers = remember(a, verified) { if (a == null) 0 else 1 + verified.count(a::allows) }
     val total = members.size + 1
-    val nobody = a != null && a.mode == E2eeAudience.Mode.ONLY && readers.size <= 1
+    val nobody = a?.mode == E2eeAudience.Mode.ONLY && readers <= 1
 
     fun save() {
         val chosen = audience ?: return
+        val before = snapshot ?: return
         saving = true
         scope.launch {
             try {
-                check((service.state.value as? E2eeServiceState.Running)?.status?.ktAlarm == false &&
-                    chosen.accounts.all { account -> ready[account] == true && buffer.members.any { it.account.equals(account, true) } }) {
-                    "A selected account is no longer ready. Check the selection."
-                }
-                service.setAudience(networkId, buffer.name, if (chosen.mode == E2eeAudience.Mode.EVERYONE) E2eeAudience.EVERYONE else chosen)
+                selection.save(before, chosen)
                 onDismiss()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                error = E2eeTexts.error(e)
+            } catch (_: Exception) {
+                error = "Couldn’t confirm this change. Refresh readers and check your selection."
             } finally {
                 saving = false
             }
@@ -258,29 +259,31 @@ fun AudienceSheet(service: E2eeService, api: com.kevinpostal.fiberirc.data.api.S
     PageSheet(onDismiss = { if (!saving) onDismiss() }) {
         Column(Modifier.fillMaxSize()) {
             NavBar(
-                "Who Can Read",
+                "Choose who can read",
                 leading = { NavCloseButton({ if (!saving) onDismiss() }) },
-                trailing = { NavTextButton("Save", ::save, prominent = true, enabled = !saving && a != null && !nobody) },
+                trailing = { NavTextButton("Save", ::save, prominent = true,
+                    enabled = trusted && !saving && a != null && !nobody && error == null) },
             )
             val current = a
-            if (current == null) {
+            if (current == null || source == null || error != null) {
                 Text(
                     error ?: "Loading…",
                     color = if (error != null) c.error else c.textSecondary,
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(Grid.margin),
                 )
+                if (error != null) androidx.compose.material3.TextButton(onClick = { reload++ }) { Text("Refresh readers") }
                 return@Column
             }
             androidx.compose.material3.OutlinedTextField(query, { query = it }, singleLine = true,
                 label = { Text("Search nick or account") }, modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.margin))
-            Text("${readers.size} of $total can read · ${accounts.size} verified accounts", Modifier.padding(Grid.margin), color = c.textSecondary)
+            Text("$readers of $total can read · ${verified.size} verified peers", Modifier.padding(Grid.margin), color = c.textSecondary)
             LazyColumn(Modifier.fillMaxSize()) {
                 item(key = "modes") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = Grid.margin)) {
                         for (mode in E2eeAudience.Mode.entries) {
                             Row(
-                                Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).clickable {
+                                Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).clickable(enabled = !saving) {
                                     if (mode != current.mode) audience = E2eeAudience(mode, emptyList())
                                 },
                                 verticalAlignment = Alignment.CenterVertically,
@@ -292,67 +295,58 @@ fun AudienceSheet(service: E2eeService, api: com.kevinpostal.fiberirc.data.api.S
                         }
                     }
                 }
-                if (current.mode == E2eeAudience.Mode.EVERYONE) {
-                    items(members.filter { it.nick.contains(query, true) || it.account.contains(query, true) }, key = { it.nick }) { member ->
-                        val verified = member.account.lowercase() in accounts
-                        Text("${member.nick} · ${if (verified) "Ready" else "Not verified"}", color = c.chatText,
-                            modifier = Modifier.fillMaxWidth().clickable(enabled = verified && ready.size == candidates.size) {
-                                audience = E2eeAudience(E2eeAudience.Mode.ONLY, accounts - member.account.lowercase())
-                            }.padding(Grid.margin))
+                item(key = "membersHeader") {
+                    Text(
+                        when (current.mode) {
+                            E2eeAudience.Mode.READY -> "Automatic · select a ready member to leave them out"
+                            E2eeAudience.Mode.ONLY -> "Only these accounts"
+                            E2eeAudience.Mode.EXCEPT -> "Everyone except"
+                        },
+                        color = c.sectionText,
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(start = Grid.margin, end = Grid.margin, top = Grid.section, bottom = Grid.gutter),
+                    )
+                }
+                items(members.filter {
+                    query.isBlank() || it.nick.contains(query, true) || it.account.contains(query, true) ||
+                        source.peer(it)?.account?.contains(query, true) == true
+                }, key = { "member:${it.nick}" }) { member ->
+                    val peer = source.peer(member)
+                    val automatic = current.mode == E2eeAudience.Mode.READY
+                    val checked = peer != null && (automatic || current.listed(peer))
+                    fun select(on: Boolean) {
+                        if (peer == null) return
+                        audience = if (automatic) source.copy(audience = current).withAccess(peer, on)
+                            else current.withListed(peer, on)
                     }
-                } else {
-                    item(key = "membersHeader") {
-                        Text(
-                            if (current.mode == E2eeAudience.Mode.ONLY) "Only These Accounts" else "Everyone Except",
-                            color = c.sectionText,
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(start = Grid.margin, end = Grid.margin, top = Grid.section, bottom = Grid.gutter),
-                        )
-                    }
-                    items(members.filter { it.nick.contains(query, true) || it.account.contains(query, true) }, key = { it.nick }) { m ->
-                        val account = m.account.lowercase().takeIf { it in accounts }
-                        val checked = account != null && account in current.accounts
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget).clickable(enabled = account != null) {
-                                val acct = account ?: return@clickable
-                                audience = current.copy(accounts = if (checked) current.accounts - acct else (current.accounts + acct).distinct())
-                            }.padding(horizontal = Grid.margin),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                enabled = account != null,
-                                onCheckedChange = { on ->
-                                    val acct = account ?: return@Checkbox
-                                    audience = current.copy(accounts = if (on) (current.accounts + acct).distinct() else current.accounts - acct)
-                                },
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(m.nick, color = c.chatText)
-                                Text(
-                                    account ?: "No verified encryption device",
-                                    color = c.textSecondary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            if (checked) Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = c.accent)
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = Grid.tapTarget)
+                            .clickable(enabled = !saving && peer != null) { select(!checked) }
+                            .padding(horizontal = Grid.margin),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = checked, enabled = !saving && peer != null, onCheckedChange = ::select)
+                        Column(Modifier.weight(1f)) {
+                            Text(member.nick, color = c.chatText)
+                            Text(peer?.account ?: "No verified encryption device",
+                                color = c.textSecondary, style = MaterialTheme.typography.bodySmall)
                         }
+                        if (checked) Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = c.accent)
                     }
                 }
                 item(key = "footer") {
                     Column(Modifier.fillMaxWidth().padding(Grid.margin)) {
                         Text(
-                            if (nobody) "No one selected can read this" else "${readers.size} of $total can read",
+                            if (nobody) "No one selected can read this" else "$readers of $total can read",
                             color = if (nobody) c.error else c.textSecondary,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.testTag("audienceCount"),
                         )
                         Text(
-                            "Only members signed in to an IRC account with an encryption device can read. People left out see that a message wasn't addressed to them.",
+                            "Only members with a verified, ready identity can read. People left out see that a message wasn't addressed to them.",
                             color = c.textSecondary,
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        error?.let { Text(it, color = c.error, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
             }

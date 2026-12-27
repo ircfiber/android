@@ -131,7 +131,8 @@ internal fun activityDetail(a: BouncerActivity, whenText: String): String =
  * GET+POST /api/me/bouncer/config (typed scope contract), GET+POST /api/me/bouncer/certificates.
  */
 @Composable
-fun BouncerScreen(api: SiteApi, onBack: () -> Unit, manager: com.kevinpostal.fiberirc.data.irc.IrcSessionManager? = null) {
+fun BouncerScreen(api: SiteApi, onBack: () -> Unit, manager: com.kevinpostal.fiberirc.data.irc.IrcSessionManager? = null,
+                  startSection: String? = null) {
     var activityFilter by remember { mutableStateOf("IRC apps") }
     val c = LocalFiberIrcColors.current
     val context = LocalContext.current
@@ -244,9 +245,39 @@ fun BouncerScreen(api: SiteApi, onBack: () -> Unit, manager: com.kevinpostal.fib
         if (advanced.module != null) advanced.backToModules(api) else advanced.leaveScreen(onBack)
     }
     androidx.activity.compose.BackHandler(enabled = advanced.module != null || advanced.hasChanges || advanced.busy) { back() }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val sections = remember(bouncer, devices.isNotEmpty()) {
+        val b = bouncer
+        bouncerDestinations.filter { label ->
+            when (label) {
+                "Networks" -> b != null && bouncerEndpoint(b).isNotEmpty()
+                "Your apps · Devices" -> devices.isNotEmpty()
+                "Activity" -> !b?.activity.isNullOrEmpty()
+                "Certificates" -> b != null && bouncerSupportsCertificates(b)
+                "ZNC options & Modules" -> b != null && bouncerSupportsConfig(b)
+                else -> true
+            }
+        }
+    }
+    var jumped by remember(startSection) { mutableStateOf(false) }
+    LaunchedEffect(startSection, enabled, bouncer) {
+        if (enabled && bouncer != null && startSection != null && !jumped) {
+            jumped = true
+            val index = sections.indexOf(startSection)
+            if (index >= 0) listState.scrollToItem(index)
+            else alerts.show("Section unavailable", "$startSection isn’t available for this account.")
+        }
+    }
     SettingsScaffold(
         title = "Bouncer",
         onBack = ::back,
+        listState = listState,
+        below = {
+            if (enabled && bouncer != null) PopUpRow(appLabel("On this page"), sections,
+                sections[listState.firstVisibleItemIndex.coerceAtMost(sections.lastIndex)], { it }) { label ->
+                scope.launch { listState.scrollToItem(sections.indexOf(label)) }
+            }
+        },
         refreshing = refreshing,
         onRefresh = { refreshing = true; scope.launch { load() } },
         message = message,
@@ -803,6 +834,9 @@ private fun rememberAdvancedUiState(): AdvancedUiState {
 }
 
 internal data class PendingAction(val action: BouncerAction, val effects: String)
+
+internal val bouncerDestinations = listOf("Connections", "Password", "Networks", "Your apps · Connected",
+    "Your apps · Devices", "Activity", "Access", "Certificates", "ZNC options & Modules")
 
 /** The Advanced editors as lazy rows; mounted only when the server advertises the typed config contract. */
 private fun LazyListScope.advancedSection(api: SiteApi, bouncer: Bouncer, ui: AdvancedUiState) {

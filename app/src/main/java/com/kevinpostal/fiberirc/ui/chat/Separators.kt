@@ -162,7 +162,7 @@ fun MotdFoldRow(row: ChatRow.MotdFold, style: ChatRowStyle, onToggle: () -> Unit
 }
 
 /** The list's top item: a spinner while a CHATHISTORY page loads, "Start of conversation" once exhausted. */
-enum class HistoryHeaderState { IDLE, LOADING, EXHAUSTED, FAILED }
+enum class HistoryHeaderState { IDLE, LOADING, EXHAUSTED, FAILED, UNAVAILABLE }
 
 /** Server buffers never page; others show [IrcBuffer.historyLoading] / [IrcBuffer.historyExhausted]. */
 fun historyHeaderState(buffer: IrcBuffer): HistoryHeaderState {
@@ -170,6 +170,7 @@ fun historyHeaderState(buffer: IrcBuffer): HistoryHeaderState {
     return when {
         pages && buffer.historyLoading -> HistoryHeaderState.LOADING
         pages && buffer.historyFailed -> HistoryHeaderState.FAILED
+        pages && buffer.historyDenied -> HistoryHeaderState.UNAVAILABLE
         pages && buffer.historyExhausted -> HistoryHeaderState.EXHAUSTED
         else -> HistoryHeaderState.IDLE
     }
@@ -185,6 +186,8 @@ fun HistoryHeader(state: HistoryHeaderState, style: ChatRowStyle, modifier: Modi
             HistoryHeaderState.EXHAUSTED ->
                 Text("Start of conversation", style = ChatRowStyle.caption, color = style.colors.textTertiary)
             HistoryHeaderState.FAILED -> Text("Couldn’t load messages. Retry", style = ChatRowStyle.caption, color = style.colors.accent)
+            HistoryHeaderState.UNAVAILABLE -> Text("Older messages unavailable. Check access and reconnect.",
+                style = ChatRowStyle.caption, color = style.colors.textTertiary)
             HistoryHeaderState.IDLE -> Unit
         }
     }

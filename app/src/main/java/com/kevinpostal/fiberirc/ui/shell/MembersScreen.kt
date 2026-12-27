@@ -178,11 +178,10 @@ fun MembersScreen(
                 items(s.members, key = { "m:${s.category}:${it.nick}" }) { m ->
                     val label = buildAnnotatedString {
                         if (m.nick in selected) append("Selected · ")
-                        val symbol = m.prefixes.firstOrNull()
-                        if (showMemberPrefixes && symbol != null) {
+                        if (showMemberPrefixes && m.prefixes.isNotEmpty()) {
                             withStyle(
                                 SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = prefixColor(m.prefixes, c)),
-                            ) { append("$symbol ") }
+                            ) { append("${m.prefixes} ") }
                         }
                         withStyle(SpanStyle(color = if (showAway && m.away) c.textTertiary else c.chatText)) { append(m.nick) }
                     }

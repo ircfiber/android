@@ -20,10 +20,11 @@ private val shortcuts = listOf(
     "Alt ↑ / ↓ — Previous / next chat", "Alt Shift ↑ / ↓ — Previous / next unread",
     "Ctrl R — Mark chat read", "Ctrl Shift R — Mark all read", "Ctrl , — Settings",
     "↑ / ↓ — Recall sent lines", "Ctrl ↑ — Edit last message", "Esc — Cancel edit, reply or completion",
-    "Tab / Shift Tab — Cycle completions", "Shift Enter — New line", "Ctrl B / I / U — Bold / italic / underline",
+    "Tab / Shift Tab — Cycle completions", "/ then Tab — Command help", "Shift Enter — New line", "Ctrl B / I / U — Bold / italic / underline",
     "/ns INFO, IDENTIFY, REGISTER, CONFIRM, GROUP, RECOVER, LOGOUT, ALIST, GROUPS, AJOIN, CERT, SET",
     "/cs INFO, REGISTER, TOPIC, SYNC, UP, DOWN, ACCESS, AKICK, MLOCK, SET, ENTRYMSG",
-    "/ms LIST, READ, SEND, IGNORE, SET", "/hs INFO, ON, OFF, REQUEST",
+    "/ms LIST, READ, SEND, IGNORE, SET", "/ms SENDGROUP !group message · SENDOPS #channel message (Atheme)",
+    "/hs INFO, ON, OFF, REQUEST",
     "// — Send a literal slash",
 ) + ChatCommand.syntax.keys.sorted().map(ChatCommand::help)
 

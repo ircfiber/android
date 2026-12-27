@@ -48,6 +48,7 @@ import com.kevinpostal.fiberirc.data.calls.CallCenter
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomKind
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
 import com.kevinpostal.fiberirc.data.voice.mayPublish
+import com.kevinpostal.fiberirc.data.voice.maySpeakNow
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -190,9 +191,36 @@ private fun VoiceDockStrip(
     }
     val elapsed = ((now - state.connectedAt) / 1000).coerceAtLeast(0)
     if (state.media.hidden && state.error == null && state.recovery == null && connected && !state.pending) {
-        Row(Modifier.background(c.inputArea)) {
-            TextButton(onClick = { owner.updateMedia(state.media.copy(hidden = false)) }) { Text("Show voice controls · "+room?.name.orEmpty()) }
-            if (!state.muted) TextButton(onClick = { owner.perform { owner.setMuted(true) } }) { Text("Mute") }
+        var options by remember(session?.id) { mutableStateOf(false) }
+        Row(modifier.fillMaxWidth().background(c.inputArea)) {
+            TextButton(onClick = { owner.updateMedia(state.media.copy(hidden = false)) }, modifier = Modifier.weight(1f)) {
+                Text("Show voice controls · " + room?.name.orEmpty(), maxLines = 1)
+            }
+            if (session != null && !state.muted) TextButton(onClick = { owner.perform { owner.setMuted(true) } }) { Text("Mute") }
+            if (session != null) TextButton(onClick = { options = true }) { Text("More") }
+        }
+        if (options && session != null) {
+            ActionSheet(
+                title = room?.name ?: stringResource(R.string.voice_audio), subtitle = null,
+                actions = buildList {
+                    if (state.micBusy || voiceUnmuteAllowed(state.muted, state.maySpeakNow(), state.deafened, session.serverMuted, session.canSpeak)) {
+                        val label = when {
+                            state.micBusy -> "Cancel microphone request"
+                            !state.muted -> stringResource(R.string.voice_mute)
+                            state.media.pushToTalk -> "Arm microphone"
+                            else -> stringResource(R.string.voice_unmute)
+                        }
+                        add(SheetAction(label) { owner.perform { owner.setMuted(state.micBusy || !state.muted) } })
+                    }
+                    add(SheetAction(stringResource(if (state.deafened) R.string.voice_undeafen else R.string.voice_deafen)) {
+                        owner.perform { owner.setDeafened(!state.deafened) }
+                    })
+                    add(SheetAction(stringResource(if (inCall) R.string.voice_end_call else R.string.voice_control_leave), destructive = true) {
+                        if (inCall && calls != null && calls.active.value?.roomId == session.roomId) calls.hangUp() else owner.perform { owner.leave() }
+                    })
+                },
+                onDismiss = { options = false },
+            )
         }
         return
     }
@@ -223,12 +251,12 @@ private fun VoiceDockStrip(
         if (state.error != null) TextButton(onClick = owner::clearError) { Text("Close notice") }
         Row(horizontalArrangement = Arrangement.spacedBy(Grid.unit), verticalAlignment = Alignment.CenterVertically) {
             DockButton(
-                if (state.media.pushToTalk && state.muted) "Arm" else stringResource(if (state.muted) R.string.voice_control_unmute else R.string.voice_control_mute),
+                if (state.micBusy) "Cancel" else if (state.media.pushToTalk && state.muted) "Arm" else stringResource(if (state.muted) R.string.voice_control_unmute else R.string.voice_control_mute),
                 muteTag,
-                enabled = session != null &&
-                    voiceUnmuteAllowed(state.muted, connected, state.deafened, session.serverMuted, session.canSpeak),
-                description = stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute),
-            ) { owner.perform { owner.setMuted(!state.muted) } }
+                enabled = session != null && (state.micBusy ||
+                    voiceUnmuteAllowed(state.muted, state.maySpeakNow(), state.deafened, session.serverMuted, session.canSpeak)),
+                description = if (state.micBusy) "Cancel microphone request" else stringResource(if (state.muted) R.string.voice_unmute else R.string.voice_mute),
+            ) { owner.perform { owner.setMuted(state.micBusy || !state.muted) } }
             DockButton(
                 stringResource(if (state.deafened) R.string.voice_undeafen else R.string.voice_deafen),
                 "voiceDeafen",
@@ -244,7 +272,7 @@ private fun VoiceDockStrip(
                 )
             }
             DockButton(stringResource(if (inCall) R.string.voice_end_call else R.string.voice_control_leave), leaveTag, enabled = session != null) {
-                if (inCall) calls?.hangUp() else owner.perform { owner.leave() }
+                if (inCall && calls != null && calls.active.value?.roomId == room?.id) calls.hangUp() else owner.perform { owner.leave() }
             }
             DockButton(if (expanded) "Less" else "More", "voiceExpand", true) { expanded = !expanded }
             Box(

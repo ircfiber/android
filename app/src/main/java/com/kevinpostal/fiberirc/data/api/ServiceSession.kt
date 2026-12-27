@@ -31,6 +31,7 @@ internal enum class Inquiry(val kind: String, val pin: String = "chanserv") {
     discover("", ""), channelInfo("channel"), channelAccessList("channelAccess"), channelModeLockList("modeLocks"),
     channelAkickList("channelAkicks"), channelOptionList("channelOptions"), channelEntryMessageList("channelEntryMessages"),
     channelClonePreview("channelClonePreview"), channelJoinAssist("channelJoinAssist"),
+    channelBanSearch("channelBanSearch"), groupInfo("group", "groupserv"), memoOpsInfo("memoOps", "memoserv"),
     botList("bots", "botserv"), botInfo("channelBot", "botserv"), relayStatus("relay", "botserv"),
     accountInfo("account", "nickserv"), accountGroups("groups", "nickserv"), accountSettings("accountSettings", "nickserv"),
     accountCertList("certs", "nickserv"), accountAjoinList("ajoin", "nickserv"), accountAlist("alist", "nickserv"),
@@ -42,6 +43,7 @@ internal enum class Inquiry(val kind: String, val pin: String = "chanserv") {
 
 internal enum class Change(val basis: Inquiry, val revision: Boolean = true) {
     channelRegister(Inquiry.channelInfo), channelTopicSet(Inquiry.channelInfo), channelTopicLock(Inquiry.channelInfo),
+    channelRecover(Inquiry.channelInfo), memoSendGroup(Inquiry.groupInfo), memoSendOps(Inquiry.memoOpsInfo),
     channelKeepTopic(Inquiry.channelInfo), channelSync(Inquiry.channelInfo), channelUp(Inquiry.channelInfo), channelDown(Inquiry.channelInfo),
     channelAccessSet(Inquiry.channelAccessList), channelAccessRemove(Inquiry.channelAccessList),
     channelModeLockChange(Inquiry.channelModeLockList), channelAkickAdd(Inquiry.channelAkickList), channelAkickRemove(Inquiry.channelAkickList),
@@ -63,8 +65,17 @@ internal enum class Change(val basis: Inquiry, val revision: Boolean = true) {
     akillAdd(Inquiry.akillList), akillRemove(Inquiry.akillList), hostActivate(Inquiry.hostWaiting), hostReject(Inquiry.hostWaiting),
     globalSend(Inquiry.globalQueue);
 
-    fun permits(state: String) = state == "allowed" || state == "service_checked" && this != channelRegister &&
+    fun permits(state: String) = state == "allowed" || state == "service_checked" && this != channelRegister && this != channelRecover &&
         (basis.pin == "chanserv" || basis.pin == "botserv")
+}
+
+private val groupName = Regex("""![^#&+!@\s*?,:\x00-\x1f\x7f][^!@\s*?,:\x00-\x1f\x7f]*""")
+internal fun isServiceGroup(value: String) = groupName.matches(value) && value.encodeToByteArray().size <= 31
+
+internal fun validMemoReceipt(data: JsonObject, destination: String): Boolean {
+    val count = data["recipients"] as? JsonPrimitive ?: return false
+    return data.str("kind") == "memoSent" && destination.isNotBlank() && data.str("recipient").equals(destination, true) &&
+        !count.isString && (count.intOrNull ?: 0) > 0
 }
 
 internal class ServiceFailure(message: String) : Exception(message)
@@ -173,6 +184,10 @@ internal class ServiceSession(private val api: SiteApi, val client: IrcClient) :
             "Approve ${inquiry.pin} in Settings → Services first.")
         ensureServices(actor.isNotEmpty() || inquiry in listOf(Inquiry.channelInfo, Inquiry.accountInfo, Inquiry.discover),
             "Identify your IRC account first.")
+        if (inquiry == Inquiry.groupInfo) ensureServices(isServiceGroup(params.str("group")), "Invalid GroupServ name.")
+        if (inquiry == Inquiry.memoOpsInfo || inquiry == Inquiry.channelBanSearch) {
+            ensureServices(config?.trusted("chanserv") != null && params.str("channel").isNotBlank(), "Approve ChanServ first.")
+        }
         val serial = generation
         val readParams = if (inquiry == Inquiry.accountInfo && params.isEmpty())
             fields("account" to actor.ifEmpty { ownNick }) else params
@@ -181,11 +196,14 @@ internal class ServiceSession(private val api: SiteApi, val client: IrcClient) :
         ensureServices(view.current())
         val data = view.data
         ensureServices(inquiry.kind.isEmpty() || data.str("kind") == inquiry.kind, "Service returned an incomplete view.")
-        for (key in if (inquiry == Inquiry.memoCheck) listOf("account") else listOf("channel", "targetChannel", "section", "targetNick")) {
+        if (inquiry == Inquiry.groupInfo || inquiry == Inquiry.memoOpsInfo || inquiry == Inquiry.channelBanSearch)
+            ensureServices(data.str("provider") == "atheme", "No verified Atheme response.")
+        for (key in if (inquiry == Inquiry.memoCheck) listOf("account") else listOf("channel", "targetChannel", "section", "targetNick", "group")) {
             if (key in params) ensureServices(params.str(key).equals(data.str(key), true), "Service scope changed.")
         }
         if (inquiry == Inquiry.memoList) ensureServices(data.str("channel").equals(params.str("channel"), true))
-        if (inquiry.pin == "memoserv" && inquiry != Inquiry.memoCheck || inquiry.pin == "nickserv" && inquiry != Inquiry.accountInfo)
+        if (inquiry.pin == "memoserv" && inquiry != Inquiry.memoCheck && inquiry != Inquiry.memoOpsInfo ||
+            inquiry.pin == "nickserv" && inquiry != Inquiry.accountInfo)
             ensureServices(data.str("account").equals(actor, true), "Account changed. Refresh to continue.")
         return view
     }
@@ -201,6 +219,13 @@ internal class ServiceSession(private val api: SiteApi, val client: IrcClient) :
         }
         ensureServices(view.inquiry == basis && view.scope.all { (key, value) -> params[key] == value })
         if (basis == Inquiry.memoList) ensureServices(view.scope["channel"] == params["channel"])
+        if (change == Change.memoSend) ensureServices(!params.str("recipient").startsWith('!'), "Open the GroupServ entry in Saved access.")
+        if (change == Change.channelRecover) ensureServices(view.data.str("provider") == "atheme" && view.data.flag("registered"))
+        if (change == Change.memoSendGroup || change == Change.memoSendOps) {
+            val text = params.str("text")
+            ensureServices(config?.trusted("memoserv") != null && view.data.str("provider") == "atheme" &&
+                text.isNotBlank() && text == text.trim() && text.none(Char::isISOControl))
+        }
         if (basis == Inquiry.accountInfo) ensureServices(view.scope.isEmpty())
         if (basis.pin == "nickserv" && config?.trusted("nickserv") == null) ensureServices(
             change in listOf(Change.accountRegister, Change.accountConfirm) &&
@@ -211,7 +236,13 @@ internal class ServiceSession(private val api: SiteApi, val client: IrcClient) :
         ensureServices(params.values.none { it is JsonPrimitive && it.isString && it.content.any { c -> c in "\u0000\r\n" } },
             "Remove line breaks and try again.")
         view.consume()
-        return request(change.name, params, view.generation, view.revision.takeIf { change.revision })
+        val result = request(change.name, params, view.generation, view.revision.takeIf { change.revision })
+        if (change == Change.memoSendGroup || change == Change.memoSendOps) {
+            val destination = if (change == Change.memoSendGroup) params.str("group") else params.str("channel")
+            ensureServices(validMemoReceipt(result.obj("data"), destination),
+                "Delivery unconfirmed. Check with recipients before sending again.")
+        }
+        return result
     }
 
     private suspend fun request(action: String, params: JsonObject, serial: Long, revision: String?): JsonObject {

@@ -42,8 +42,7 @@ internal fun HubDestinations(hub: HubPeople, events: VoiceRoomOwner, device: Dev
         kotlinx.coroutines.delay(150L)
         shell.api.me().onSuccess { me ->
             if (account == events.accountId && account == me.id && revision == events.hubRevision.value) {
-                hub.stores.reloadFromMe(me)
-                hub.stores.blockList.load(me.ignores)
+                hub.stores.reloadFromHub(me, events.removedDeviceRevision)
             }
         }
     }

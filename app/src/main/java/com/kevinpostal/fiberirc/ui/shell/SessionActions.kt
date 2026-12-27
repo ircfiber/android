@@ -30,7 +30,7 @@ enum class SignOutKeysChoice {
 /**
  * Leaving the account, from Settings or the chat's gear menu (ports `SessionActions.swift`). Either way this
  * install stops getting the account's pushes first, nothing of the account stays cached, and the sign-in screen
- * replaces the session. `DeviceIdentity` is never touched; the block list isn't reset (iOS neither).
+ * replaces the session. `DeviceIdentity` is never touched.
  *
  * With an encryption store on this device, [signOut] first asks (through [keysChoice], answered by the session's
  * sign-out dialog) whether to keep this device's encrypted history or remove its keys; removal revokes the device
@@ -53,6 +53,8 @@ class SessionActions(
 
     /** A sign-out waiting for the keep/remove answer; the session's dialog completes it. */
     val keysChoice: StateFlow<CompletableDeferred<SignOutKeysChoice>?> = _keysChoice.asStateFlow()
+
+    internal fun usernameChosen(accountId: String) = stores.accountSettings.usernameChosen(accountId)
 
     /**
      * Asks keep/remove when this device holds the account's encrypted store (returns without signing out on Cancel),

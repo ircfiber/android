@@ -40,10 +40,11 @@ internal class VoiceChannel(val manager: IrcSessionManager, val open: (String) -
 }
 internal val LocalChannel = staticCompositionLocalOf<VoiceChannel?> { null }
 
-internal fun IrcClient.voiceNick(username: String): String = buffers.asSequence().flatMap { it.members.asSequence() }
-    .firstOrNull { it.account.isNotBlank() && it.account.equals(username, true) }?.nick ?: username
 
-private fun IrcClient.writable(buffer: IrcBuffer): Boolean = state == IrcState.CONNECTED && buffer.joined &&
+private fun IrcClient.readyForVoiceChat() = state == IrcState.CONNECTED &&
+    (!settings.viaBouncer || upstreamConnected && attachSynced)
+
+internal fun IrcClient.writable(buffer: IrcBuffer): Boolean = activeChannel(buffer) &&
     lockDecision(buffer.name) == IrcLockDecision.OFF && ('m' !in buffer.channelModes || (buffer.member(nick)?.rank ?: 0) > 0)
 
 /** Track one admission across navigation. Never post for a foreign session, a call, or to a fallback network. */
@@ -57,16 +58,17 @@ internal fun VoiceChannelLink(link: VoiceChannel, owner: VoiceRoomOwner, baseUrl
     val client = fiberVoiceClient(link.manager)
     val buffer = client?.buffer(channel)
     var announced by remember { mutableStateOf<Triple<String, IrcClient, IrcBuffer>?>(null) }
-    LaunchedEffect(session?.id, channel, s.phase, client?.state) {
+    val ready = client?.readyForVoiceChat() == true
+    LaunchedEffect(session?.id, channel, s.phase, client, ready) {
         val old = announced
         if (old != null && (old.first != session?.id || old.third.name != channel || s.phase == "disconnected")) {
             announced = null
             if (old.second === client && old.second.writable(old.third)) old.second.sendMessage("left voice", old.third, true)
         }
-        if (s.phase == "connected" && client?.state == IrcState.CONNECTED && channel.isNotBlank() &&
+        if (s.phase == "connected" && client != null && ready && channel.isNotBlank() &&
             room?.joinTextChannel == true && buffer?.joined != true) client.joinChannel(channel)
     }
-    LaunchedEffect(session?.id, channel, room?.announceVoiceActivity, buffer?.joined, s.phase) {
+    LaunchedEffect(session?.id, channel, room?.announceVoiceActivity, buffer?.let { client?.writable(it) }, s.phase) {
         if (session != null && room?.announceVoiceActivity == true && channel.isNotBlank() && client != null &&
             buffer != null && client.writable(buffer) && s.phase == "connected" && announced == null) {
             announced = Triple(session.id, client, buffer)
@@ -105,15 +107,19 @@ internal fun VoiceBanner(client: IrcClient, buffer: IrcBuffer) {
 }
 
 @Composable
-internal fun ChannelInvites(room: VoiceRoom, client: IrcClient, baseUrl: String, owner: VoiceRoomOwner) {
+internal fun ChannelInvites(room: VoiceRoom, client: IrcClient, baseUrl: String, owner: VoiceRoomOwner, liveNicks: Map<String, String>) {
     val link = LocalChannel.current ?: return
     link.manager.revision.collectAsState().value
     val channel = validVoiceChannel(room.textChannel)
     val buffer = client.buffer(channel) ?: return
     if (room.kind == VoiceRoomKind.CALL || !client.writable(buffer) || owner.state.value.phase != "connected") return
-    val present = room.humans().map { client.voiceNick(it.username).lowercase() }.toSet()
-    val candidates = buffer.members.asSequence().filter { it.nick.lowercase() !in present && !it.nick.equals(client.nick, true) &&
-        !client.serviceIdentity(it.nick, it.host) }.take(50).toList()
+    val humans = room.humans()
+    val candidates = buffer.members.asSequence().filter { member ->
+        !member.nick.equals(client.nick, true) && !client.serviceIdentity(member.nick, member.host) && humans.none { person ->
+            liveNicks[person.sessionId]?.equals(member.nick, true)
+                ?: (person.username.equals(member.account, true) || person.username.equals(member.nick, true))
+        }
+    }.take(50).toList()
     if (candidates.isEmpty()) return
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(link) { while (true) { delay(1000); now = SystemClock.elapsedRealtime() } }
@@ -125,7 +131,11 @@ internal fun ChannelInvites(room: VoiceRoom, client: IrcClient, baseUrl: String,
             val nick = member.nick; val key = nick.lowercase()
             val until = link.invites[key] ?: 0L
             LinkButton(if (until > now) "Invited $nick" else "Invite $nick", enabled = until <= now) {
-                if (client.writable(buffer) && buffer.member(nick) != null && (link.invites[key] ?: 0) <= SystemClock.elapsedRealtime()) {
+                val current = owner.state.value
+                if (current.phase != "connected" || current.session?.takeIf { it.ownedByThisClient }?.roomId != room.id ||
+                    !client.writable(buffer) || buffer.member(nick) !== member) {
+                    error = "Invitation not sent. Check the room and channel membership."
+                } else if ((link.invites[key] ?: 0) <= SystemClock.elapsedRealtime()) {
                     val text = "${client.nick} invited you to ${room.name} · ${voiceRoomInviteUrl(baseUrl)}"
                     val sent = client.sendWire(nick, "NOTICE", listOf(text), emptyMap(), null)
                     if (sent == IrcWireResult.SENT) { link.invites[key] = SystemClock.elapsedRealtime() + 600_000; error = null }
@@ -171,10 +181,11 @@ internal fun VoiceChat(room: VoiceRoom, client: IrcClient?, close: () -> Unit, o
     LaunchedEffect(joining) { if (joining) { delay(10_000); joining = false } }
     Column(Modifier.fillMaxSize().imePadding().background(c.groupedBackground).padding(12.dp)) {
         Row { TextButton(onClick = close) { Text("Close") }; TextButton(onClick = open, enabled = client != null) { Text("Open $name in IRC") } }
-        if (client == null || name.isBlank() || client.state != IrcState.CONNECTED) { Text("IRC Fiber is offline.", color = c.error); return@Column }
+        if (client == null || name.isBlank() || !client.readyForVoiceChat()) { Text("IRC Fiber is offline.", color = c.error); return@Column }
         if (buffer?.joined != true) {
             LinkButton(if (joining) "Joining…" else "Join $name", enabled = !joining) { joining = true; client.joinChannel(name) }; return@Column
         }
+        if (!client.activeChannel(buffer)) { Text("Waiting to join $name…", color = c.textPrimary); return@Column }
         if (client.lockDecision(name) != IrcLockDecision.OFF) { Text("Open encrypted chat in IRC.", color = c.textPrimary); return@Column }
         val foreground by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
         val latest = buffer.lines.lastOrNull()

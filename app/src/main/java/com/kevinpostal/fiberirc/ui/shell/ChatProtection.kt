@@ -10,9 +10,8 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import com.kevinpostal.fiberirc.data.irc.*
 import com.kevinpostal.fiberirc.data.e2ee.*
-import com.kevinpostal.fiberirc.data.api.SiteApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 
 @Composable
 internal fun Versions(shell: ShellController, client: IrcClient, channel: IrcBuffer) {
@@ -51,54 +50,62 @@ internal fun Versions(shell: ShellController, client: IrcClient, channel: IrcBuf
     }
 }
 
-/** Directory entries must come from the server for an authenticated IRC account, never a nickname guess. */
-internal suspend fun readyReader(api: SiteApi, account: String): Boolean =
-    api.ktLookup(account).getOrNull()?.devices?.any { !it.service && it.credential.isNotBlank() && it.ktSeq > 0 } == true
-
 @Composable
 internal fun ReaderControl(shell: ShellController, client: IrcClient, channel: IrcBuffer, nick: String) {
     val service = shell.manager.e2ee ?: return
     val state by service.state.collectAsState()
     val running = state as? E2eeServiceState.Running ?: return
     shell.manager.revision.collectAsState().value
-    val account = channel.member(nick)?.account?.lowercase()?.takeUnless { it.isBlank() || it == "*" || it.equals(service.username, true) } ?: return
-    if (!client.activeChannel(channel) || client.lockDecision(channel.name) != IrcLockDecision.ENCRYPT || running.status.ktAlarm) return
-    val scope = rememberCoroutineScope()
-    val network = client.settings.networkId
-    var current by remember(account) { mutableStateOf<E2eeAudience?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-    LaunchedEffect(account) {
-        if (readyReader(shell.api, account)) runCatching { service.audience(network, channel.name) }
-            .fold({ current = it }, { error = E2eeTexts.error(it) })
-        else error = "No verified reading device for $account"
-    }
-    if (error.isNotEmpty()) Text(error)
-    val a = current ?: return
-    val enabled = account in E2eeAudience.readers(listOf(account), a, service.username.orEmpty())
-    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Checkbox(enabled, enabled = !busy, onCheckedChange = { checked ->
-            busy = true
-            scope.launch {
-                try {
-                    val mode = if (a.mode == E2eeAudience.Mode.EVERYONE) E2eeAudience.Mode.ONLY else a.mode
-                    val accounts = if (a.mode != E2eeAudience.Mode.EVERYONE) a.accounts else {
-                        val all = channel.members.map { it.account.lowercase() }.distinct().filter { it.isNotBlank() && it != "*" && !it.equals(service.username, true) }
-                        all.filter { readyReader(shell.api, it) }
-                    }
-                    val add = checked == (mode == E2eeAudience.Mode.ONLY)
-                    val chosen = if (add) (accounts + account).distinct() else accounts - account
-                    check(client.activeChannel(channel) && channel.member(nick)?.account.equals(account, true) &&
-                        client.lockDecision(channel.name) == IrcLockDecision.ENCRYPT && service.audience(network, channel.name) == a &&
-                        (service.state.value as? E2eeServiceState.Running)?.status?.ktAlarm == false && readyReader(shell.api, account))
-                    val next = E2eeAudience(mode, chosen)
-                    service.setAudience(network, channel.name, next)
-                    current = next
-                } catch (e: Exception) { if (isActive) error = "Reader not changed. Check identity and encryption, then retry." }
-                finally { busy = false }
+    val member = channel.member(nick) ?: return
+    if (!client.activeChannel(channel) || nick.equals(client.nick, true) ||
+        client.lockDecision(channel.name) != IrcLockDecision.ENCRYPT || running.status.ktAlarm) return
+
+    key(service, running.generation, client, client.connectionEpoch, channel, channel.name, member.nick, member.account) {
+        val selection = remember { ReaderSelection(service, client, channel) }
+        val scope = rememberCoroutineScope()
+        var snapshot by remember { mutableStateOf<AudienceSnapshot?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf("") }
+        var reload by remember { mutableStateOf(0) }
+        LaunchedEffect(reload) {
+            error = ""
+            snapshot = try {
+                selection.read().also {
+                    if (it.peer(member) == null) error = "No verified reading device for $nick."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "Couldn’t verify channel readers."
+                null
             }
-        })
-        Text("Can read my encrypted messages")
+        }
+        val current = snapshot
+        val peer = current?.peer(member)
+        if (error.isNotEmpty()) {
+            Text(error)
+            TextButton(onClick = { reload++ }) { Text("Refresh readers") }
+        } else if (current != null && peer != null) {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Checkbox(current.audience.allows(peer), enabled = !busy, onCheckedChange = { checked ->
+                    busy = true
+                    scope.launch {
+                        try {
+                            val chosen = current.withAccess(peer, checked)
+                            selection.save(current, chosen)
+                            snapshot = current.copy(audience = chosen)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            error = "Couldn’t confirm this change. Refresh readers and check your selection."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                })
+                Text("Can read my encrypted messages · ${peer.account}")
+            }
+        }
     }
 }
 

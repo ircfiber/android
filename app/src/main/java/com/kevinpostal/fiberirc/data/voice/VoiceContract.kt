@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -120,6 +121,19 @@ object VoiceContract {
     private fun objectValue(value: JsonElement): JsonObject = value as? JsonObject ?: error("Invalid voice object")
     private fun strings(raw: JsonObject, vararg keys: String) {
         for (key in keys) require((raw[key] as? JsonPrimitive)?.isString == true) { "Invalid voice string: $key" }
+    }
+    fun participantNicks(value: JsonElement, target: String? = null): Map<String, String> {
+        val rows = objectValue(value)["participants"] as? JsonArray ?: return emptyMap()
+        if (target != null && rows.size != 1) return emptyMap()
+        val result = mutableMapOf<String, String>()
+        for (entry in rows) {
+            val row = entry as? JsonObject ?: return emptyMap()
+            val id = (row["sessionId"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return emptyMap()
+            val nick = (row["nick"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return emptyMap()
+            if (id.isBlank() || nick.isBlank() || target != null && target != id || result.put(id, nick) != null)
+                return emptyMap()
+        }
+        return result
     }
     private fun revision(raw: JsonObject) {
         strings(raw, "revision")

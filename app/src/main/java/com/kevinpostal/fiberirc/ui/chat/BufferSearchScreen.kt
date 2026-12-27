@@ -223,6 +223,7 @@ fun BufferSearchScreen(
                     var note: String? = null
                     var canPage = false
                     when {
+                        buffer.historyDenied -> note = "Older messages unavailable. Check access and reconnect."
                         buffer.historyExhausted -> note = "Searched the whole conversation."
                         loading -> note = "Searching older messages…"
                         client.canRequestOlderHistory(buffer) -> canPage = true

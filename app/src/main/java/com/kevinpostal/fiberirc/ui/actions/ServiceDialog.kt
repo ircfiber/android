@@ -60,6 +60,7 @@ internal class Panel(
         when (section) {
             "channel", "invite" -> ServicePage(Inquiry.channelInfo, room)
             "assist" -> ServicePage(Inquiry.channelJoinAssist, room)
+            "group" -> ServicePage(Inquiry.groupInfo, fields("group" to target))
             "bot" -> ServicePage(Inquiry.botInfo, room)
             "memos", "channelMemo" -> ServicePage(Inquiry.memoList, initial = target.takeIf { it.isNotBlank() })
             "host" -> ServicePage(Inquiry.hostInfo)
@@ -112,7 +113,13 @@ internal class Panel(
             ensureServices(info.services == client.services && info.connectedAtMs == client.connectionEpoch,
                 "Connection or services changed. Refresh network settings first.")
             network = info
-            val fresh = session.read(page.read, page.params)
+            var fresh = session.read(page.read, page.params)
+            if (page.read == Inquiry.channelJoinAssist && fresh.current() && valid() &&
+                listOf(Change.channelInvite, Change.channelUnbanSelf, Change.channelJoinWithKey).none(fresh::allows) &&
+                fresh.response.obj("capabilities").obj("channelBanSearch").str("state") == "allowed") {
+                fresh = session.read(Inquiry.channelBanSearch, page.params)
+                ensureServices(valid(), "Join refusal changed. Check the channel again.")
+            }
             if (page.read == Inquiry.memoList && memoActor != session.actor) {
                 bodies.clear()
                 memoActor = session.actor
@@ -173,6 +180,7 @@ internal class Panel(
                     Change.channelInvite, Change.channelUnbanSelf -> if (section == "assist") " Retry joining the channel." else ""
                     Change.accountPrivacy -> if (data.str("verification") == "acceptedOnly") " Accepted; not independently verified." else " ${data.str("readback")}"
                     Change.accountSet -> " ${data.str("effect")}"
+                    Change.memoSendOps, Change.memoSendGroup -> " ${data["recipients"]} recipients."
                     else -> ""
                 }
                 if (draft.change == Change.accountRegister && data.str("kind") == "registration") {
@@ -192,6 +200,7 @@ internal class Panel(
     val label = when (section) {
         "channel" -> "Channel Central"; "bot" -> "Channel bot"; "assist" -> "Ask ChanServ to let me in"
         "invite" -> "Invite to a channel"; "memos", "channelMemo" -> "MemoServ inbox"; "operator" -> "Operator tools"
+        "group" -> "GroupServ"
         else -> if (target.isEmpty()) "IRC account" else "Registered account info"
     }
     AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("$label · ${name.ifEmpty { client.settings.networkName }}") }, text = {
@@ -208,7 +217,11 @@ internal class Panel(
                             val secret = k in setOf("password", "code", "key", "modes")
                             Text("$k: ${if (secret) "hidden" else (v as? JsonPrimitive)?.content.orEmpty()}")
                         }
-                        if (draft.change == Change.memoSend) Text("Plaintext memo. No sent archive. Send only once.")
+                        if (draft.change in listOf(Change.memoSend, Change.memoSendGroup, Change.memoSendOps))
+                            Text("Plaintext memo. No sent archive. Send only once.")
+                        if (draft.change == Change.memoSendGroup) Text("This sends to members of the entire group.")
+                        if (draft.change == Change.memoSendOps) Text("This sends to channel operators, not the channel inbox.")
+                        if (draft.change == Change.channelRecover) Text("Recovering control can remove other operators’ privileges and change channel modes.")
                         if (draft.change == Change.globalSend) Text("Broadcast to the network now. Existing queued items will not be sent.")
                         if (draft.change == Change.accountDrop) Text("Permanent IRC deletion. Your website account is separate.")
                         if (basis.response.obj("capabilities").obj(draft.change.name).str("state") == "service_checked")
@@ -216,6 +229,17 @@ internal class Panel(
                     } else {
                         val panel = Panel(api, basis, info, go, { proposal = it }, { b, s -> nested = b to s }, { recordedAccess = it })
                         when {
+                            basis.inquiry == Inquiry.channelBanSearch -> {
+                                Text("Join assistance unavailable. Current channel restrictions:")
+                                val data = basis.data
+                                for ((key, label) in mapOf("banCount" to "Matching bans", "quietCount" to "Quiets")) {
+                                    (data[key] as? JsonPrimitive)?.intOrNull?.let { Text("$label: $it") }
+                                }
+                                for ((key, label) in mapOf("inviteOnly" to "Invite only", "hasKey" to "Key required",
+                                    "full" to "Channel full", "moderated" to "Moderated", "requiresIdentification" to "Identification required"))
+                                    if (data.flag(key)) Text(label)
+                            }
+                            basis.inquiry == Inquiry.groupInfo || basis.inquiry == Inquiry.memoOpsInfo -> panel.NativeMemo()
                             section == "assist" -> {
                                 val choices = listOf(Change.channelInvite, Change.channelUnbanSelf, Change.channelJoinWithKey).filter(basis::allows)
                                 val expected = when (refusal) { "473" -> Change.channelInvite; "474" -> Change.channelUnbanSelf; "475" -> Change.channelJoinWithKey; else -> null }

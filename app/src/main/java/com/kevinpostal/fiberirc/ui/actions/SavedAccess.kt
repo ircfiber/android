@@ -42,11 +42,60 @@ private fun JsonObject.grant(account: String, actor: String): Grant? {
     return Grant(provider, entry.str("value"))
 }
 
+private fun JsonObject.writableFlags() = rows("flagDefinitions").filter {
+    val letter = it.str("flag").singleOrNull()
+    letter != null && letter.isLetter() && (str("provider") != "atheme" || letter !in "Fb")
+}
+
+private fun JsonObject.restorable(grant: Grant): Boolean = when (grant.provider) {
+    "xop" -> grant.value in tiers.values && grant.value in strings("xopTiers")
+    "access" -> grant.value.toIntOrNull()?.let { it != 0 && it in -9999..10000 } == true
+    "flags" -> grant.value.removePrefix("+").let { letters ->
+        letters.isNotEmpty() && letters.all { c -> rows("flagDefinitions").any { it.str("flag") == c.toString() } }
+    }
+    else -> false
+}
+
+private fun JsonObject.templates(): List<JsonObject> {
+    val writable = writableFlags().mapNotNull { it.str("flag").singleOrNull() }.toSet()
+    return rows("roles").filter { template ->
+        val letters = template.str("flags").removePrefix("+")
+        template.flag("grantable") && template.str("name").isNotBlank() && letters.isNotEmpty() &&
+            letters.all { it != 'F' && it in writable }
+    }
+}
+
+/** A service check at dispatch is not positive authority for a multi-account FLAGS change. */
+private fun ServiceView.checkBatch(subjects: List<Subject>) {
+    if (subjects.size < 2) return
+    for (subject in subjects) {
+        if (subject.after == null) ensureServices(subject.before?.let { data.restorable(it) } == true,
+            "Review non-restorable access entries individually.")
+    }
+    if (subjects.none { it.after?.provider == "flags" }) return
+    ensureServices(response.obj("capabilities").obj("channelAccessSet").str("state") == "allowed" &&
+        data.obj("providerCapabilities").obj("flags").str("state") == "allowed",
+        "Batch flag changes require explicit authority. Review each account separately.")
+    val choices = data.templates().map { it.str("flags").removePrefix("+").toSet() }
+    val proven = choices.flatten().toSet()
+    for (subject in subjects) {
+        val prior = subject.before?.value.orEmpty().removePrefix("+")
+        ensureServices((subject.before == null || subject.before.provider == "flags") &&
+            (data.flag("actorIsFounder") || prior.all { it in proven }) &&
+            subject.after != null && subject.after.value.removePrefix("+").toSet() in choices,
+            "Choose an authorized role template or review these accounts individually.")
+    }
+}
+
 private fun JsonObject.propose(subject: Subject, role: String, custom: String): Grant? {
     if (role == "none") {
         ensureServices(subject.before != null, "There is no grant to remove for ${subject.account}.")
         return null
     }
+    if (role in tiers && subject.before != null) ensureServices(restorable(subject.before),
+        "This entry cannot be restored as listed. Review it individually.")
+    ensureServices(str("provider") != "atheme" || 'b' !in subject.before?.value.orEmpty(),
+        "This grant includes an auto-kick. Review it separately.")
     val available = subject.before?.let { listOf(it.provider) } ?: listOf("xop", "access", "flags")
     for (provider in available) {
         if (provider !in strings("providers") || !Change.channelAccessSet.permits(obj("providerCapabilities").obj(provider).str("state"))) continue
@@ -55,8 +104,12 @@ private fun JsonObject.propose(subject: Subject, role: String, custom: String): 
             "access" -> if (role != "level") level(role) else custom.takeIf { v ->
                 val n = v.toIntOrNull(); n != null && n in -9999..10000 && n != 0 && n.toString() == v
             }
-            else -> custom.removePrefix("+").takeIf { v -> role == "flags" && v.isNotEmpty() &&
-                v.all { c -> rows("flagDefinitions").any { it.str("flag") == c.toString() } } }?.let { "+$it" }
+            else -> {
+                val allowed = writableFlags().map { it.str("flag").single() }
+                val preserved = subject.before?.value.orEmpty().filter { it.isLetter() && it !in allowed }
+                custom.removePrefix("+").takeIf { v -> role == "flags" && v.isNotEmpty() &&
+                    v.all { it in allowed } && v.toSet().size == v.length }?.let { "+$it$preserved" }
+            }
         }
         if (value != null) return Grant(provider, value)
     }
@@ -116,6 +169,11 @@ private fun AccessEditor(
     var subjects by remember(session) { mutableStateOf(emptyList<Subject>()) }
     var review by remember(session) { mutableStateOf<AccessReview?>(null) }
     var status by remember(session) { mutableStateOf("") }
+    var group by remember { mutableStateOf<String?>(null) }
+    group?.let { selected ->
+        ServiceDialog(api, client, "group", target = selected, onDismiss = { group = null; refresh++ })
+        return
+    }
     val channelParams = fields("channel" to name)
     suspend fun checkChannel() {
         ensureServices(client.services?.trusted("chanserv") != null && (step || client.services?.trusted("nickserv") != null),
@@ -179,12 +237,13 @@ private fun AccessEditor(
                         ensureServices(android.os.SystemClock.elapsedRealtime() < r.view.expires && fresh.revision == expected &&
                             fresh.data.grant(subject.account, session.actor) == subject.before)
                         if (channel != null) ensureServices(client.activeChannel(channel) && name == channel.name)
+                        fresh.checkBatch(r.subjects)
                         val (change, params) = subject.parameters(fresh)
                         val result = session.submit(fresh, change, params)
                         expected = result.str("revision")
                         receipts.add("Confirmed ${subject.account}: ${subject.after?.value ?: "removed"}.")
                         if (r.subjects.size == 1 && (subject.after != null || subject.nick != null) &&
-                            (subject.before?.provider != "xop" || subject.before.value in tiers.values)) {
+                            (subject.before == null || fresh.data.restorable(subject.before))) {
                             val after = result.obj("data").takeIf { it.flag("complete") }?.grant(subject.account, session.actor)
                             if (after != null || subject.after == null) undo = subject.copy(before = after, after = subject.before)
                         }
@@ -214,12 +273,24 @@ private fun AccessEditor(
                 }
                 loaded != null && subjects.isEmpty() -> {
                     Text("Founder: ${loaded.data.str("founder").ifEmpty { "unknown" }}. Saved roles persist after leaving.")
+                    val atheme = loaded.data.str("provider") == "atheme"
+                    if (atheme) {
+                        val own = loaded.data.strings("actorGroups").filter(::isServiceGroup)
+                        if (own.isNotEmpty()) Text("Your groups: ${own.joinToString()}")
+                    }
                     OutlinedTextField(search, { search = it; count = 30 }, label = { Text("Filter or add by live nick") }, singleLine = true)
                     if (search.isNotBlank()) choose("Verify ${search.trim()}") { targets = listOf(search.trim()); account = ""; refresh++ }()
                     val rows = loaded.data.rows("entries").filter { it.str("account").contains(search, true) || it.str("mask").contains(search, true) }
                     for (row in rows.take(count)) {
                         val who = row.str("account")
-                        if (who.isEmpty()) Text("${row.str("mask")} · mask only") else choose("$who · ${row.str("value")}") {
+                        val mask = row.str("mask")
+                        if (who.isEmpty() && atheme && row.str("provider") == "flags" && isServiceGroup(mask)) {
+                            if (client.services?.trusted("groupserv") != null) {
+                                choose("GroupServ · $mask · ${row.str("value")}") {
+                                    if (loaded.current()) group = mask else status = "Refresh the access list first."
+                                }()
+                            } else Text("$mask · Approve GroupServ in Settings → Services for group details.")
+                        } else if (who.isEmpty()) Text("$mask · mask only") else choose("$who · ${row.str("value")}") {
                             targets = emptyList(); account = who; refresh++
                         }()
                     }
@@ -227,14 +298,42 @@ private fun AccessEditor(
                 }
                 loaded != null -> {
                     for (s in subjects) Text("${s.account}: ${s.before?.value ?: "no saved role"}")
-                    for (r in tiers.keys + "none") choose(if (r == "none") "Remove access" else r, role == r) { role = r }()
+                    val flagsOnly = loaded.data.strings("providers") == listOf("flags")
+                    if (!flagsOnly) for (r in tiers.keys) choose(r, role == r) { role = r }()
+                    if (subjects.all { it.before != null } && loaded.allows(Change.channelAccessRemove))
+                        choose("Remove access", role == "none") { role = "none" }()
+                    val flags = loaded.data.writableFlags()
                     for ((key, label) in mapOf("access" to "level", "flags" to "flags")) if (key in loaded.data.strings("providers")) {
-                        choose("Custom $label", role == label) { role = label; custom = "" }()
-                        if (role == label) OutlinedTextField(custom, { custom = it }, label = { Text("New $label") }, singleLine = true)
+                        if (!loaded.allows(Change.channelAccessSet) ||
+                            !Change.channelAccessSet.permits(loaded.data.obj("providerCapabilities").obj(key).str("state"))) {
+                            Text("Changing $label is not authorized.")
+                            continue
+                        }
+                        if (key == "flags" && subjects.size > 1) {
+                            Text("Choose an authorized role template. Custom flags are available one account at a time.")
+                            continue
+                        }
+                        choose("Custom $label", role == label) {
+                            role = label
+                            custom = if (label == "flags") subjects.singleOrNull()?.before?.value.orEmpty()
+                                .filter { c -> flags.any { it.str("flag") == c.toString() } } else ""
+                        }()
+                        if (role == label && label == "flags") {
+                            for (definition in flags) {
+                                val letter = definition.str("flag")
+                                choose("$letter · ${definition.str("description")}", letter in custom) {
+                                    custom = if (letter in custom) custom.replace(letter, "") else custom + letter
+                                }()
+                            }
+                        } else if (role == label) OutlinedTextField(custom, { custom = it }, label = { Text("New $label") }, singleLine = true)
                     }
-                    for (template in loaded.data.rows("roles").filter { it.flag("grantable") }) choose(template.str("name")) {
-                        role = "flags"; custom = template.str("flags")
-                    }()
+                    if (loaded.allows(Change.channelAccessSet) &&
+                        Change.channelAccessSet.permits(loaded.data.obj("providerCapabilities").obj("flags").str("state"))) {
+                        for (template in loaded.data.templates()) {
+                            val letters = template.str("flags").removePrefix("+")
+                            choose(template.str("name"), role == "flags" && custom == letters) { role = "flags"; custom = letters }()
+                        }
+                    }
                 }
             }
             undo?.let { inverse -> choose("Undo") {
@@ -255,7 +354,14 @@ private fun AccessEditor(
         else if (loaded != null && subjects.isNotEmpty()) TextButton(enabled = role.isNotEmpty(), onClick = {
             try {
                 ensureServices(loaded.current())
-                val changes = subjects.map { s -> s.copy(after = loaded.data.propose(s, role, custom)).also { it.parameters(loaded) } }
+                val proposals = subjects.map { s -> s.copy(after = loaded.data.propose(s, role, custom)) }
+                loaded.checkBatch(proposals)
+                val changes = proposals.filterNot { s ->
+                    s.before == s.after || (s.before?.provider == "flags" && s.after?.provider == "flags" &&
+                        s.before.value.removePrefix("+").toSet() == s.after.value.removePrefix("+").toSet())
+                }
+                ensureServices(changes.isNotEmpty(), "All selected accounts already have this access.")
+                changes.forEach { it.parameters(loaded) }
                 review = AccessReview(loaded, changes); status = ""
             } catch (e: ServiceFailure) { status = e.message.orEmpty() }
         }) { Text("Review") } else if (!busy) TextButton(onClick = { undo = null; refresh++ }) { Text("Refresh") }

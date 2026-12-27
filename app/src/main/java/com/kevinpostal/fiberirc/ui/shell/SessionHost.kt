@@ -156,6 +156,12 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
     }
     com.kevinpostal.fiberirc.ui.voice.VoiceChannelLink(voiceLink, deps.voice, deps.apiBaseUrl)
     CompositionLocalProvider(com.kevinpostal.fiberirc.ui.voice.LocalChannel provides voiceLink,
+        com.kevinpostal.fiberirc.ui.voice.LocalVoiceMessenger provides { client: IrcClient, buffer: IrcBuffer ->
+            controller.openMessenger(client, buffer)
+            if (controller.messenger == BufferKey.of(client, buffer)) {
+                routes.removeAll { it.tab == router.tab && it.route is SessionRoute.Audio }
+            }
+        },
         com.kevinpostal.fiberirc.ui.voice.LocalVoiceDeps provides deps, LocalVoiceOverlay provides {
         VoiceDock(
             deps.voice,
@@ -168,7 +174,7 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
     val activity = context as? ComponentActivity
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(controller, lifecycle) {
-        deps.push.shownBuffer = { controller.shownBuffer }
+        deps.push.shownBuffer = { controller.visibleChat }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) deps.push.sessionStarted(activity)
         }
@@ -179,7 +185,7 @@ fun SessionHost(deps: Deps, manager: IrcSessionManager, sessionActions: SessionA
         }
     }
     // Showing a buffer reads it: its background-push counts stop badging (the live buffers take over).
-    val shownKey = controller.shownBuffer
+    val shownKey = controller.visibleChat
     LaunchedEffect(shownKey) {
         shownKey?.let { deps.push.noteShown(it) }
     }
@@ -381,7 +387,8 @@ private fun RouteScreen(
             onClose = pop,
             onOpenLink = { link ->
                 when (link) {
-                    is ChatLink.Url -> if (!AppRouter.openStyle(link.url, deps.apiBaseUrl) && !AppRouter.openMedia(link.url, deps.apiBaseUrl)) deps.deviceSettings.settings.value.let {
+                    is ChatLink.Url -> if (!AppRouter.openAccount(link.url, deps.apiBaseUrl) && !AppRouter.openHub(link.url, deps.apiBaseUrl) &&
+                        !AppRouter.openStyle(link.url, deps.apiBaseUrl) && !AppRouter.openMedia(link.url, deps.apiBaseUrl)) deps.deviceSettings.settings.value.let {
                         LinkOpener.open(context, link.url, it.openLinksInApp, it.removeTrackers)
                     }
                     is ChatLink.Channel -> controller.open(BufferLink.Join(route.client.settings.networkId, link.name))

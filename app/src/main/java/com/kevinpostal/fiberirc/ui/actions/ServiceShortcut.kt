@@ -149,6 +149,26 @@ internal fun serviceShortcut(command: ChatCommand, client: IrcClient, current: I
                     })
                 }
             }
+            "SENDGROUP", "SENDOPS" -> {
+                if (args.size < 2) usage()
+                val group = verb == "SENDGROUP"
+                val room = if (group) null else client.buffer(name)
+                if (group) ensureServices(isServiceGroup(name), "Use a GroupServ group beginning with !.")
+                else ensureServices(room != null && client.activeChannel(room), "Choose a joined channel first.")
+                ensureServices(client.services?.trusted("memoserv") != null, "Approve MemoServ in Settings → Services first.")
+                val read = if (group) Inquiry.groupInfo else Inquiry.memoOpsInfo
+                val change = if (group) Change.memoSendGroup else Change.memoSendOps
+                val scope = fields((if (group) "group" else "channel") to name)
+                val message = args.drop(1).joinToString(" ")
+                ensureServices(message.none(Char::isISOControl), "Use a single line without control characters.")
+                ServiceShortcut(if (group) "group" else "memos", ServicePage(read, scope), room) { view ->
+                    ensureServices(view.allows(change), "Memo delivery to this audience is not authorized.")
+                    val destination = if (group) name else "$name operators"
+                    Proposal("Send a plaintext memo to $destination", change, JsonObject(scope + fields("text" to message)), check = {
+                        group || room != null && room.name.equals(name, true) && client.activeChannel(room)
+                    })
+                }
+            }
             "IGNORE" -> read("memos", Inquiry.memoIgnoreList)
             "SET" -> read("memos", Inquiry.memoSettings)
             else -> usage()

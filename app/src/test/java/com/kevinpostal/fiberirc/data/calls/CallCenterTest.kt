@@ -42,6 +42,8 @@ private fun frame(
 private class FakeBackend(
     var startAnswer: CallView? = null,
     var startError: CallError? = null,
+    var reachable: Boolean = true,
+    var beforeStartReply: () -> Unit = {},
     var answerError: CallError? = null,
     var recentCalls: List<CallView> = emptyList(),
 ) : CallBackend {
@@ -53,10 +55,11 @@ private class FakeBackend(
     val seen = ArrayList<ContactRef>()
 
     override suspend fun callAvailability(contacts: List<ContactRef>) =
-        CallAvailability(available = contacts)
+        CallAvailability(available = if (reachable) contacts else emptyList())
 
     override suspend fun startCall(networkId: String, nick: String): CallView {
         started.add(networkId to nick)
+        beforeStartReply()
         startError?.let { throw CallException(it, "nope") }
         return startAnswer!!
     }
@@ -93,12 +96,19 @@ private class FakeBackend(
 private class FakeVoice : CallVoice {
     var joined = ArrayList<String>()
     var left = ArrayList<String>()
-    var failJoin = false
+    var sessionId: String? = null
+    var onRefresh: () -> Unit = {}
+    var failNextJoin = false
     private val _room = MutableStateFlow<String?>(null)
     val rooms: StateFlow<String?> = _room.asStateFlow()
 
-    override suspend fun join(roomId: String) {
-        if (failJoin) throw IllegalStateException("join failed")
+    override fun currentSessionId() = sessionId
+    override suspend fun join(roomId: String, replacing: String?) {
+        if (failNextJoin) {
+            failNextJoin = false
+            throw IllegalStateException("join failed")
+        }
+        sessionId = "joined-$roomId"
         joined.add(roomId)
         _room.value = roomId
     }
@@ -108,7 +118,7 @@ private class FakeVoice : CallVoice {
         if (_room.value == roomId) _room.value = null
     }
 
-    override suspend fun refresh() {}
+    override suspend fun refresh() = onRefresh()
     override fun currentRoomId() = _room.value
 }
 
@@ -139,6 +149,28 @@ class CallCenterTest {
     }
 
     @Test
+    fun lostAvailabilityPreventsDialAndRingback() = runTest {
+        val backend = FakeBackend(reachable = false)
+        val (center, _, tones) = center(backend)
+        center.start("n1", "oak")
+        assertTrue(backend.started.isEmpty())
+        assertEquals(CallError.UNAVAILABLE, center.lastError.value)
+        assertTrue("outgoing" !in tones.events)
+    }
+
+    @Test
+    fun anEndOvertakingTheDialReplyCannotRestartRinging() = runTest {
+        val ringing = parseCallView(frame("dial", direction = "outgoing"))!!
+        val backend = FakeBackend(startAnswer = ringing)
+        val (center, _, tones) = center(backend)
+        backend.beforeStartReply = { center.onCallEvent("ended", ringing.copy(state = CallState.ENDED)) }
+        center.start("n1", "oak")
+        assertNull(center.outgoing.value)
+        assertNull(center.localIntent.value)
+        assertTrue("outgoing" !in tones.events)
+    }
+
+    @Test
     fun outgoingAnsweredEndedJoinsAndLeavesVoice() = runTest {
         val ringing = parseCallView(frame("c1", direction = "outgoing"))!!
         val backend = FakeBackend(startAnswer = ringing)
@@ -153,6 +185,53 @@ class CallCenterTest {
         center.onCallEvent("ended", ringing.copy(state = CallState.ENDED, endReason = "completed", roomId = "room1"))
         assertNull(center.active.value)
         assertEquals(listOf("room1"), voice.left)
+    }
+
+    @Test
+    fun retryNeverReplacesANewSessionDiscoveredDuringRefresh() = runTest {
+        val incoming = parseCallView(frame("handoff"))!!
+        val backend = FakeBackend(recentCalls = listOf(incoming))
+        val (center, voice, _) = center(backend)
+        voice.sessionId = "original"
+        voice.failNextJoin = true
+        voice.onRefresh = { if (!voice.failNextJoin) voice.sessionId = "other-device" }
+        center.answer(incoming.id)
+        assertEquals("other-device", voice.sessionId)
+        assertTrue(voice.joined.isEmpty())
+        assertEquals(listOf(incoming.id), backend.ended)
+        assertEquals(CallError.IN_PROGRESS, center.lastError.value)
+    }
+
+    @Test
+    fun staleRoomCanRetryWithoutChangingTheApprovedSession() = runTest {
+        val incoming = parseCallView(frame("refresh"))!!
+        val backend = FakeBackend(recentCalls = listOf(incoming))
+        val (center, voice, _) = center(backend)
+        voice.sessionId = "original"
+        voice.failNextJoin = true
+        center.answer(incoming.id)
+        assertEquals(listOf("room-refresh"), voice.joined)
+        assertTrue(backend.ended.isEmpty())
+    }
+
+    @Test
+    fun reconnectPicksUpMissedAnswerAndEndForOwnIntentOnly() = runTest {
+        val ringing = parseCallView(frame("mine", direction = "outgoing"))!!
+        val backend = FakeBackend(startAnswer = ringing)
+        val (center, voice, _) = center(backend)
+        center.start("n1", "oak")
+        val active = ringing.copy(state = CallState.ACTIVE, roomId = "private")
+        backend.recentCalls = listOf(active)
+        center.reconcile()
+        center.reconcile()
+        assertEquals(listOf("private"), voice.joined)
+        backend.recentCalls = listOf(active.copy(state = CallState.ENDED, endReason = "completed"))
+        center.reconcile()
+        assertEquals(listOf("private"), voice.left)
+        assertNull(center.localIntent.value)
+        backend.recentCalls = listOf(ringing)
+        center.reconcile()
+        assertNull(center.outgoing.value)
     }
 
     @Test
