@@ -66,6 +66,44 @@ object ArtGeometry {
         if (p >= 42) p += 1
         return p
     }
+
+    private const val diagonalHex =
+        "0000000000000107000000000000033f000000010303070f00000103071f3f7f000101030307070ff8feffffffffffffc0fcffffffffffff" +
+        "f0f8fcfcfeffffff80c0e0f8fcfefffff0f8f8fcfcfefeff000080e0f8feffff00000000000080e0000000000000c0fc00000080c0c0e0f0" +
+        "000080c0e0f8fcfe008080c0c0e0e0f01f7fffffffffffff033fffffffffffff0f1f3f3f7fffffff0103071f3f7fffff0f1f1f3f3f7f7fff" +
+        "000001071f7ffffffffffffffffffef8fffffffffffffcc0fffffffefcfcf8f0fffffefcf8e0c080fffefefcfcf8f8f00701000000000000" +
+        "3f030000000000000f070303010000007f3f1f07030100000f07070303010100ffff7f1f07010000ffffffffffff7f1fffffffffffff3f03" +
+        "ffffff7f3f3f1f0fffff7f3f1f070301ff7f7f3f3f1f1f0fe080000000000000fcc0000000000000f0e0c0c080000000fefcf8e0c0800000" +
+        "f0e0e0c0c0808000fffffef8e0800000"
+    private val diagonalMasks = diagonalHex.chunked(2).map { it.toInt(16) }
+
+    /** U+1FB3C–1FB67 rows of 8-bit masks, LSB left. */
+    fun diagonalGeometry(scalar: Int): List<Int> {
+        val start = (scalar - 0x1FB3C) * 8
+        return diagonalMasks.subList(start, start + 8)
+    }
+
+    private const val quarterHex =
+        "fefcf8f0f0f8fcfe0081c3e7ffffffff7f3f1f0f0f1f3f7fffffffffe7c381000103070f0f070301ff7e3c180000000080c0e0f0f0e0c080" +
+        "00000000183c7eff"
+    private val quarterMasks = quarterHex.chunked(2).map { it.toInt(16) }
+
+    /** U+1FB68–1FB6F rows of 8-bit masks. */
+    fun quarterRects(scalar: Int): List<Int> {
+        val start = (scalar - 0x1FB68) * 8
+        return quarterMasks.subList(start, start + 8)
+    }
+
+    private const val octantHex =
+        "04060708090b0c0d0e1011121315161718191a1b1c1d1e1f2021222324252627292a2b2c2d2e2f303132333435363738393a" +
+        "3b3c3d3e4142434445464748494a4b4c4d4e4f51525354565758595b5c5d5e606162636465666768696a6b6c6d6e6f707172" +
+        "737475767778797a7b7c7d7e7f8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa1a2a3a4a6a7" +
+        "a8a9abacadaeb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdc" +
+        "dddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff1f2f3f4f6f7f8f9fbfdfe"
+    private val octantMasks = octantHex.chunked(2).map { it.toInt(16) }
+
+    /** U+1CD00–1CDE5; bits follow the octant digits in the Unicode name. */
+    fun octantBits(scalar: Int): Int = octantMasks[scalar - 0x1CD00]
 }
 
 /**
@@ -148,6 +186,28 @@ fun ArtCanvas(
                         val c = (k % 2).toFloat()
                         val r = (k / 2).toFloat()
                         fill(c / 2f, r / 3f, (c + 1f) / 2f, (r + 1f) / 3f)
+                    }
+                }
+                in 0x1FB3C..0x1FB67 -> {
+                    for ((r, bits) in ArtGeometry.diagonalGeometry(v).withIndex()) {
+                        for (c in 0 until 8) if (bits and (1 shl c) != 0) {
+                            fill(c / 8f, r / 8f, (c + 1) / 8f, (r + 1) / 8f)
+                        }
+                    }
+                }
+                in 0x1FB68..0x1FB6F -> {
+                    for ((r, bits) in ArtGeometry.quarterRects(v).withIndex()) {
+                        for (c in 0 until 8) if (bits and (1 shl c) != 0) {
+                            fill(c / 8f, r / 8f, (c + 1) / 8f, (r + 1) / 8f)
+                        }
+                    }
+                }
+                in 0x1CD00..0x1CDE5 -> {
+                    val bits = ArtGeometry.octantBits(v)
+                    for (k in 0 until 8) if (bits and (1 shl k) != 0) {
+                        val c = (k % 2).toFloat()
+                        val r = (k / 2).toFloat()
+                        fill(c / 2f, r / 4f, (c + 1f) / 2f, (r + 1f) / 4f)
                     }
                 }
                 else -> drawGlyphText(g.char, if (g.bold) bold else regular, g.fg, g.underline, x0, x1, h, measurer)
