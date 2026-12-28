@@ -52,8 +52,22 @@ def peek(platform, *, floor=0):
     return _next(platform, floor, _token())[0]
 
 
-def reserve(platform, channel, *, floor=0, expected=0):
+def reserve(platform, channel, *, floor=0, expected=0, beta_tag=None):
     token = _token()
+    if beta_tag is not None:
+        from beta_release import BETA_TAG
+        if not BETA_TAG.fullmatch(beta_tag) or beta_tag != os.getenv('CM_TAG'):
+            raise SystemExit('Invalid beta reservation')
+        # Create only (no SHA): duplicate deliveries cannot authorize another upload.
+        try:
+            _request(f'tags/{platform}/{beta_tag}', token, {
+                'message': f'Claim {platform} {beta_tag}',
+                'content': base64.b64encode((os.environ['CM_BUILD_ID'] + '\n').encode()).decode(),
+            })
+        except HTTPError as error:
+            if error.code in (409, 422):
+                raise SystemExit('Beta tag already claimed or in conflict; use a new tag') from error
+            raise
     for _ in range(8):
         number, sha = _next(platform, floor, token)
         if expected != 0 and expected != number:
@@ -80,8 +94,9 @@ if __name__ == '__main__':
     parser.add_argument('channel', help='Release channel or peek for a read-only preview')
     parser.add_argument('--floor', type=int, default=0)
     parser.add_argument('--expected', type=int, default=0)
+    parser.add_argument('--beta-tag')
     args = parser.parse_args()
     if args.channel == 'peek':
         print(peek(args.platform, floor=args.floor))
     else:
-        print(reserve(args.platform, args.channel, floor=args.floor, expected=args.expected))
+        print(reserve(args.platform, args.channel, floor=args.floor, expected=args.expected, beta_tag=args.beta_tag))

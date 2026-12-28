@@ -54,6 +54,8 @@ builds never carry that address. For a signed APK, Play bundle or both, run
 `python3 -B tools/release.py apk`, `play` or `both` as described in the
 [signing instructions](store/LISTING.md#app-signing). Each run reserves one
 Android versionCode. The Play bundle leaves updating to Google Play.
+Manual Codemagic builds sign only by default. Pushing a new `beta-*` tag at
+the tip of `main` automatically publishes to Google Play internal testing only.
 
 Push notifications stay off unless configured; pass the
 `fiberirc.fcmSenderId`, `fiberirc.fcmApiKey`, `fiberirc.fcmAppId` and
