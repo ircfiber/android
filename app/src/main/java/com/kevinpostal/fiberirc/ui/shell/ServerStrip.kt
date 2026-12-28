@@ -60,6 +60,7 @@ import com.kevinpostal.fiberirc.data.prefs.AccountStores
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
 import com.kevinpostal.fiberirc.data.push.PendingCounts
 import com.kevinpostal.fiberirc.ui.components.CountBadge
+import com.kevinpostal.fiberirc.ui.components.classicBevel
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
 /**
@@ -139,15 +140,16 @@ fun ServerStrip(
         }
         item(key = "add") { AddTile { controller.navigation.addNetwork(null) } }
     }
+    val strip = modifier.background(LocalFiberIrcColors.current.navBar).testTag("serverStrip")
     if (vertical) LazyColumn(
-        modifier.width(84.dp).testTag("serverStrip"),
+        strip.width(84.dp),
         state = list,
         contentPadding = PaddingValues(bottom = com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset.current),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         content = tiles,
     ) else LazyRow(
-        modifier.fillMaxWidth().height(68.dp).testTag("serverStrip"),
+        strip.fillMaxWidth().height(68.dp),
         state = list,
         contentPadding = PaddingValues(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -195,7 +197,7 @@ private fun ServerTile(
 ) {
     val c = LocalFiberIrcColors.current
     val state = listOfNotNull("Offline".takeIf { offline }, badge?.let { "$it unread" }).joinToString(", ")
-    TileUnit(name, selected, onTap, onLongPress, Modifier.alpha(if (dimmed) 0.5f else 1f).testTag("serverTile"), state) {
+    TileUnit(name, selected, onTap, onLongPress, Modifier.testTag("serverTile"), state) {
         if (selected || badge != null) {
             Box(
                 Modifier
@@ -204,19 +206,26 @@ private fun ServerTile(
                     .background(c.textPrimary, RoundedCornerShape(2.dp)),
             )
         }
-        val shape = RoundedCornerShape(if (selected) 16.dp else 12.dp)
+        val shape = RoundedCornerShape(if (c.classic) 0.dp else if (selected) 16.dp else 12.dp)
         Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .offset(x = 2.dp, y = 2.dp)
                 .size(40.dp)
+                .alpha(if (dimmed && !selected) 0.75f else 1f)
                 .clip(shape)
                 .background(if (selected) c.accent else tileColor(name))
                 // The glass highlight along the top edge.
-                .then(if (glass) Modifier.background(Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = 0.16f), 0.45f to Color.Transparent)) else Modifier)
+                .then(
+                    when {
+                        c.classic -> Modifier.classicBevel(c)
+                        glass -> Modifier.background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.16f), 0.15f to Color.Transparent))
+                        else -> Modifier
+                    },
+                )
                 .then(
                     if (offline) Modifier.border(2.dp, c.offline, shape)
+                    else if (c.classic) Modifier
                     else Modifier.border(0.5.dp, Color.White.copy(alpha = 0.22f), shape),
                 ),
             contentAlignment = Alignment.Center,
@@ -240,7 +249,7 @@ private fun AddTile(onTap: () -> Unit) {
                     c.online,
                     topLeft = Offset(stroke / 2, stroke / 2),
                     size = Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = CornerRadius(12.dp.toPx()),
+                    cornerRadius = if (c.classic) CornerRadius.Zero else CornerRadius(12.dp.toPx()),
                     style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))),
                 )
             },

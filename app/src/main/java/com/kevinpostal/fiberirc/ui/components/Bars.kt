@@ -75,7 +75,7 @@ fun NavBar(
     below: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val c = LocalFiberIrcColors.current
-    Column(modifier.fillMaxWidth().background(c.navBar)) {
+    Column(modifier.fillMaxWidth().background(c.navBar).classicBevel(c)) {
         Column(if (LocalInSheet.current) Modifier.padding(vertical = Grid.gutter) else Modifier.statusBarsPadding()) {
             CentredBar(
                 leading = { if (leading != null) Row(horizontalArrangement = Arrangement.spacedBy(Grid.gutter), content = leading) },
@@ -145,9 +145,10 @@ private fun CentredBar(leading: @Composable () -> Unit, title: @Composable () ->
 private fun Modifier.barButton(prominent: Boolean, enabled: Boolean): Modifier {
     val c = LocalFiberIrcColors.current
     return heightIn(min = BarButtonSize)
-        .clip(Corners.capsule)
-        .background(if (prominent && enabled) c.link else c.glassButton)
-        .border(0.5.dp, if (prominent && enabled) Color.Transparent else c.glassEdge, Corners.capsule)
+        .clip(c.buttonShape)
+        .background(if (prominent && enabled) c.accent else if (c.classic) c.navBar else c.glassButton)
+        .then(if (prominent && enabled || c.classic) Modifier else Modifier.border(0.5.dp, c.glassEdge, c.buttonShape))
+        .classicBevel(c)
 }
 
 /** A round glass bar button. [prominent] fills it with the accent (Done, Save). */
@@ -178,7 +179,7 @@ fun NavButton(
             icon,
             contentDescription = null,
             tint = when {
-                prominent && enabled -> c.onProminent
+                prominent && enabled -> c.onAccent
                 tint != Color.Unspecified -> tint
                 else -> c.heading
             },
@@ -199,7 +200,7 @@ fun NavTextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
             .alpha(if (enabled) 1f else 0.4f),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = if (prominent && enabled) c.onProminent else c.heading, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        Text(text, color = if (prominent && enabled) c.onAccent else c.heading, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
 
@@ -254,7 +255,7 @@ val TabBarHeight = 62.dp
  */
 val LocalBottomBarInset = staticCompositionLocalOf { 0.dp }
 
-/** iOS's floating tab bar: a glass capsule, the selected tab in a darker capsule with its filled icon in the link colour. */
+/** Floating glass footer with the current tab marked by its filled icon and the theme accent. */
 @Composable
 fun FloatingTabBar(items: List<TabItem>, selectedIndex: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val c = LocalFiberIrcColors.current
@@ -264,7 +265,7 @@ fun FloatingTabBar(items: List<TabItem>, selectedIndex: Int, onSelect: (Int) -> 
             .widthIn(max = 420.dp)
             .fillMaxWidth()
             .height(TabBarHeight)
-            .glass(Corners.capsule)
+            .glass(c.buttonShape, fill = c.navBar.copy(alpha = 0.9f))
             .padding(Grid.unit),
     ) {
         items.forEachIndexed { i, item ->
@@ -273,15 +274,16 @@ fun FloatingTabBar(items: List<TabItem>, selectedIndex: Int, onSelect: (Int) -> 
                 Modifier
                     .weight(1f)
                     .height(TabBarHeight - Grid.gutter)
-                    .clip(Corners.capsule)
-                    .background(if (on) c.tabSelection else Color.Transparent)
+                    .clip(c.buttonShape)
+                    .background(if (on) c.accent else Color.Transparent)
+                    .classicBevel(c)
                     .clickable(role = Role.Tab) { onSelect(i) }
                     .semantics { selected = on }
                     .testTag(item.testTag),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                val tint = if (on) c.link else c.heading
+                val tint = if (on) c.onAccent else c.heading
                 Box {
                     Icon(if (on) item.selectedIcon else item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(28.dp))
                     if (item.badge != null) CountBadge(item.badge, Modifier.align(Alignment.TopEnd).offset(x = 11.dp, y = (-3).dp))
@@ -294,15 +296,16 @@ fun FloatingTabBar(items: List<TabItem>, selectedIndex: Int, onSelect: (Int) -> 
 
 /** UIKit's red count badge. An empty [text] draws the dot. */
 @Composable
-fun CountBadge(text: String, modifier: Modifier = Modifier, color: Color = LocalFiberIrcColors.current.badge) {
+fun CountBadge(text: String, modifier: Modifier = Modifier) {
+    val c = LocalFiberIrcColors.current
     if (text.isEmpty()) {
-        Box(modifier.size(10.dp).clip(Corners.capsule).background(color))
+        Box(modifier.size(10.dp).clip(Corners.capsule).background(c.badge))
         return
     }
     Box(
-        modifier.widthIn(min = 18.dp).height(18.dp).clip(Corners.capsule).background(color).padding(horizontal = 5.dp),
+        modifier.widthIn(min = 18.dp).height(18.dp).clip(Corners.capsule).background(c.badge).padding(horizontal = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = Color.White, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(text, color = c.badgeText, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }

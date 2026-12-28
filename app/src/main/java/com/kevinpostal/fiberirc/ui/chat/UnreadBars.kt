@@ -128,7 +128,7 @@ fun TopUnreadBar(count: Int, colors: FiberIrcColors, onTap: () -> Unit, onDismis
             onClick = onDismiss,
             modifier = Modifier.width(Grid.tapTarget).padding(end = Grid.unit).testTag("dismissUnread"),
         ) {
-            Icon(Icons.Rounded.Cancel, contentDescription = "Mark as Read", tint = colors.accent, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.Cancel, contentDescription = "Mark as Read", tint = colors.unreadBarText, modifier = Modifier.size(20.dp))
         }
     }
 }

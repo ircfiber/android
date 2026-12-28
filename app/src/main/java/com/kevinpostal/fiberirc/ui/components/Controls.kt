@@ -45,11 +45,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -60,6 +65,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kevinpostal.fiberirc.ui.theme.Corners
@@ -72,9 +78,36 @@ import kotlin.math.min
 // The app's controls, drawn like the iOS app's. Those that stand in for a Material3 component keep its name and
 // parameters: import them from here instead of `androidx.compose.material3`.
 
-/** White on the filled controls, black where the theme's link colour is too light for it. */
-internal val FiberIrcColors.onProminent: Color
-    get() = if (contrastRatio(link, Color.White) >= 2.5) Color.White else Color.Black
+internal val FiberIrcColors.buttonShape: Shape
+    get() = if (classic) RectangleShape else Corners.capsule
+
+/** Draw inside the measured bounds so classic controls keep the same tap targets and baselines. */
+internal fun Modifier.classicBevel(c: FiberIrcColors, recessed: Boolean = false, focused: Boolean = false): Modifier {
+    if (!c.classic) return this
+    return drawWithContent {
+        drawContent()
+        val shade = Color(0xff555555)
+        val upper = if (recessed) shade else Color.White
+        val lower = if (recessed) Color.White else shade
+        val edge = if (recessed) 2.dp.toPx() else 1.dp.toPx()
+        drawRect(upper, size = Size(size.width, edge))
+        drawRect(upper, size = Size(edge, size.height))
+        drawRect(lower, Offset(0f, size.height - edge), Size(size.width, edge))
+        drawRect(lower, Offset(size.width - edge, 0f), Size(edge, size.height))
+        if (recessed) {
+            val stroke = if (focused) 1.5.dp.toPx() else 1.dp.toPx()
+            val inset = edge + stroke / 2
+            val ink = if (focused) c.focus else c.inputPillBorder
+            drawRect(ink, Offset(inset, inset), Size(size.width - inset * 2, size.height - inset * 2), style = Stroke(stroke))
+        }
+    }
+}
+
+internal fun DrawScope.leadingMark(color: Color) {
+    val width = 3.dp.toPx()
+    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f
+    drawRect(color, Offset(x, 0f), Size(width, size.height))
+}
 
 /** A hairline between rows, inset from the leading (and optionally trailing) edge. */
 @Composable
@@ -102,31 +135,34 @@ fun Switch(
             )
             .alpha(if (enabled) 1f else 0.4f)
             .size(64.dp, 28.dp)
-            .clip(Corners.capsule)
-            .background(track),
+            .clip(c.buttonShape)
+            .background(track)
+            .classicBevel(c),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(x.roundToPx(), 0) }.size(39.dp, 24.dp).shadow(1.dp, Corners.capsule).background(Color.White))
+        val thumb = if (checked && tint == c.accent) c.onAccent else Color.White
+        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(x.roundToPx(), 0) }.size(39.dp, 24.dp).shadow(1.dp, c.buttonShape).background(thumb))
     }
 }
 
-/** `UISegmentedControl`: a quiet capsule track with the selected segment on a raised capsule. */
+/** A quiet track with the selected segment in the theme accent. */
 @Composable
 fun SegmentedControl(options: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val c = LocalFiberIrcColors.current
-    Row(modifier.fillMaxWidth().height(32.dp).clip(Corners.capsule).background(c.fill).padding(2.dp)) {
+    Row(modifier.fillMaxWidth().height(32.dp).clip(c.buttonShape).background(c.fill).padding(2.dp)) {
         options.forEachIndexed { i, option ->
             val on = i == selectedIndex
             Box(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .then(if (on) Modifier.shadow(if (c.dark) 0.dp else 1.dp, Corners.capsule).background(c.segmentThumb) else Modifier.clip(Corners.capsule))
+                    .then(if (on) Modifier.shadow(if (c.dark) 0.dp else 1.dp, c.buttonShape).background(c.accent) else Modifier.clip(c.buttonShape))
+                    .classicBevel(c)
                     .clickable(role = Role.Tab) { onSelect(i) }
                     .semantics { selected = on },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(option, color = c.heading, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(option, color = if (on) c.onAccent else c.heading, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -139,15 +175,16 @@ fun FilterChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> 
     Row(
         modifier
             .height(28.dp)
-            .clip(Corners.capsule)
-            .background(if (selected) c.link else Color.Transparent)
+            .clip(c.buttonShape)
+            .background(if (selected) c.accent else Color.Transparent)
+            .classicBevel(c)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { this.selected = selected }
             .padding(horizontal = Grid.margin)
             .alpha(if (enabled) 1f else 0.4f),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Content(if (selected) c.onProminent else c.link, 13, FontWeight.Normal) { label() }
+        Content(if (selected) c.onAccent else c.link, 13, FontWeight.Normal) { label() }
     }
 }
 
@@ -172,11 +209,13 @@ private fun CapsuleButton(
     shape: Shape = Corners.capsule,
     content: @Composable RowScope.() -> Unit,
 ) {
+    val c = LocalFiberIrcColors.current
     Row(
         modifier
             .defaultMinSize(minHeight = if (compact) 28.dp else Grid.tapTarget)
-            .clip(shape)
+            .clip(if (c.classic) RectangleShape else shape)
             .background(fill)
+            .classicBevel(c)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = if (compact) 14.dp else 18.dp, vertical = Grid.unit)
             .alpha(if (enabled) 1f else 0.45f),
@@ -187,7 +226,7 @@ private fun CapsuleButton(
     }
 }
 
-/** `UIButton.Configuration.filled`: a capsule in the link colour, or in [color]. [compact] is the 28dp inline size. */
+/** A filled button in the theme accent or in [color]. [compact] is the 28dp inline size. */
 @Composable
 fun Button(
     onClick: () -> Unit,
@@ -199,11 +238,16 @@ fun Button(
     content: @Composable RowScope.() -> Unit,
 ) {
     val c = LocalFiberIrcColors.current
-    val fill = if (color == Color.Unspecified) c.link else color
+    val fill = if (color == Color.Unspecified) c.accent else color
     CapsuleButton(
         onClick, modifier, enabled, compact,
         fill = if (enabled) fill else c.fill,
-        contentColor = if (!enabled) c.textTertiary else if (color == Color.Unspecified) c.onProminent else if (contrastRatio(fill, Color.White) >= 2.5) Color.White else Color.Black,
+        contentColor = when {
+            !enabled -> c.textTertiary
+            fill == c.accent -> c.onAccent
+            contrastRatio(fill, Color.White) >= 4.5 -> Color.White
+            else -> Color.Black
+        },
         weight = FontWeight.Medium,
         shape = shape,
         content = content,
@@ -244,22 +288,24 @@ fun TextButton(
             modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
-                .clip(Corners.capsule)
-                .background(if (filled) c.link else c.fillStrong)
+                .clip(c.buttonShape)
+                .background(if (filled) c.accent else c.fillStrong)
+                .classicBevel(c)
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .padding(horizontal = Grid.margin, vertical = Grid.unit)
                 .alpha(if (enabled) 1f else 0.4f),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Content(if (filled) c.onProminent else if (destructive) c.error else c.heading, 17, FontWeight.Medium) { content() }
+            Content(if (filled) c.onAccent else if (destructive) c.error else c.heading, 17, FontWeight.Medium) { content() }
         }
         return
     }
     Row(
         modifier
             .defaultMinSize(minHeight = 36.dp)
-            .clip(Corners.capsule)
+            .clip(c.buttonShape)
+            .classicBevel(c)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = Grid.gutter)
             .alpha(if (enabled) 1f else 0.4f),
@@ -280,11 +326,12 @@ fun Checkbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier: 
             .alpha(if (enabled) 1f else 0.4f)
             .padding(10.dp)
             .size(24.dp)
-            .clip(Corners.capsule)
-            .then(if (checked) Modifier.background(c.link) else Modifier.border(1.5.dp, c.textTertiary, Corners.capsule)),
+            .clip(c.buttonShape)
+            .then(if (checked) Modifier.background(c.accent) else Modifier.border(1.5.dp, c.textTertiary, c.buttonShape))
+            .classicBevel(c),
         contentAlignment = Alignment.Center,
     ) {
-        if (checked) Icon(Icons.Rounded.Check, contentDescription = null, tint = c.onProminent, modifier = Modifier.size(16.dp))
+        if (checked) Icon(Icons.Rounded.Check, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -292,7 +339,7 @@ fun Checkbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier: 
 @Composable
 fun Stepper(onDecrement: () -> Unit, onIncrement: () -> Unit, modifier: Modifier = Modifier, canDecrement: Boolean = true, canIncrement: Boolean = true, label: String = "") {
     val c = LocalFiberIrcColors.current
-    Row(modifier.size(94.dp, 32.dp).clip(Corners.capsule).background(c.fill), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.size(94.dp, 32.dp).clip(c.buttonShape).background(c.fill).classicBevel(c), verticalAlignment = Alignment.CenterVertically) {
         for (up in listOf(false, true)) {
             val on = if (up) canIncrement else canDecrement
             Box(

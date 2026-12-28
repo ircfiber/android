@@ -29,13 +29,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kevinpostal.fiberirc.data.irc.IrcLine
-import com.kevinpostal.fiberirc.ui.theme.Grid
+import com.kevinpostal.fiberirc.ui.components.leadingMark
 import com.kevinpostal.fiberirc.ui.theme.nickColor
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -202,7 +201,7 @@ fun ChatLog(
                                 .fillMaxWidth()
                                 .drawBehind {
                                     drawRect(band.background)
-                                    if (band.mentioned) drawRect(style.colors.accent, size = Size(Grid.unit.toPx(), size.height))
+                                    if (band.mentioned) leadingMark(style.colors.mentionMark)
                                 }
                                 .padding(start = cols.textX, end = cols.textEndInset),
                         ) {

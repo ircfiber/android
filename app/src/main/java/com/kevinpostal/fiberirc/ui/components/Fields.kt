@@ -25,10 +25,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -39,7 +47,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.kevinpostal.fiberirc.ui.theme.Appearance
 import com.kevinpostal.fiberirc.ui.theme.Corners
+import com.kevinpostal.fiberirc.ui.theme.FiberIrcColors
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 
@@ -49,10 +59,35 @@ fun FieldCaption(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = LocalFiberIrcColors.current.textSecondary)
 }
 
-/**
- * A form field: white, with a hairline border and square-ish corners, its [label] (or [placeholder]) shown while it is
- * empty. Inside an [AlertDialog] it is the alert's borderless capsule. Named after the Material3 field it replaces.
- */
+/** Shared inset strokes; neither focus nor theme changes the measured editor height. */
+@Composable
+internal fun Modifier.inputFrame(
+    c: FiberIrcColors,
+    focused: Boolean,
+    overGlass: Boolean = false,
+    isError: Boolean = false,
+): Modifier {
+    val outlined = when {
+        isError -> border(1.5.dp, c.error, c.inputShape)
+        c.classic -> classicBevel(c, recessed = true, focused = focused)
+        focused -> border(1.5.dp, c.focus, c.inputShape)
+        else -> border(1.dp, c.inputPillBorder, c.inputShape)
+    }
+    val field = if (overGlass) outlined.glass(c.inputShape, fill = c.inputPill.copy(alpha = 0.9f))
+        else outlined.clip(c.inputShape).background(c.field)
+    if (!focused || isError) return field
+    val bottom = when (c.theme) {
+        Appearance.GRUVBOX -> 3.dp
+        Appearance.MONOKAI -> 2.dp
+        else -> return field
+    }
+    return field.drawBehind {
+        val height = bottom.toPx()
+        drawRect(c.focus, Offset(0f, size.height - height), Size(size.width, height))
+    }
+}
+
+/** A themed form field, or the alert's borderless capsule inside an [AlertDialog]. */
 @Composable
 fun OutlinedTextField(
     value: String,
@@ -76,19 +111,15 @@ fun OutlinedTextField(
 ) {
     val c = LocalFiberIrcColors.current
     val inAlert = LocalAlertRole.current != null
-    val shape = when {
-        !inAlert -> Corners.field
-        singleLine -> Corners.capsule
-        else -> RoundedCornerShape(22.dp)
-    }
+    var focused by remember { mutableStateOf(false) }
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.semantics(mergeDescendants = true) {},
+        modifier = modifier.onFocusChanged { focused = it.isFocused }.semantics(mergeDescendants = true) {},
         enabled = enabled,
         readOnly = readOnly,
         textStyle = textStyle.copy(color = c.heading),
-        cursorBrush = SolidColor(c.link),
+        cursorBrush = SolidColor(c.focus),
         visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
@@ -96,15 +127,12 @@ fun OutlinedTextField(
         maxLines = maxLines,
         minLines = minLines,
         decorationBox = { inner ->
-            Column(
-                Modifier.fillMaxWidth()
-                    .clip(shape)
-                    .background(if (inAlert) c.fillStrong else c.field)
-                    .then(
-                        if (inAlert && !isError) Modifier
-                        else Modifier.border(1.dp, if (isError) c.error else c.border, shape),
-                    ),
-            ) {
+            val frame = if (inAlert && !c.classic) {
+                val shape = if (singleLine) Corners.capsule else RoundedCornerShape(22.dp)
+                Modifier.clip(shape).background(c.fillStrong)
+                    .then(if (isError) Modifier.border(1.dp, c.error, shape) else Modifier)
+            } else Modifier.inputFrame(c, focused, isError = isError)
+            Column(Modifier.fillMaxWidth().then(frame)) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -137,7 +165,7 @@ fun OutlinedTextField(
     )
 }
 
-/** `UISearchBar`: a glass capsule with the magnifier and a clear button, for a [NavBar]'s `below` slot. */
+/** Search field with magnifier and clear button, for a [NavBar]'s `below` slot. */
 @Composable
 fun SearchField(
     value: String,
@@ -148,12 +176,14 @@ fun SearchField(
 ) {
     val c = LocalFiberIrcColors.current
     val textStyle = MaterialTheme.typography.bodyLarge
+    var focused by remember { mutableStateOf(false) }
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = placeholder },
+        modifier = modifier.onFocusChanged { focused = it.isFocused }
+            .semantics(mergeDescendants = true) { contentDescription = placeholder },
         textStyle = textStyle.copy(color = c.heading),
-        cursorBrush = SolidColor(c.link),
+        cursorBrush = SolidColor(c.focus),
         singleLine = true,
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { onSearch() }),
@@ -162,9 +192,7 @@ fun SearchField(
                 Modifier
                     .fillMaxWidth()
                     .height(Grid.tapTarget)
-                    .clip(Corners.capsule)
-                    .background(c.glassButton)
-                    .border(0.5.dp, c.glassEdge, Corners.capsule)
+                    .inputFrame(c, focused)
                     .padding(horizontal = Grid.margin),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -178,7 +206,7 @@ fun SearchField(
                         Icons.Rounded.Cancel,
                         contentDescription = "Clear text",
                         tint = c.textTertiary,
-                        modifier = Modifier.clip(Corners.capsule).clickable(role = Role.Button) { onValueChange("") }.size(20.dp),
+                        modifier = Modifier.clip(c.buttonShape).clickable(role = Role.Button) { onValueChange("") }.size(20.dp),
                     )
                 }
             }

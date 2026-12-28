@@ -4,8 +4,12 @@ import android.app.Application
 import com.kevinpostal.fiberirc.data.irc.IrcMessage
 import android.graphics.Bitmap
 import android.util.Log
+import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import android.view.inputmethod.EditorInfo
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -13,7 +17,9 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.text.AnnotatedString
 import kotlinx.coroutines.test.StandardTestDispatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performImeAction
@@ -28,7 +34,7 @@ import com.kevinpostal.fiberirc.data.api.BufferPrefValue
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
@@ -42,6 +48,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.kevinpostal.fiberirc.data.irc.ConnectionSettings
 import com.kevinpostal.fiberirc.support.FakeSiteServer
 import com.kevinpostal.fiberirc.support.TestSession
+import com.kevinpostal.fiberirc.ui.theme.Appearance
+import com.kevinpostal.fiberirc.ui.theme.FiberIrcTheme
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
@@ -60,7 +68,7 @@ import org.junit.runner.RunWith
 class ChatE2eTest {
     private val effects = StandardTestDispatcher()
     @get:Rule
-    val compose = createComposeRule(effectContext = effects)
+    val compose = createAndroidComposeRule<ComponentActivity>(effectContext = effects)
 
     private lateinit var server: FakeSiteServer
     private var completionFixture: TestSession? = null
@@ -127,6 +135,60 @@ class ChatE2eTest {
             compose.onAllNodesWithContentDescription("alice: hello from alice", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    fun themeSwitchKeepsChatAndDraft() {
+        // Match MainActivity: the default test window pans the header offscreen as the IME opens.
+        compose.runOnUiThread {
+            compose.activity.enableEdgeToEdge()
+            compose.activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        val session = TestSession(app, server, listOf(settings))
+        completionFixture = session
+        val themes = listOf(
+            Appearance.DARK, Appearance.GRUVBOX, Appearance.MONOKAI,
+            Appearance.DRACULA, Appearance.LIGHT, Appearance.MIRC,
+        )
+        val appearance = mutableStateOf(themes.first())
+        compose.setContent {
+            FiberIrcTheme(appearance.value) {
+                SessionHost(session.deps, session.manager, session.sessionActions)
+            }
+        }
+        session.joinGeneral()
+        session.transport.feed(":tester!u@h JOIN #other")
+        openThread("#other")
+        compose.onNodeWithTag("hubBack").performClick()
+        session.transport.feed(":alice!u@h PRIVMSG #general :tester: look here")
+        compose.waitUntil(5_000) {
+            (session.manager.buffer("net1", "#general")?.highlightCount ?: 0) > 0
+        }
+        val inDrawer = hasAnyAncestor(hasTestTag("bufferList"))
+        for (theme in themes) {
+            compose.runOnIdle { appearance.value = theme }
+            compose.onNodeWithTag("serverStrip").assertIsDisplayed()
+            compose.onAllNodes(hasContentDescription("#other") and inDrawer).onFirst().assertIsSelected()
+            compose.onAllNodes(hasContentDescription("#general") and inDrawer).onFirst().assertIsDisplayed()
+            assertEquals(1, session.manager.buffer("net1", "#general")?.highlightCount)
+            screenshot("drawer-${theme.name.lowercase()}")
+        }
+
+        compose.runOnIdle { appearance.value = Appearance.DARK }
+        openThread("#general")
+        val mention = compose.onNodeWithContentDescription("Mentions you. alice: tester: look here", substring = true)
+        val input = compose.onNodeWithTag("messageInput")
+        input.performClick().performTextInput("wide lens")
+        input.performTextInputSelection(TextRange(5))
+        for ((index, theme) in (themes + Appearance.DARK).withIndex()) {
+            compose.runOnIdle { appearance.value = theme }
+            compose.onNodeWithTag("bufferTitle", useUnmergedTree = true).assertIsDisplayed().assertTextEquals("#general")
+            mention.assertIsDisplayed()
+            input.assertIsFocused().assertTextEquals("wide lens")
+            assertEquals(TextRange(5), input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            screenshot(if (index == themes.size) "chat-dark-return" else "chat-${theme.name.lowercase()}")
+        }
+        assertTrue(session.transport.sentLines.none { it.contains("PRIVMSG #general :wide lens") })
     }
 
     /** Typing in the composer and tapping Send writes a real `PRIVMSG` line to the network client. */

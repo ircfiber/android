@@ -12,8 +12,8 @@ android {
         applicationId = "com.kevinpostal.fiberirc"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.3.7"
+        versionCode = 15
+        versionName = "1.3.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Opt-in live tests (`@LiveE2e`) stay out of a plain connectedDebugAndroidTest, and TestLab's `testlab` argument
         // narrows a run to its selection; see androidTest LiveE2e.kt and tools/testlab/android.py.

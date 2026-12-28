@@ -91,7 +91,10 @@ import androidx.compose.ui.unit.sp
 import com.kevinpostal.fiberirc.data.irc.ComposeStyle
 import com.kevinpostal.fiberirc.data.irc.ComposeStylePipeline
 import com.kevinpostal.fiberirc.ui.components.LinearProgressIndicator
+import com.kevinpostal.fiberirc.ui.components.buttonShape
+import com.kevinpostal.fiberirc.ui.components.classicBevel
 import com.kevinpostal.fiberirc.ui.components.glass
+import com.kevinpostal.fiberirc.ui.components.inputFrame
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlin.math.floor
@@ -289,7 +292,7 @@ fun ComposerBar(
         if (focused) caretInView.bringIntoView(l.getCursorRect(value.selection.end.coerceIn(0, l.layoutInput.text.length)))
     }
 
-    Column(modifier.fillMaxWidth().padding(bottom = Grid.gutter)) {
+    Column(modifier.fillMaxWidth().background(c.inputArea).padding(bottom = Grid.gutter)) {
         com.kevinpostal.fiberirc.ui.media.PlaybackChip()
         if (showSuggestions && suggestions.isNotEmpty()) {
             CompletionStrip(suggestions, selectedSuggestion, onPickSuggestion, TextStyle(fontSize = 15.sp))
@@ -301,7 +304,7 @@ fun ComposerBar(
             Modifier
                 .padding(start = Grid.margin, end = Grid.margin, top = Grid.gutter)
                 .fillMaxWidth()
-                .glass(RoundedCornerShape(Grid.tapTarget / 2))
+                .inputFrame(c, focused, overGlass = true)
                 .testTag("composerBar")
                 .padding(start = if (onUploadClick != null) Grid.unit else Grid.margin, end = Grid.unit),
             verticalAlignment = Alignment.Bottom,
@@ -323,7 +326,7 @@ fun ComposerBar(
                     onValueChange = { new -> if (isReturnInsertion(value, new)) send() else onValueChange(new) },
                     enabled = fieldOverlay == null,
                     textStyle = textStyle,
-                    cursorBrush = SolidColor(c.accent),
+                    cursorBrush = SolidColor(c.focus),
                     minLines = 1,
                     keyboardOptions = KeyboardOptions(
                         capitalization = if (autoCapitalization) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
@@ -412,7 +415,13 @@ fun ComposerBar(
             lockControl?.invoke()
             if (onStyleClick != null) {
                 ControlButton("Text style", "composerStyleButton", onStyleClick) {
-                    Text("Aa", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (style.isActive()) c.accent else c.heading)
+                    val active = style.isActive()
+                    Box(
+                        if (active) Modifier.size(32.dp).background(c.accent, c.buttonShape) else Modifier,
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Aa", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (active) c.onAccent else c.heading)
+                    }
                 }
             }
             Box {
@@ -427,7 +436,7 @@ fun ComposerBar(
                 exit = shrinkHorizontally(tween(150)) + fadeOut(tween(150)),
             ) {
                 ControlButton("Send", "sendButton", ::send) {
-                    Box(Modifier.size(32.dp).background(c.accent, CircleShape), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(32.dp).background(c.accent, c.buttonShape), contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.ArrowUpward, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(20.dp))
                     }
                 }
@@ -439,10 +448,12 @@ fun ComposerBar(
 /** A button of the capsule: `Grid.control` wide and as tall as one line of it. */
 @Composable
 internal fun ControlButton(label: String, tag: String, onClick: () -> Unit, content: @Composable () -> Unit) {
+    val c = LocalFiberIrcColors.current
     Box(
         Modifier
             .size(Grid.control, Grid.tapTarget)
-            .clip(CircleShape)
+            .clip(c.buttonShape)
+            .classicBevel(c)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label }
             .testTag(tag),
@@ -567,8 +578,9 @@ private fun CompletionStrip(
             Box(
                 Modifier
                     .height(Grid.control - Grid.gutter)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(if (c.classic) c.buttonShape else RoundedCornerShape(6.dp))
                     .background(if (isSelected) c.accent else c.inputPill)
+                    .classicBevel(c)
                     .clickable(role = Role.Button) { onPick(s) }
                     .padding(horizontal = Grid.margin),
                 contentAlignment = Alignment.Center,

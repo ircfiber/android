@@ -1,14 +1,11 @@
 package com.kevinpostal.fiberirc.ui.chat
 
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.unit.sp
 import com.kevinpostal.fiberirc.data.irc.IrcFormatting
 import com.kevinpostal.fiberirc.data.irc.IrcLine
 import com.kevinpostal.fiberirc.data.irc.IrcLineKind
 import com.kevinpostal.fiberirc.data.prefs.HighlightOptions
 import com.kevinpostal.fiberirc.data.prefs.ModeIndicator
-import com.kevinpostal.fiberirc.ui.theme.nickColor
 import java.util.regex.Pattern
 
 // Chat-row helpers that follow the account display prefs (`DisplayPrefs`), ported from `ChatDisplay.swift:58-142`
@@ -142,13 +139,6 @@ class MentionColorizer private constructor(private val pattern: Pattern) {
         val out = ArrayList<Pair<IntRange, String>>()
         while (m.find()) out.add((m.start() until m.end()) to m.group(2))
         return out
-    }
-
-    /** Colours every mention inside [range] of [text] (the builder's text) with its nick colour. */
-    fun apply(b: AnnotatedString.Builder, text: String, range: IntRange, dark: Boolean) {
-        for ((r, nick) in mentions(text, range)) {
-            b.addStyle(SpanStyle(color = nickColor(nick, dark)), r.first, r.last + 1)
-        }
     }
 
     companion object {

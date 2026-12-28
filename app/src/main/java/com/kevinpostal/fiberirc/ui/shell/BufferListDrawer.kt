@@ -2,12 +2,16 @@ package com.kevinpostal.fiberirc.ui.shell
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -64,6 +68,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -96,7 +102,10 @@ import com.kevinpostal.fiberirc.ui.components.CountBadge
 import com.kevinpostal.fiberirc.ui.components.DropdownMenuItem
 import com.kevinpostal.fiberirc.ui.components.LocalBottomBarInset
 import com.kevinpostal.fiberirc.ui.components.MenuSeparator
+import com.kevinpostal.fiberirc.ui.components.classicBevel
 import com.kevinpostal.fiberirc.ui.components.itemOnScreen
+import com.kevinpostal.fiberirc.ui.components.leadingMark
+import com.kevinpostal.fiberirc.ui.theme.Appearance
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import kotlinx.coroutines.launch
@@ -189,8 +198,7 @@ fun ChannelList(
             text = b.name,
             icon = if (b.kind == IrcBufferKind.CHANNEL && 'k' in b.channelModes) Icons.Filled.Lock else null,
             minHeight = 40.dp,
-            textColor = if (inactive) c.bufferInactiveText else if (unread) c.bufferUnreadText else c.bufferText,
-            bold = unread,
+            textColor = if (unread) c.bufferUnreadText else if (inactive) c.bufferInactiveText else c.bufferText,
             unreadBar = unread,
             highlights = b.highlightCount,
             selected = isSelected,
@@ -222,7 +230,7 @@ fun ChannelList(
                 networkAvatar = cl.settings.networkName,
                 networkIcon = info(cl)?.iconUrl?.let { controller.api.iconSource(it) },
                 minHeight = Grid.tapTarget,
-                background = if (base.selected) base.background else c.networkRow,
+                background = c.networkRow,
                 icon = if (failedLink) Icons.Filled.Warning else if (tls) Icons.Filled.VerifiedUser else Icons.Filled.Public,
                 iconColor = if (failedLink) c.offline else null,
                 isCollapsed = if (cl.settings.networkId.isEmpty()) null else cl.settings.networkId in collapsed,
@@ -362,7 +370,7 @@ private fun UnreadEdge(kind: EdgeKind, top: Boolean, onClick: () -> Unit, modifi
             .testTag(if (top) "unreadAbove" else "unreadBelow"),
         contentAlignment = if (top) Alignment.TopCenter else Alignment.BottomCenter,
     ) {
-        Box(Modifier.fillMaxWidth().height(4.dp).background(if (kind == EdgeKind.HIGHLIGHT) c.badge else c.accent))
+        Box(Modifier.fillMaxWidth().height(4.dp).background(if (kind == EdgeKind.HIGHLIGHT) c.mentionMark else c.link))
     }
 }
 
@@ -395,23 +403,48 @@ internal data class RowContent(
     }
 }
 
-/**
- * A drawer row (IRCCloud's buffer cell): a 6dp bar on the leading edge (blue when unread, the darker accent on the
- * selected row), an icon column, the name, and a red mention count.
- */
+/** Draw the state marker inside the existing 6dp gutter; the icon and text keylines never move. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun BufferCell(content: RowContent, onClick: (() -> Unit)?, onLongClick: (() -> Unit)?, onDisclosure: (() -> Unit)?) {
     val c = LocalFiberIrcColors.current
-    val textColor = content.textColor ?: c.bufferText
-    val foreground = if (content.selected) Color.White else textColor
-    val background = if (content.selected) c.accent else content.background ?: c.drawerBackground
+    val interactions = remember { MutableInteractionSource() }
+    val focused by interactions.collectIsFocusedAsState()
+    val hovered by interactions.collectIsHoveredAsState()
+    val pressed by interactions.collectIsPressedAsState()
+    val foreground = when {
+        content.selected -> c.onSelected
+        hovered || pressed -> c.textPrimary
+        else -> content.textColor ?: c.bufferText
+    }
+    val background = when {
+        content.selected -> c.selected
+        hovered || pressed -> c.hover
+        else -> content.background ?: c.drawerBackground
+    }
+    val edge = when {
+        content.selected -> c.selectedEdge
+        content.unreadBar -> c.link
+        else -> Color.Transparent
+    }
+    val detail = when {
+        content.selected && c.theme == Appearance.DRACULA -> Modifier.border(1.dp, c.accent, c.rowShape)
+        edge != Color.Transparent -> Modifier.drawBehind { leadingMark(edge) }
+        content.background != null && !content.selected -> Modifier.classicBevel(c)
+        else -> Modifier
+    }
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = content.minHeight)
+            .then(if (content.selected || hovered || pressed) Modifier.clip(c.rowShape) else Modifier)
             .background(background)
-            .combinedClickable(enabled = onClick != null, onClick = { onClick?.invoke() }, onLongClick = onLongClick)
+            .then(detail)
+            .then(if (focused) Modifier.border(1.5.dp, if (content.selected) c.onSelected else c.focus, c.rowShape) else Modifier)
+            .combinedClickable(
+                interactionSource = interactions, indication = null, enabled = onClick != null,
+                onClick = { onClick?.invoke() }, onLongClick = onLongClick,
+            )
             .semantics {
                 contentDescription = content.text
                 content.stateDescription?.let { stateDescription = it }
@@ -420,22 +453,9 @@ internal fun BufferCell(content: RowContent, onClick: (() -> Unit)?, onLongClick
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .width(6.dp)
-                .heightIn(min = content.minHeight)
-                .fillMaxHeight()
-                .background(
-                    when {
-                        content.selected -> c.accentActive
-                        content.unreadBar -> c.accent
-                        else -> Color.Transparent
-                    },
-                ),
-        )
-        Spacer(Modifier.width(Grid.margin - 6.dp))
+        Spacer(Modifier.width(Grid.margin))
         Box(Modifier.width(Grid.leadingColumn), contentAlignment = Alignment.Center) {
-            val iconTint = if (content.selected) Color.White else content.iconColor ?: foreground
+            val iconTint = if (content.selected) c.onSelected else content.iconColor ?: foreground
             if (content.networkAvatar != null) {
                 if (content.networkIcon != null) coil3.compose.AsyncImage(content.networkIcon, null, Modifier.size(Grid.leadingColumn))
                 else LetterAvatar(nick = content.networkAvatar, size = Grid.leadingColumn)
@@ -460,7 +480,12 @@ internal fun BufferCell(content: RowContent, onClick: (() -> Unit)?, onLongClick
             content.text,
             color = foreground,
             fontSize = if (content.small) 14.sp else 15.sp,
-            fontWeight = if (content.bold) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = when {
+                content.selected -> FontWeight.SemiBold
+                content.unreadBar -> FontWeight.Bold
+                content.bold -> FontWeight.SemiBold
+                else -> FontWeight.Normal
+            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(vertical = Grid.unit),
