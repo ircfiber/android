@@ -104,6 +104,35 @@ android {
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
+// Allocation happens before Gradle starts, never during sync or a debug/test build.
+val releaseVersionCode = providers.gradleProperty("fiberirc.releaseVersionCode").map { it.toInt() }
+
+androidComponents {
+    onVariants { variant ->
+        if (variant.buildType == "release" || variant.buildType == "play") {
+            releaseVersionCode.orNull?.let { code ->
+                val floor = checkNotNull(android.defaultConfig.versionCode)
+                require(code in floor..2_100_000_000) { "Invalid reserved versionCode: $code" }
+                variant.outputs.single().versionCode.set(code)
+            }
+        }
+    }
+}
+
+// A dependency, not doFirst: even an up-to-date or cached package needs a reservation.
+if (!releaseVersionCode.isPresent) {
+    val missingCode = tasks.register("requireReleaseVersionCode") {
+        doLast { error("Reserve a versionCode with python3 tools/release.py apk, play or both.") }
+    }
+    val signedTasks = setOf(
+        "packageRelease", "packagePlay", "packageReleaseBundle", "packagePlayBundle",
+        "signReleaseBundle", "signPlayBundle", "writeUpdateManifest",
+    )
+    tasks.configureEach {
+        if (name in signedTasks) dependsOn(missingCode)
+    }
+}
+
 // connected*AndroidTest installs on, and afterwards uninstalls from, every adb device. Require ANDROID_SERIAL so
 // one run touches one device. Mirrors vanlife/android/app/build.gradle.kts:154-161.
 tasks.configureEach {
@@ -116,16 +145,17 @@ tasks.configureEach {
 tasks.register("writeUpdateManifest") {
     dependsOn("assembleRelease")
     val applicationId = checkNotNull(android.defaultConfig.applicationId)
-    val versionCode = checkNotNull(android.defaultConfig.versionCode)
+    val reservedCode = releaseVersionCode
     val versionName = checkNotNull(android.defaultConfig.versionName)
     val minSdk = checkNotNull(android.defaultConfig.minSdk)
     val apk = layout.buildDirectory.file("outputs/apk/release/app-release.apk")
     val manifest = layout.buildDirectory.file("outputs/updates/android-update.json")
-    inputs.properties(mapOf("applicationId" to applicationId, "versionCode" to versionCode,
-        "versionName" to versionName, "minSdk" to minSdk))
+    inputs.property("versionCode", reservedCode)
+    inputs.properties(mapOf("applicationId" to applicationId, "versionName" to versionName, "minSdk" to minSdk))
     inputs.file(apk)
     outputs.file(manifest)
     doLast {
+        val versionCode = reservedCode.get()
         check(versionCode > 0 && minSdk > 0) { "Update versionCode and minSdk must be positive." }
         check(Regex("[0-9]+(\\.[0-9]+)*").matches(versionName)
             && versionName.split('.').all { it.toLongOrNull() != null }) { "Invalid numeric update versionName." }
