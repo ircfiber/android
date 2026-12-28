@@ -19,3 +19,48 @@ workflows:
     artifacts:
       - app/build/outputs/apk/debug/app-debug.apk
       - app/build/reports/tests/testDebugUnitTest/**
+
+  android-play:
+    name: IRC Fiber Android Play (sign only)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    when:
+      condition: env.CM_TRIGGER_SOURCE == "api" and env.CM_PULL_REQUEST == "false"
+    inputs:
+      version_code: &play_code
+        description: Play versionCode (0 uses the checked-in code; choose an unused code for upload)
+        type: number
+        default: 0
+    environment:
+      java: 21
+      groups:
+        - play_signing
+    scripts:
+      - name: Test, sign and verify the Play bundle
+        script: python3 tools/play.py '${{ inputs.version_code }}'
+        test_report: app/build/test-results/testDebugUnitTest/*.xml
+    artifacts: &play_artifacts
+      - app/build/verified/app-play.aab
+
+  android-play-internal:
+    name: IRC Fiber Android Play (optional internal testing release)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    when:
+      condition: env.CM_TRIGGER_SOURCE == "api" and env.CM_PULL_REQUEST == "false" and env.CM_BRANCH == "main"
+    inputs:
+      version_code: *play_code
+      confirm_internal_version_code:
+        description: Repeat the explicit versionCode to release to internal testers (0 signs only)
+        type: number
+        default: 0
+    environment:
+      java: 21
+      groups:
+        - play_signing
+        - play_upload
+    scripts:
+      - name: Test, sign, verify and release only if confirmed
+        script: python3 tools/play.py '${{ inputs.version_code }}' '${{ inputs.confirm_internal_version_code }}'
+        test_report: app/build/test-results/testDebugUnitTest/*.xml
+    artifacts: *play_artifacts

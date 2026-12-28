@@ -104,6 +104,17 @@ android {
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
+androidComponents {
+    onVariants(selector().withBuildType("play")) { variant ->
+        providers.gradleProperty("fiberirc.playVersionCode").orNull?.let { requested ->
+            val code = requested.toInt()
+            val minimum = checkNotNull(android.defaultConfig.versionCode)
+            require(code in minimum..2_100_000_000) { "Play versionCode must be in $minimum..2100000000" }
+            variant.outputs.single().versionCode.set(code)
+        }
+    }
+}
+
 // connected*AndroidTest installs on, and afterwards uninstalls from, every adb device. Require ANDROID_SERIAL so
 // one run touches one device. Mirrors vanlife/android/app/build.gradle.kts:154-161.
 tasks.configureEach {
