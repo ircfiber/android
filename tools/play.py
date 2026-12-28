@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 
+from beta_release import beta_tag
 from release import BUNDLE, MAX_CODE, PACKAGE, build_release, reserve_code, verify_bundle
 
 
@@ -30,10 +31,10 @@ def firebase_properties(raw):
     return "".join(properties)
 
 
-def build(expected, channel):
+def build(expected, channel, tag):
     key = os.environ.pop("CM_ANDROID_KEYSTORE")
     properties = firebase_properties(os.environ.pop("CM_FIREBASE_PROPERTIES"))
-    code = reserve_code(channel, expected)
+    code = reserve_code(channel, expected, beta_tag=tag)
     sdkmanager = Path(os.environ["ANDROID_HOME"]) / "cmdline-tools/latest/bin/sdkmanager"
     subprocess.run([sdkmanager, "platforms;android-37.2", "build-tools;36.0.0"], check=True)
 
@@ -64,22 +65,28 @@ def version_code(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version_code", nargs="?", type=version_code, default=0)
-    parser.add_argument("confirm_internal_version_code", nargs="?", type=version_code, default=0)
+    # Only android-play-internal supplies the second input, even when it is zero.
+    parser.add_argument("confirm_internal_version_code", nargs="?", type=version_code)
     args = parser.parse_args()
     code, confirm = args.version_code, args.confirm_internal_version_code
-    if (os.getenv("CM_TRIGGER_SOURCE") != "api" or os.getenv("CM_PULL_REQUEST") != "false"
-            or os.getenv("CM_BRANCH") not in {"main", "ci/codemagic-debug"} or os.getenv("CM_TAG")):
-        parser.error("Start a manual build of main or the Codemagic setup branch")
-    credentials = os.environ.pop("GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS", None)
-    if confirm and (confirm != code or os.getenv("CM_BRANCH") != "main" or not credentials):
-        parser.error("Internal release requires main, Play credentials and matching explicit version codes")
+    credentials = os.environ.pop("GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS", "")
+    tag = beta_tag()
+    if tag is not None and (code != 0 or confirm != 0):
+        parser.error("Beta tags require android-play-internal with both version codes set to 0")
+    if confirm and confirm != code:
+        parser.error("Manual internal release requires matching explicit version codes")
+    publish = tag is not None or bool(confirm)
+    if publish and not credentials.strip():
+        parser.error("Internal release requires Play credentials")
 
     os.umask(0o077)
-    reserved = build(code, "play-internal" if confirm else "play-sign")
+    reserved = build(code, "play-internal" if publish else "play-sign", tag)
     verify_bundle(reserved)
     ARTIFACT.parent.mkdir(exist_ok=True)
     BUNDLE.rename(ARTIFACT)
-    if confirm:
+    if publish:
+        if beta_tag() != tag:
+            parser.error("Release trigger changed during the build")
         subprocess.run(
             ["google-play", "bundles", "publish", "--bundle", ARTIFACT, "--track", "internal"],
             env=dict(os.environ, GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS=credentials),

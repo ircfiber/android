@@ -25,8 +25,8 @@ TASKS = {
 }
 
 
-def reserve_code(channel, expected=0):
-    code = reserve("android", channel, expected=expected)
+def reserve_code(channel, expected=0, *, beta_tag=None):
+    code = reserve("android", channel, expected=expected, beta_tag=beta_tag)
     print(f"Reserved Android versionCode {code} ({channel})", flush=True)
     return code
 
