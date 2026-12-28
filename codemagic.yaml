@@ -28,16 +28,17 @@ workflows:
       condition: env.CM_TRIGGER_SOURCE == "api" and env.CM_PULL_REQUEST == "false"
     inputs:
       version_code: &play_code
-        description: Play versionCode (0 uses the checked-in code; choose an unused code for upload)
+        description: 0 reserves the next Android versionCode; a positive code must match the next reservation
         type: number
         default: 0
     environment:
       java: 21
       groups:
         - play_signing
+        - build_numbers
     scripts:
       - name: Test, sign and verify the Play bundle
-        script: python3 tools/play.py '${{ inputs.version_code }}'
+        script: python3 -B tools/play.py '${{ inputs.version_code }}'
         test_report: app/build/test-results/testDebugUnitTest/*.xml
     artifacts: &play_artifacts
       - app/build/verified/app-play.aab
@@ -59,8 +60,9 @@ workflows:
       groups:
         - play_signing
         - play_upload
+        - build_numbers
     scripts:
       - name: Test, sign, verify and release only if confirmed
-        script: python3 tools/play.py '${{ inputs.version_code }}' '${{ inputs.confirm_internal_version_code }}'
+        script: python3 -B tools/play.py '${{ inputs.version_code }}' '${{ inputs.confirm_internal_version_code }}'
         test_report: app/build/test-results/testDebugUnitTest/*.xml
     artifacts: *play_artifacts

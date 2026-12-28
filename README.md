@@ -50,8 +50,10 @@ which versions, never messages or account details. Debug builds send none, and
 A copy installed from the website's APK updates itself from the GitHub releases
 of `ircfiber/pages`. A debug build can take them from a local server instead
 (`-Pfiberirc.updateTestOrigin=http://10.0.2.2:8000` for an emulator); release
-builds never carry that address. The Play bundle is `:app:bundlePlay`, which
-leaves updating to Google Play.
+builds never carry that address. For a signed APK, Play bundle or both, run
+`python3 -B tools/release.py apk`, `play` or `both` as described in the
+[signing instructions](store/LISTING.md#app-signing). Each run reserves one
+Android versionCode. The Play bundle leaves updating to Google Play.
 
 Push notifications stay off unless configured; pass the
 `fiberirc.fcmSenderId`, `fiberirc.fcmApiKey`, `fiberirc.fcmAppId` and
