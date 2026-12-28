@@ -578,7 +578,7 @@ private fun PersonRow(
                     }
                     if (row.badge > 0) {
                         Spacer(Modifier.height(4.dp))
-                        CountBadge(badgeText(row.badge), color = c.error)
+                        CountBadge(badgeText(row.badge))
                     }
                 }
             }

@@ -23,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -66,6 +65,7 @@ import com.kevinpostal.fiberirc.data.irc.mentions
 import com.kevinpostal.fiberirc.data.prefs.DeviceSettings
 import com.kevinpostal.fiberirc.data.prefs.DisplayPrefs
 import com.kevinpostal.fiberirc.data.prefs.HighlightOptions
+import com.kevinpostal.fiberirc.ui.components.leadingMark
 import com.kevinpostal.fiberirc.ui.theme.FiberIrcColors
 import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
@@ -332,22 +332,14 @@ internal fun previewEnd(text: String): Int {
 /** The built body: annotated text, its plain reading, and the tappable links in it. */
 private class RowBody(val text: AnnotatedString, val plain: String, val links: List<BodyLink>)
 
-/** Appends to an [AnnotatedString.Builder] while keeping its plain text (the colouriser matches against it). */
 private class BodyBuilder {
     val b = AnnotatedString.Builder()
-    val sb = StringBuilder()
-    val length get() = sb.length
+    val length get() = b.length
 
     fun append(s: String, style: SpanStyle) {
         b.pushStyle(style)
         b.append(s)
         b.pop()
-        sb.append(s)
-    }
-
-    fun append(a: AnnotatedString) {
-        b.append(a)
-        sb.append(a.text)
     }
 }
 
@@ -370,18 +362,17 @@ private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, em
     val links = ArrayList<BodyLink>()
     val regularSize = style.regular.fontSize
 
-    // Chat text: mentions in nick colours (Colourise mentions), then URLs and channels in link colour, tagged for
-    // taps (links win; no underline: web parity).
-    fun appendChat(color: Color) {
+    // Links take precedence over mention emphasis, but neither should repaint authored IRC colours.
+    fun appendChat(color: Color): String {
         if (line.redacted) {
             s.append("(message deleted)", SpanStyle(color = c.textTertiary, fontStyle = FontStyle.Italic, fontSize = regularSize))
-            return
+            return "(message deleted)"
         }
         // An encrypted row without plaintext shows what it is, never ciphertext (no links, previews or mentions).
         val placeholder = EncryptedRowText.placeholder(line)
         if (placeholder != null) {
             s.append(placeholder, SpanStyle(color = c.textTertiary, fontStyle = FontStyle.Italic, fontSize = regularSize))
-            return
+            return placeholder
         }
         val end = previewEnd(line.text)
         val visible = if (expanded || end == line.text.length) line.text else line.text.substring(0, end)
@@ -390,15 +381,25 @@ private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, em
         }
         val start = s.length
         if (emojiSize != null) s.b.pushStyle(SpanStyle(fontSize = emojiSize))
-        s.append(formatted)
+        s.b.append(formatted)
         if (emojiSize != null) s.b.pop()
-        val range = start until s.length
-        if (prefs.coloriseMentions && !range.isEmpty()) style.colorizer?.apply(s.b, s.sb.toString(), range, c.dark)
+        fun emphasize(range: IntRange, ink: Color) {
+            val end = range.last + 1
+            if (formatted.spanStyles.any {
+                    it.start < end && it.end > range.first &&
+                        (it.item.color != color || it.item.background != Color.Unspecified)
+                }) return
+            if (prefs.formatColors && formatted.hasStringAnnotations(IrcFormatting.FOREGROUND_TAG, range.first, end)) return
+            s.b.addStyle(SpanStyle(color = ink), start + range.first, start + end)
+        }
+        style.colorizer?.let { colorizer ->
+            for ((range, nick) in colorizer.mentions(formatted.text)) {
+                emphasize(range, if (nick.equals(style.ownNick, ignoreCase = true)) c.mentionMark else nickColor(nick, c.dark))
+            }
+        }
         for (found in ChatLinks.find(formatted.text)) {
-            val a = start + found.range.first
-            val b = start + found.range.last + 1
-            s.b.addStyle(SpanStyle(color = c.link), a, b)
-            links += BodyLink(a, b, found.link)
+            emphasize(found.range, c.link)
+            links += BodyLink(start + found.range.first, start + found.range.last + 1, found.link)
         }
         if (style.members.isNotEmpty()) {
             val ordinaryLinks = links.size
@@ -417,6 +418,7 @@ private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, em
             s.append(if (expanded) "  Show less" else "… Show more", SpanStyle(color = c.link, fontWeight = FontWeight.SemiBold))
             links += BodyLink(a, s.length)
         }
+        return if (visible.length == line.text.length) formatted.text else IrcFormatting.strip(line.text)
     }
 
     val plain: String
@@ -427,27 +429,27 @@ private fun buildBody(line: IrcLine, style: ChatRowStyle, member: IrcMember?, em
                 links += BodyLink(0, s.length - 1, nick = sender)
             }
             val color = if (line.kind == IrcLineKind.NOTICE) serverLogColor(line.serverLogTag, c) ?: c.noticeText else c.chatText
-            appendChat(color)
-            plain = if (line.redacted) "(message deleted)" else EncryptedRowText.placeholder(line) ?: IrcFormatting.strip(line.text)
+            plain = appendChat(color)
         }
         IrcLineKind.ACTION -> {
             s.append("* ", SpanStyle(color = c.textTertiary, fontSize = regularSize))
             s.appendSender(sender, " ", member, style)
             if (sender.isNotEmpty()) links += BodyLink(2, s.length - 1, nick = sender)
-            appendChat(c.chatText)
-            plain = if (line.redacted) "(message deleted)" else EncryptedRowText.placeholder(line) ?: IrcFormatting.strip(line.text)
+            plain = appendChat(c.chatText)
         }
         IrcLineKind.EVENT -> {
             val event = line.event
             if (event != null) {
-                s.append(MembershipSummary.annotated(listOf(event), c, style.device.colouriseNicknames))
+                val summary = MembershipSummary.annotated(listOf(event), c, style.device.colouriseNicknames)
+                s.b.append(summary)
+                plain = summary.text
             } else {
                 val text = IrcFormatting.strip(line.text)
                 val arrow = MembershipSummary.arrow(text)
                 if (arrow.isNotEmpty()) s.append("$arrow ", SpanStyle(color = c.logArrow))
                 s.append(text, SpanStyle(color = c.logText))
+                plain = if (arrow.isEmpty()) text else "$arrow $text"
             }
-            plain = s.sb.toString()
         }
         IrcLineKind.ERROR -> {
             val text = IrcFormatting.strip(line.text)
@@ -491,8 +493,7 @@ private class BodyHit {
  * One chat line (iOS `MessageCell.configure`): the avatar column, the text column and the time column; text never runs
  * under either. A header row has the 32dp avatar and an author line (mode glyph, nick in its colour, real name in a
  * lighter colour) above the text; grouped rows have neither. With Nicknames on Separate Line off, every row leads
- * with the bold nick beside a 16dp avatar; actions always do. Mentions get the highlight band and the 4dp accent
- * bar; your own rows and notices their own backgrounds.
+ * with the bold nick beside a 16dp avatar; actions always do. Mentions get the highlight band and a 3dp leading mark.
  *
  * [flash] going true tints the row accent 30% for 1.2s, then fades back over 0.6s (a search result opened here).
  */
@@ -599,7 +600,7 @@ fun MessageRow(
             .testTag("messageRow")
             .drawBehind {
                 drawRect(lerp(band.background, flashColor, flashProgress.value))
-                if (band.mentioned) drawRect(c.accent, size = Size(Grid.unit.toPx(), size.height))
+                if (band.mentioned) leadingMark(c.mentionMark)
             }
             .pointerInput(Unit) {
                 fun linkAt(pos: Offset): BodyLink? {

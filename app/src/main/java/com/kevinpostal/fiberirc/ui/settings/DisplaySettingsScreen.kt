@@ -1,21 +1,19 @@
 package com.kevinpostal.fiberirc.ui.settings
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BrightnessMedium
-import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.NightsStay
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextDecrease
 import androidx.compose.material.icons.filled.TextIncrease
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import com.kevinpostal.fiberirc.ui.components.Slider
+import com.kevinpostal.fiberirc.ui.components.buttonShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,8 +25,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kevinpostal.fiberirc.data.prefs.AccountSettingsStore
@@ -43,6 +46,7 @@ import com.kevinpostal.fiberirc.ui.theme.Grid
 import com.kevinpostal.fiberirc.ui.theme.LocalFiberIrcColors
 import com.kevinpostal.fiberirc.ui.theme.TextSizePreset
 import com.kevinpostal.fiberirc.ui.theme.chatTextSp
+import com.kevinpostal.fiberirc.ui.theme.fiberIrcColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -144,14 +148,38 @@ internal fun photoSizeTitle(size: Int): String = when (size) {
     else -> "Original"
 }
 
-private fun Appearance.icon(): ImageVector = when (this) {
-    Appearance.SYSTEM -> Icons.Filled.BrightnessMedium
-    Appearance.LIGHT -> Icons.Filled.LightMode
-    Appearance.DARK -> Icons.Filled.DarkMode
-    Appearance.GRUVBOX -> Icons.Filled.Palette
-    Appearance.MONOKAI -> Icons.Filled.Brush
-    Appearance.DRACULA -> Icons.Filled.NightsStay
-    Appearance.MIRC -> Icons.Filled.Terminal
+/** A miniature of each candidate, not the active theme, inside the existing leading icon slot. */
+@Composable
+private fun AppearancePreview(option: Appearance) {
+    val c = fiberIrcColors(option, isSystemInDarkTheme())
+    Canvas(Modifier.size(Grid.leadingColumn, 24.dp)) {
+        val unit = size.height / 24
+        fun bar(color: Color, x: Float, y: Float, w: Float, h: Float) =
+            drawRect(color, Offset(x * unit, y * unit), Size(w * unit, h * unit))
+        val row = CornerRadius((c.rowShape.topStart.toPx(size, this) / 6).coerceAtMost(2.5f * unit))
+        val field = CornerRadius((c.inputShape.topStart.toPx(size, this) / 8).coerceAtMost(1.5f * unit))
+        drawRect(c.navBar)
+        bar(c.panel, 0f, 4f, 11f, 20f)
+        drawRoundRect(c.selected, Offset(unit, 6 * unit), Size(9 * unit, 5 * unit), row)
+        if (c.theme == Appearance.DRACULA) {
+            drawRoundRect(c.accent, Offset(unit, 6 * unit), Size(9 * unit, 5 * unit), row, style = Stroke(unit))
+        } else if (c.selectedEdge != Color.Transparent) {
+            bar(c.selectedEdge, 1f, 6f, 1f, 5f)
+        }
+        bar(c.onSelected, 3f, 8f, 5f, 1f)
+        bar(c.link, 1f, 13f, 1f, 4f)
+        bar(c.bufferUnreadText, 3f, 14f, 6f, 2f)
+        bar(c.background, 11f, 4f, 21f, 14f)
+        bar(c.chatText, 13f, 6f, 12f, 2f)
+        bar(c.rowHighlight, 11f, 10f, 21f, 6f)
+        bar(c.mentionMark, 11f, 10f, 1f, 6f)
+        bar(c.chatText, 13f, 12f, 15f, 2f)
+        bar(c.inputArea, 11f, 18f, 21f, 6f)
+        val origin = Offset(13 * unit, 19.5f * unit)
+        val pill = Size(17 * unit, 3 * unit)
+        drawRoundRect(c.inputPill, origin, pill, field)
+        drawRoundRect(c.focus, origin, pill, field, style = Stroke(unit))
+    }
 }
 
 /** "110%". */
@@ -265,9 +293,14 @@ fun DisplaySettingsScreen(
                     val selected = option == appearance
                     SettingsRow(
                         option.title(),
-                        leading = { Icon(option.icon(), contentDescription = null, tint = c.link) },
+                        leading = { AppearancePreview(option) },
                         onClick = { accountSettings.clientProfile?.changeTheme(option) ?: displaySettings.setAppearance(option) },
-                        trailing = if (selected) ({ Icon(Icons.Filled.Check, contentDescription = "Selected", tint = c.accent) }) else null,
+                        trailing = if (selected) ({
+                            Icon(
+                                Icons.Filled.Check, contentDescription = "Selected", tint = c.onAccent,
+                                modifier = Modifier.background(c.accent, c.buttonShape).padding(2.dp).size(20.dp),
+                            )
+                        }) else null,
                     )
                 }
             },

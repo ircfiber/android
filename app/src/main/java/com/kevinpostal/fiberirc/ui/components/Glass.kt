@@ -72,7 +72,8 @@ fun Modifier.glass(shape: Shape, fill: Color = Color.Unspecified, elevation: Dp 
     val shadow = Color.Black.copy(alpha = if (c.dark) 0.5f else 0.22f)
     val edged = shadow(elevation, shape, clip = false, ambientColor = shadow, spotColor = shadow)
     if (backdrop == null) {
-        return edged.clip(shape).drawBehind { drawRect(if (fill == Color.Unspecified) c.glassSolid else fill) }.border(0.5.dp, c.glassEdge, shape)
+        val solid = if (fill == Color.Unspecified) c.glassSolid else fill.copy(alpha = 1f)
+        return edged.clip(shape).drawBehind { drawRect(solid) }.border(0.5.dp, c.glassEdge, shape)
     }
     val blurred = rememberGraphicsLayer()
     var position by remember { mutableStateOf(Offset.Zero) }
