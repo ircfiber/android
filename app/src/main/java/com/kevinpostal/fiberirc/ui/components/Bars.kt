@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -243,6 +244,7 @@ class TabItem(
     val selectedIcon: ImageVector,
     val badge: String? = null,
     val testTag: String = "",
+    val badgeDescription: String? = null,
 )
 
 /** Height of [FloatingTabBar]'s capsule. */
@@ -278,7 +280,7 @@ fun FloatingTabBar(items: List<TabItem>, selectedIndex: Int, onSelect: (Int) -> 
                     .background(if (on) c.accent else Color.Transparent)
                     .classicBevel(c)
                     .clickable(role = Role.Tab) { onSelect(i) }
-                    .semantics { selected = on }
+                    .semantics { selected = on; item.badgeDescription?.let { stateDescription = it } }
                     .testTag(item.testTag),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,

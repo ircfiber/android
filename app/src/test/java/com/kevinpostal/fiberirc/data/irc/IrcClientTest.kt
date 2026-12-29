@@ -1,6 +1,7 @@
 package com.kevinpostal.fiberirc.data.irc
 
 import com.kevinpostal.fiberirc.data.api.*
+import com.kevinpostal.fiberirc.data.prefs.wireRows
 import com.kevinpostal.fiberirc.ui.shell.PersonCardPeerScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
@@ -889,6 +890,46 @@ class IrcClientTest {
         override fun onHistoryLoaded(client: IrcClient, buffer: IrcBuffer, added: Int) {
             history.add(buffer.name to added)
         }
+    }
+
+    @Test
+    fun restoredAgentBotHintsRespectTheActualBufferAndOriginalMessage() {
+        connectBouncerWithBatch()
+        t.feed(":bot!u@h PRIVMSG #c :live")
+        val buffer = c.buffer("#c")!!
+        buffer.onScreen = true
+        val page = buildJsonArray {
+            for (id in listOf("original", "edited", "foreign", "conflict")) addJsonObject {
+                put("t", 1000); put("n", "bot"); put("c", "PRIVMSG"); put("x", "run")
+                put("m", id); put("a", "AgentBot"); put("ar", "184/done")
+                if (id == "edited") put("edited", true)
+                if (id == "foreign") put("target", "#other")
+                if (id == "conflict") putJsonObject("tags") { put("account", "someone") }
+            }
+        }
+        c.mergeRetained(buffer, requireNotNull(wireRows(page.toString(), "#c")))
+        assertEquals(AgentHint("#c", "AgentBot", "184/done"), buffer.lineByMsgid("original")?.receipt)
+        for (id in listOf("edited", "foreign", "conflict")) {
+            val line = requireNotNull(buffer.lineByMsgid(id))
+            assertEquals("run", line.text)
+            assertNull(line.receipt)
+        }
+    }
+
+    @Test
+    fun agentBotReceiptsSurviveHistoryAndBecomePlainOnEdit() {
+        connectBouncerWithBatch()
+        t.feed("@time=2026-09-27T10:00:00.000Z;msgid=live;account=AgentBot;+ircfiber.com/run=184/done :bot!u@h PRIVMSG #c :done")
+        val buffer = c.buffer("#c")!!
+        assertEquals(AgentHint("#c", "AgentBot", "184/done"), buffer.lineByMsgid("live")?.receipt)
+        assertTrue(c.requestOlderHistory(buffer))
+        t.feed(":s BATCH +history chathistory #c")
+        t.feed("@batch=history;time=2026-09-26T09:00:00.000Z;msgid=old;account=AgentBot;+ircfiber.com/run=184/started :bot!u@h PRIVMSG #c :started")
+        t.feed(":s BATCH -history")
+        assertEquals(AgentHint("#c", "AgentBot", "184/started"), buffer.lineByMsgid("old")?.receipt)
+        t.feed("@msgid=edit;+draft/edit=old;account=AgentBot;+ircfiber.com/run=184/started :bot!u@h PRIVMSG #c :edited")
+        assertEquals("edited", buffer.lineByMsgid("old")?.text)
+        assertNull(buffer.lineByMsgid("old")?.receipt)
     }
 
     @Test

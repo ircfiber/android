@@ -117,6 +117,9 @@ data class WhoisInfo(
     val error: String? = null,
 )
 
+internal fun IrcMessage.agentHint() = AgentHint.from(params[0], tags["account"],
+    tags["+ircfiber.com/run"], tags["+draft/edit"] ?: tags["edit_of"])
+
 /** One row of a channel's ban (367), exception (348) or invite-exception (346) list. */
 data class ModeListEntry(val mask: String, val setter: String?, val setAt: Instant?)
 
@@ -2524,6 +2527,7 @@ class IrcClient(
         m.time, sender, text, kind, msgid = m.tags["msgid"], replyTo = replyTo(m),
         serverLogTag = if (kind == IrcLineKind.NOTICE) m.tags["+ircfiber.com/phase"] else null,
         eid = eventId(m), senderAccount = m.tags["account"], senderMask = userHost(m), originalTarget = m.params[0],
+        receipt = m.agentHint(), editOf = m.tags["+draft/edit"] ?: m.tags["edit_of"],
     )
 
     /** The `account` tag on a channel message keeps the member's IRC account current (encryption audiences use

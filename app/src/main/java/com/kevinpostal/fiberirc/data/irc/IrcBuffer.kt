@@ -32,6 +32,15 @@ data class IrcEvent(
     val modes: List<IrcModeChange> = emptyList(),
 )
 
+data class AgentHint(val target: String, val account: String, val run: String) {
+    companion object {
+        fun from(target: String?, account: String?, run: String?, edit: String?): AgentHint? {
+            if (run.isNullOrEmpty() || run.length > 64 || target.isNullOrBlank() || account.isNullOrBlank() || edit != null) return null
+            return AgentHint(target, account, run)
+        }
+    }
+}
+
 /** Immutable (Swift value semantics): the buffer replaces a row with a `copy` when it is edited or redacted. */
 data class IrcLine(
     val time: Instant,
@@ -68,6 +77,10 @@ data class IrcLine(
     val senderMask: String? = null,
     val originalTarget: String? = null,
     val reactions: Map<String, Set<String>> = emptyMap(),
+    /** Untrusted metadata. Only the site can confirm this exact message and run. */
+    val receipt: AgentHint? = null,
+    /** Retain out-of-order edits until the original enters the same history window. */
+    val editOf: String? = null,
 ) {
     companion object {
         private val nextId = java.util.concurrent.atomic.AtomicLong()
@@ -287,7 +300,7 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
         var found = false
         for (i in _lines.indices) {
             if (_lines[i].msgid == msgid) {
-                _lines[i] = _lines[i].copy(redacted = true, reactions = emptyMap())
+                _lines[i] = _lines[i].copy(redacted = true, reactions = emptyMap(), receipt = null)
                 found = true
             }
         }
@@ -298,7 +311,7 @@ class IrcBuffer(val name: String, val kind: IrcBufferKind) {
     fun replaceText(msgid: String, text: String): Boolean {
         val i = _lines.indexOfLast { it.msgid == msgid }
         if (i < 0) return false
-        _lines[i] = _lines[i].copy(text = text, edited = true)
+        _lines[i] = _lines[i].copy(text = text, edited = true, receipt = null)
         return true
     }
 

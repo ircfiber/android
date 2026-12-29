@@ -422,6 +422,7 @@ private fun ChatPane(
         style = style,
         callbacks = callbacks,
         header = historyHeaderState(buffer),
+        network = client.settings.networkId, target = buffer.name,
         canPage = active && thread == null && client.canRequestOlderHistory(buffer),
         arrivals = arrivals,
         mentionArrivals = mentions,
@@ -488,6 +489,7 @@ internal val LocalPreviewClosed = androidx.compose.runtime.staticCompositionLoca
 private fun openLink(context: Context, controller: ShellController, client: IrcClient, link: ChatLink, openLinksInApp: Boolean, removeTrackers: Boolean) {
     when (link) {
         is ChatLink.Url -> {
+            AgentBotRoute.link(link.url)?.let { AppRouter.openAgent(it); return }
             val site = controller.api.baseUrl
             if (!AppRouter.openAccount(link.url, site) && !AppRouter.openHub(link.url, site) &&
                 !AppRouter.openStyle(link.url, site) && !AppRouter.openMedia(link.url, site)) {

@@ -71,10 +71,14 @@ class HubRouterTest {
 
 
     @Test
-    fun railOrderIsHomePeopleActivityVoice() {
-        assertEquals(
-            listOf(HubTab.HOME, HubTab.PEOPLE, HubTab.ACTIVITY, HubTab.VOICE),
-            HubTab.values().toList(),
-        )
-}
+    fun removalHidesAgentAndReturnsHomeWithoutLosingOtherStacks() {
+        val router = HubRouter()
+        router.openThread(general)
+        router.select(HubTab.AGENTBOT)
+        router.removeAgent()
+        assertEquals(HubTab.HOME, router.tab)
+        assertEquals(HubRoute.Thread(general), router.top())
+        assertTrue(HubTab.AGENTBOT !in visibleHubTabs(false))
+        assertTrue(HubTab.AGENTBOT in visibleHubTabs(true))
+    }
 }

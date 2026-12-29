@@ -1,6 +1,7 @@
 package com.kevinpostal.fiberirc.data.api
 
 import com.kevinpostal.fiberirc.data.diagnostics.AppLog as Log
+import com.kevinpostal.fiberirc.data.push.PushPayload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -186,6 +187,10 @@ class SiteApi(private val client: OkHttpClient, val baseUrl: String) {
     }
 
     fun url(vararg segments: String): HttpUrl = url(segments.toList())
+
+    internal val siteOrigin get() = originOf(base)
+    internal fun agentBot(userId: String, origin: String, isCurrentNotification: (PushPayload) -> Boolean, isCurrent: () -> Boolean) =
+        AgentBotApi(client, base, userId, origin, isCurrentNotification, isCurrent)
 
     // MARK: Session
 

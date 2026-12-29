@@ -373,8 +373,25 @@ internal fun wireRows(body: String, chat: String): List<IrcMessage>? = runCatchi
         val nick = row.text("nick") ?: row.text("n") ?: return@mapNotNull null
         val mask = (row.text("hostmask") ?: row.text("hm"))?.substringAfter('!')
         val tags = (row["tags"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }?.toMutableMap() ?: mutableMapOf()
-        (row.text("msgid") ?: row.text("m") ?: row.text("i"))?.let { tags["msgid"] = it }
-        (row.text("account") ?: row.text("a"))?.let { tags["account"] = it }
+        val msgid = row.text("msgid") ?: row.text("m") ?: row.text("i")
+        val account = row.text("account") ?: row.text("a")
+        (row.text("editOf") ?: row.text("eo"))?.let { tags["edit_of"] = it }
+        val run = row.text("ar") ?: row.text("agentRun") ?: tags["+ircfiber.com/run"]
+        if (run != null) {
+            // A restored hint must describe the exact retained message. Keep ambiguous rows plain.
+            val params = (row["params"] ?: row["p"]) as? JsonArray
+            val target = (params?.firstOrNull() as? JsonPrimitive)?.contentOrNull
+            val id = msgid ?: tags["msgid"]
+            val owner = account ?: tags["account"]
+            if (row["edited"] == JsonPrimitive(true) || row["redacted"] == JsonPrimitive(true) ||
+                (target != null && target != chat) || row.text("target")?.let { it != chat } == true ||
+                row.text("m")?.let { it != id } == true || row.text("a")?.let { it != owner } == true ||
+                tags["msgid"]?.let { it != id } == true || tags["account"]?.let { it != owner } == true ||
+                tags["+ircfiber.com/run"]?.let { it != run } == true || row.text("agentRun")?.let { it != run } == true
+            ) tags.remove("+ircfiber.com/run") else tags["+ircfiber.com/run"] = run
+        }
+        msgid?.let { tags["msgid"] = it }
+        account?.let { tags["account"] = it }
         row.text("eid")?.let { tags["eid"] = it }
         IrcMessage(tags = tags, nick = nick, user = mask?.substringBefore('@'), host = mask?.substringAfter('@'),
             command = cmd, params = listOf(chat, text), time = Instant.ofEpochMilli(t))

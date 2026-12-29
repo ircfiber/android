@@ -60,6 +60,10 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
     val cookieJar = CookieJarStore(app)
     val httpClient: OkHttpClient = fiberIrcHttpClient(cookieJar, apiBaseUrl) { deviceIdentity.id }
     val api = SiteApi(httpClient, apiBaseUrl)
+    internal fun agentClient(owner: IrcSessionState.Session, origin: String = api.siteOrigin) =
+        api.agentBot(owner.account?.id.orEmpty(), origin, push.agentBots::current) {
+            session.value === owner && !owner.manager.isTornDown
+        }
     val media = MediaApi(httpClient, api)
     val voice = VoiceRoomOwner(app, api, httpClient, apiBaseUrl, { deviceIdentity.id })
     init { api.beforeCredentialLoss = {
@@ -187,6 +191,7 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
         callCenter.bind(start.account?.id)
         people.trackClients(manager.clients)
         accountSettings.scrollback?.bind(start.account, manager, pinList)
+        push.agentBots.bind(start.account?.id)
         _session.value = IrcSessionState.Session(manager, start.account)
         try {
             keepAlive()
@@ -290,6 +295,7 @@ class Deps(private val app: Application, val apiBaseUrl: String = BuildConfig.AP
     }
 
     private fun endSession(notice: String, resumeStoredSession: Boolean) {
+        push.agentBots.bind(null)
         accountSettings.scrollback?.bind(null, null, null)
         accountSettings.clientProfile?.reset()
         voice.unbind()

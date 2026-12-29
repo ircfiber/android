@@ -2,6 +2,11 @@ package com.kevinpostal.fiberirc.ui.shell
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assert
+import com.kevinpostal.fiberirc.data.api.AgentHub
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeTimeoutException
@@ -19,6 +24,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.test.core.app.ApplicationProvider
@@ -171,6 +177,29 @@ class HubShellTest {
         }
     }
 
+    @Test
+    fun agentTabTracksOwnerPreferenceAndActionableSessions() {
+        val session = session(settings)
+        val offline = OfflineAgentWorkspace()
+        offline.hub = JsonObject(offline.hub + ("enabled" to JsonPrimitive(false)))
+        offline.home.hub = AgentHub(offline.hub)
+        compose.setContent {
+            CompositionLocalProvider(LocalAgentHome provides offline.home) {
+                SessionHost(session.deps, session.manager, session.sessionActions)
+            }
+        }
+        compose.onNodeWithTag("hubTabAgentBot").assertDoesNotExist()
+        compose.onRoot().captureAgent("unpinned")
+        compose.onNodeWithTag("agentAdd").performClick()
+        compose.onNodeWithTag("hubTabAgentBot").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1 session needs you"))
+        compose.onNodeWithTag("agentSession184").assertExists()
+        compose.onNodeWithText("Remove from Hub").performClick()
+        compose.onNodeWithText("Remove AgentBot").performClick()
+        compose.onNodeWithTag("hubTabAgentBot").assertDoesNotExist()
+        compose.onNodeWithTag("agentAdd").assertExists()
+    }
+
     /** The app launches to the hub tabs: Home first, then People, Activity and Voice, each with its empty state. */
     @Test
     fun hubTabsShowInRailOrderWithEmptyStates() {
@@ -179,7 +208,8 @@ class HubShellTest {
         session.registerOn(session.transport, "#general", "#random")
 
         waitFor("home list") { hubRows("#general").fetchSemanticsNodes().isNotEmpty() }
-        for (tab in HubTab.values()) compose.onNodeWithTag(tab.testTag).assertExists()
+        for (tab in visibleHubTabs(false)) compose.onNodeWithTag(tab.testTag).assertExists()
+        compose.onNodeWithTag(HubTab.AGENTBOT.testTag).assertDoesNotExist()
 
         openTab(HubTab.PEOPLE)
         compose.onNodeWithText("Nobody here yet").assertExists()

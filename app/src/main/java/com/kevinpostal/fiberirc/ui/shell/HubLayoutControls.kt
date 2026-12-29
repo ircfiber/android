@@ -14,6 +14,7 @@ import com.kevinpostal.fiberirc.ui.management.ImageEditor
 import java.util.UUID
 
 private val labels = mapOf("home" to "Home", "dms" to "Friends & DMs", "activity" to "Activity",
+    "agentbot" to "AgentBot",
     "settings" to "Account Settings", "voice" to "Voice rooms", "fund" to "Community fund")
 
 @Composable
@@ -21,7 +22,9 @@ internal fun HubRail(controller: ShellController, router: HubRouter, footer: Boo
     val prefs = controller.hub
     val layout = prefs.layout
     val columns = if ("footer" in prefs.folded) emptyList() else layout.footer
-    val ids = if (footer) columns else railGroups.flatMap(layout::ordered).filterNot { it in columns }
+    val enabled = LocalAgentHome.current?.hub?.enabled == true
+    val ids = (if (footer) columns else railGroups.flatMap(layout::ordered).filterNot { it in columns })
+        .filterNot { it == "agentbot" && !enabled }
     if (ids.isEmpty()) return
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
         ids.forEach { id ->
@@ -33,6 +36,7 @@ internal fun HubRail(controller: ShellController, router: HubRouter, footer: Boo
                     "dms" -> router.select(HubTab.PEOPLE)
                     "voice" -> router.select(HubTab.VOICE)
                     "activity" -> router.select(HubTab.ACTIVITY)
+                    "agentbot" -> router.select(HubTab.AGENTBOT)
                 }
             }) { Text(labels[id] ?: id) }
         }
@@ -67,7 +71,9 @@ internal fun LayoutControls(controller: ShellController) {
                 Text(labels[id] ?: id)
                 fun move(delta: Int) {
                     val other = ids[position + delta]
-                    val order = (if (footer) layout.footer else layout.rail).map { when (it) { id -> other; other -> id; else -> it } }
+                    val order = (if (footer) layout.footer else railGroups.flatMap(layout::ordered)).map {
+                        when (it) { id -> other; other -> id; else -> it }
+                    }
                     controller.saveHub(if (footer) layout.copy(footer = order) else layout.copy(rail = order))
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
