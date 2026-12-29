@@ -47,6 +47,7 @@ class PushRegistrar(context: Context, private val api: SiteApi) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val external = E2eeExternalSend(this.context, api)
     private val badges = PushBadges()
+    internal val agentBots = AgentBotNotifications(this.context, api.baseUrl)
 
     @Volatile
     private var foreground = false
@@ -120,6 +121,7 @@ class PushRegistrar(context: Context, private val api: SiteApi) {
 
     /** Signing out or deleting the account: the account stops pushing to this install. */
     suspend fun unregister() {
+        agentBots.bind(null)
         val token = prefs.getString(KEY_TOKEN, null) ?: return
         prefs.edit { remove(KEY_TOKEN) }
         api.deletePath(listOf("api", "me", "push-devices", token))

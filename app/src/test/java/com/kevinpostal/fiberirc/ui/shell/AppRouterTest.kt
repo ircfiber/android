@@ -16,6 +16,17 @@ class AppRouterTest {
     // Web routes
 
     @Test
+    fun agentBotLinksAreOnlyExactFirstPartyRunReviews() {
+        val route = AgentBotRoute.link("$site/r/18446744073709551615")!!
+        assertEquals("18446744073709551615", route.runId)
+        assertFalse(route.actionRequested)
+        assertNull(route.push)
+        for (uri in listOf("http://ircfiber.com/r/1", "https://ircfiber.com.evil/r/1", "fiberirc://r/1",
+            "$site/r/1?choice=yes", "$site/r/1#yes", "$site/r/01", "$site/r/0", "$site/r/1/answer",
+            "$site/r/123456789012345678901", "$site/r/%31")) assertNull(uri, AgentBotRoute.link(uri))
+    }
+
+    @Test
     fun webRoutesReadTheThreeBufferPages() {
         assertEquals(WebBufferRoute("Libera", null), web("https://ircfiber.com/irc/Libera"))
         assertEquals(WebBufferRoute("Libera", null), web("https://ircfiber.com/irc/Libera/"))

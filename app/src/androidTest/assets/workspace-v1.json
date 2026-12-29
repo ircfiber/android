@@ -1,0 +1,545 @@
+{
+  "version": 1,
+  "hub": {
+    "enabled": true,
+    "available": true,
+    "revision": 2,
+    "attentionCount": 1,
+    "targets": [
+      {
+        "networkId": "testnet",
+        "channel": "#workshop",
+        "epoch": "testepoch",
+        "device": "Ocean lab",
+        "connected": true,
+        "profile": "ocean-codex",
+        "model": "fixture-standard"
+      }
+    ]
+  },
+  "search": {
+    "items": [
+      {
+        "runId": "184",
+        "networkId": "testnet",
+        "channel": "#workshop",
+        "origin": "channel",
+        "profile": "ocean-codex",
+        "created": 1812096000000,
+        "title": "List the checkout with ls -asl",
+        "state": "waiting",
+        "turn": 2,
+        "revision": 3,
+        "seq": 19,
+        "updated": 1812096019000,
+        "callCount": 3,
+        "checkpointCount": 1,
+        "pendingCount": 1,
+        "unread": true,
+        "unreadCount": 10,
+        "readSeq": 9,
+        "group": "attention",
+        "latest": {
+          "kind": "answer",
+          "text": "Corrected the spelling.",
+          "seq": 18
+        }
+      }
+    ],
+    "through": 1812096020000
+  },
+  "tail": {
+    "runId": "184",
+    "networkId": "testnet",
+    "channel": "#workshop",
+    "origin": "channel",
+    "profile": "ocean-codex",
+    "created": 1812096000000,
+    "state": "waiting",
+    "turn": 2,
+    "revision": 3,
+    "seq": 19,
+    "updated": 1812096019000,
+    "callCount": 3,
+    "checkpointCount": 1,
+    "pendingCount": 1,
+    "unread": true,
+    "unreadCount": 10,
+    "readSeq": 9,
+    "latest": {
+      "kind": "answer",
+      "text": "Corrected the spelling.",
+      "seq": 18
+    },
+    "firstSeq": 10,
+    "task": "List the checkout with ls -asl",
+    "agent": "omp",
+    "device": "Ocean lab",
+    "connected": true,
+    "channelClosed": true,
+    "canControl": true,
+    "owner": true,
+    "encrypted": false,
+    "hosted": false,
+    "cost": 0,
+    "scheduleActive": false,
+    "steerPending": false,
+    "plan": {
+      "items": [
+        {
+          "text": "List checkout",
+          "status": "done"
+        },
+        {
+          "text": "Correct the note",
+          "status": "active"
+        }
+      ]
+    },
+    "workers": [
+      {
+        "workerId": "10000000-0000-4000-b000-000000000004",
+        "name": "Proofreader",
+        "state": "done",
+        "elapsedMs": 1200,
+        "result": "One typo.",
+        "seq": 13
+      }
+    ],
+    "queue": [
+      {
+        "instructionId": "10000000-0000-4000-b000-000000000002",
+        "text": "Check spacing next.",
+        "seq": 15
+      }
+    ],
+    "answer": "Corrected the spelling.",
+    "checkpoint": {
+      "seq": 14,
+      "summary": "Checked the fixture directory.",
+      "next": "Review the correction."
+    },
+    "events": [
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 10,
+        "at": 1812096010000,
+        "kind": "user_turn",
+        "data": {
+          "text": "Fix the spelling.",
+          "origin": "hub"
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 11,
+        "at": 1812096011000,
+        "kind": "plan",
+        "data": {
+          "items": [
+            {
+              "text": "List checkout",
+              "status": "done"
+            },
+            {
+              "text": "Correct the note",
+              "status": "active"
+            }
+          ]
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 12,
+        "at": 1812096012000,
+        "kind": "worker",
+        "data": {
+          "workerId": "10000000-0000-4000-b000-000000000004",
+          "name": "Proofreader",
+          "workerState": "running"
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 13,
+        "at": 1812096013000,
+        "kind": "worker",
+        "data": {
+          "workerId": "10000000-0000-4000-b000-000000000004",
+          "name": "Proofreader",
+          "workerState": "done",
+          "elapsedMs": 1200,
+          "result": "One typo."
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 14,
+        "at": 1812096014000,
+        "kind": "checkpoint",
+        "data": {
+          "summary": "Checked the fixture directory.",
+          "next": "Review the correction."
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 15,
+        "at": 1812096015000,
+        "kind": "queued_instruction",
+        "data": {
+          "instructionId": "10000000-0000-4000-b000-000000000002",
+          "text": "Check spacing next."
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 16,
+        "at": 1812096016000,
+        "kind": "tests",
+        "data": {
+          "passed": 3,
+          "failed": 0
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 17,
+        "at": 1812096017000,
+        "kind": "diff",
+        "data": {
+          "text": "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-helo\n+hello\n"
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 18,
+        "at": 1812096018000,
+        "kind": "answer",
+        "data": {
+          "text": "Corrected the spelling."
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 19,
+        "at": 1812096019000,
+        "kind": "question",
+        "data": {
+          "kind": "apply",
+          "summary": "Apply patch on Ocean",
+          "questionId": "10000000-0000-4000-b000-000000000003"
+        }
+      }
+    ],
+    "question": {
+      "questionId": "10000000-0000-4000-b000-000000000003",
+      "revision": 3,
+      "summary": "Apply patch on Ocean",
+      "kind": "apply",
+      "state": "pending",
+      "private": true,
+      "pending": false,
+      "canAnswer": true,
+      "inputs": {
+        "kind": "apply",
+        "tree": "2222222222222222222222222222222222222222",
+        "base": "1111111111111111111111111111111111111111",
+        "patch": "cae9aaf9b221641e233b97c6a62c85bace74c2a31aecb568f1fbe5984549c78a",
+        "tests": "41a84feb656c5fcc07ecc3d6ca271fb7b7871d9a6620ccbf885d57300b0b82c3"
+      },
+      "evidence": {
+        "patch": "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-helo\n+hello\n",
+        "tests": [
+          {
+            "command": "node --test",
+            "cwd": "/workspace",
+            "code": 0,
+            "passed": 3,
+            "failed": 0
+          }
+        ]
+      },
+      "turn": 2
+    }
+  },
+  "history": {
+    "events": [
+      {
+        "runId": "184",
+        "turn": 1,
+        "seq": 1,
+        "at": 1812096001000,
+        "kind": "user_turn",
+        "data": {
+          "text": "List the checkout with ls -asl",
+          "origin": "channel"
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 1,
+        "seq": 2,
+        "at": 1812096002000,
+        "kind": "running",
+        "data": {}
+      },
+      {
+        "runId": "184",
+        "turn": 1,
+        "seq": 3,
+        "at": 1812096003000,
+        "kind": "tool_started",
+        "data": {
+          "callId": "10000000-0000-4000-b000-000000000001",
+          "tool": "command"
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 1,
+        "seq": 4,
+        "at": 1812096004000,
+        "kind": "command",
+        "data": {
+          "command": "ls -asl",
+          "cwd": "/workspace",
+          "toolId": "10000000-0000-4000-b000-000000000001",
+          "callId": "10000000-0000-4000-b000-000000000001"
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 1,
+        "seq": 5,
+        "at": 1812096005000,
+        "kind": "exit",
+        "data": {
+          "code": 0,
+          "output": "total 4\n4 -rw-r--r-- 1 runner runner 6 Jan  1 00:00 notes.txt\n",
+          "toolId": "10000000-0000-4000-b000-000000000001",
+          "callId": "10000000-0000-4000-b000-000000000001"
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 1,
+        "seq": 6,
+        "at": 1812096006000,
+        "kind": "tool_finished",
+        "data": {
+          "callId": "10000000-0000-4000-b000-000000000001",
+          "tool": "command",
+          "status": "ok",
+          "elapsedMs": 87
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 1,
+        "seq": 7,
+        "at": 1812096007000,
+        "kind": "artifact",
+        "data": {
+          "artifact": "result",
+          "mime": "text/plain",
+          "size": 62,
+          "done": true
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 1,
+        "seq": 8,
+        "at": 1812096008000,
+        "kind": "answer",
+        "data": {
+          "text": "Found notes.txt."
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 1,
+        "seq": 9,
+        "at": 1812096009000,
+        "kind": "done",
+        "data": {}
+      }
+    ],
+    "through": 19
+  },
+  "review": {
+    "questionId": "10000000-0000-4000-b000-000000000003",
+    "revision": 3,
+    "summary": "Apply patch on Ocean",
+    "kind": "apply",
+    "state": "pending",
+    "private": true,
+    "pending": false,
+    "canAnswer": true,
+    "inputs": {
+      "kind": "apply",
+      "tree": "2222222222222222222222222222222222222222",
+      "base": "1111111111111111111111111111111111111111",
+      "patch": "cae9aaf9b221641e233b97c6a62c85bace74c2a31aecb568f1fbe5984549c78a",
+      "tests": "41a84feb656c5fcc07ecc3d6ca271fb7b7871d9a6620ccbf885d57300b0b82c3"
+    },
+    "evidence": {
+      "patch": "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-helo\n+hello\n",
+      "tests": [
+        {
+          "command": "node --test",
+          "cwd": "/workspace",
+          "code": 0,
+          "passed": 3,
+          "failed": 0
+        }
+      ]
+    },
+    "turn": 2
+  },
+  "draft": {
+    "questionId": "10000000-0000-4000-b000-000000000005",
+    "revision": 3,
+    "summary": "Open draft PR",
+    "kind": "publish",
+    "state": "pending",
+    "private": true,
+    "pending": false,
+    "canAnswer": true,
+    "inputs": {
+      "kind": "publish",
+      "tree": "2222222222222222222222222222222222222222",
+      "base": "1111111111111111111111111111111111111111",
+      "patch": "cae9aaf9b221641e233b97c6a62c85bace74c2a31aecb568f1fbe5984549c78a",
+      "tests": "41a84feb656c5fcc07ecc3d6ca271fb7b7871d9a6620ccbf885d57300b0b82c3",
+      "draftPR": true,
+      "repoId": "42",
+      "branch": "fix-note",
+      "title": "Correct a note",
+      "body": "Fix spelling."
+    },
+    "evidence": {
+      "patch": "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-helo\n+hello\n",
+      "tests": [
+        {
+          "command": "node --test",
+          "cwd": "/workspace",
+          "code": 0,
+          "passed": 3,
+          "failed": 0
+        }
+      ],
+      "repo": {
+        "id": "42",
+        "fullName": "sample/notes",
+        "branch": "main",
+        "base": "1111111111111111111111111111111111111111"
+      }
+    },
+    "turn": 2
+  },
+  "resolve": {
+    "items": [
+      {
+        "runId": "184",
+        "part": "started",
+        "msgid": "echo-1",
+        "turn": 1,
+        "seq": 19
+      },
+      {
+        "runId": "184",
+        "part": "done",
+        "msgid": "echo-2",
+        "turn": 1,
+        "seq": 19
+      }
+    ]
+  },
+  "resolveRequest": {
+    "networkId": "testnet",
+    "target": "#workshop",
+    "messages": [
+      {
+        "msgid": "echo-1",
+        "run": "184/started",
+        "account": "AgentBot"
+      },
+      {
+        "msgid": "echo-2",
+        "run": "184/done",
+        "account": "AgentBot"
+      }
+    ]
+  },
+  "queue": [
+    {
+      "instructionId": "10000000-0000-4000-b000-000000000002",
+      "text": "Check spacing next.",
+      "seq": 15
+    }
+  ],
+  "read": {
+    "seq": 19
+  },
+  "gap": {
+    "runId": "184",
+    "turn": 2,
+    "revision": 3,
+    "state": "waiting",
+    "firstSeq": 17,
+    "seq": 19,
+    "gap": true,
+    "events": [
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 17,
+        "at": 1812096017000,
+        "kind": "diff",
+        "data": {
+          "text": "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-helo\n+hello\n"
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 18,
+        "at": 1812096018000,
+        "kind": "answer",
+        "data": {
+          "text": "Corrected the spelling."
+        }
+      },
+      {
+        "runId": "184",
+        "turn": 2,
+        "seq": 19,
+        "at": 1812096019000,
+        "kind": "question",
+        "data": {
+          "kind": "apply",
+          "summary": "Apply patch on Ocean",
+          "questionId": "10000000-0000-4000-b000-000000000003"
+        }
+      }
+    ]
+  },
+  "artifact": {
+    "mime": "text/plain",
+    "data": "dG90YWwgNAo0IC1ydy1yLS1yLS0gMSBydW5uZXIgcnVubmVyIDYgSmFuICAxIDAwOjAwIG5vdGVzLnR4dAo=",
+    "size": 62,
+    "next": null
+  }
+}

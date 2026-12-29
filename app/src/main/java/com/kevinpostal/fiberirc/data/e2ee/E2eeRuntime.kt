@@ -89,6 +89,7 @@ enum class E2eeOp(val wire: String) {
     SetAudience("setAudience"),
     SetDefaults("setDefaults"),
     SendBufferLine("sendBufferLine"),
+    SendAgentBotAnswer("sendAgentBotAnswer"),
     DecryptBatch("decryptBatch"),
     HandleWsEvent("handleWsEvent"),
     ListDevices("listDevices"),

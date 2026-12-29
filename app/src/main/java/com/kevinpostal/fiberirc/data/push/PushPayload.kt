@@ -30,6 +30,7 @@ data class PushPayload(
     val eventId: String = "",
     val groupId: String = "",
     val silent: Boolean = false,
+    val agent: AgentBotPush? = null,
 ) {
     /** A channel message or invite; a private message's buffer is its sender (the server's `isPM ? n : p[0]`). */
     val isChannel: Boolean get() = !buffer.equals(sender, ignoreCase = true)
@@ -52,13 +53,21 @@ data class PushPayload(
     val timeMs: Long get() = t.toLongOrNull() ?: 0L
 
     /** The payload back as FCM data, for notification-action intents that rebuild the notification. */
-    fun toData(): Map<String, String> = mapOf(
+    fun toData(): Map<String, String> = mutableMapOf(
         "networkId" to networkId, "buffer" to buffer, "sender" to sender, "ownNick" to ownNick, "msgid" to msgid,
         "t" to t, "title" to title, "subtitle" to subtitle, "body" to body, "threadId" to threadId,
         "category" to category, "badge" to badge.toString(),
         "userId" to userId, "apiOrigin" to apiOrigin, "preview" to preview,
         "eventId" to eventId, "groupId" to groupId, "silent" to silent.toString(),
-    )
+    ).apply {
+        agent?.let {
+            put("runId", it.runId)
+            it.questionId?.let { id -> put("questionId", id) }
+            put("revision", it.revision.toString())
+            put("agentState", it.state)
+            put("agentLocked", it.locked.toString())
+        }
+    }
 
     companion object {
         /** A mention, a private message, or any message in a notify-all buffer: offers Reply. */
@@ -71,12 +80,16 @@ data class PushPayload(
         val KEYS = listOf(
             "networkId", "buffer", "sender", "ownNick", "msgid", "t", "title", "subtitle", "body", "threadId",
             "category", "badge", "userId", "apiOrigin", "preview", "eventId", "groupId", "silent",
-        )
+        ) + AgentBotPush.keys
 
         /** Null unless the category is known and `networkId`, `buffer` and `sender` are present. */
         fun parse(data: Map<String, String>): PushPayload? {
-            val category = data["category"]?.takeIf { it == CATEGORY_BUFFER_MESSAGE || it == CATEGORY_CHANNEL_INVITE }
-                ?: return null
+            val category = data["category"] ?: return null
+            val agent = when (category) {
+                AgentBotPush.RUN, AgentBotPush.PUBLISH -> AgentBotPush.parse(data) ?: return null
+                CATEGORY_BUFFER_MESSAGE, CATEGORY_CHANNEL_INVITE -> null
+                else -> return null
+            }
             val networkId = data["networkId"]?.takeIf { it.isNotEmpty() } ?: return null
             val buffer = data["buffer"]?.takeIf { it.isNotEmpty() } ?: return null
             val sender = data["sender"]?.takeIf { it.isNotEmpty() } ?: return null
@@ -95,7 +108,8 @@ data class PushPayload(
                 badge = data["badge"]?.toIntOrNull() ?: 0,
                 userId = data["userId"].orEmpty(),
                 apiOrigin = data["apiOrigin"].orEmpty(),
-                preview = data["preview"] ?: "full",
+                preview = data["preview"] ?: if (agent == null) "full" else "none",
+                agent = agent,
                 eventId = data["eventId"].orEmpty(),
                 groupId = data["groupId"].orEmpty(),
                 silent = data["silent"] == "true",

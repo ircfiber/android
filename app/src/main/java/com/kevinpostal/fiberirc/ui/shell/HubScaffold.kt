@@ -20,10 +20,12 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -71,6 +73,7 @@ import com.kevinpostal.fiberirc.data.prefs.AccountStores
 import com.kevinpostal.fiberirc.data.prefs.BufferPrefsStore
 import com.kevinpostal.fiberirc.data.prefs.DeviceSettingsStore
 import com.kevinpostal.fiberirc.data.prefs.ShareTargetsStore
+import com.kevinpostal.fiberirc.data.prefs.railGroups
 import com.kevinpostal.fiberirc.data.push.PendingCounts
 import com.kevinpostal.fiberirc.data.voice.VoiceRoomOwner
 import com.kevinpostal.fiberirc.ui.actions.ModerationDialogs
@@ -155,6 +158,9 @@ fun HubScaffold(
     val c = LocalFiberIrcColors.current
     val manager = controller.manager
     val moderation = rememberModerationController(api, stores.blockList)
+    val agent = LocalAgentHome.current
+    val agentEnabled = agent?.hub?.enabled == true
+    LaunchedEffect(agentEnabled) { if (!agentEnabled) router.removeAgent() }
     var switcherOpen by rememberSaveable { mutableStateOf(false) }
     var shortcutsOpen by remember { mutableStateOf(false) }
     if (shortcutsOpen) CommandHelp("") { shortcutsOpen = false }
@@ -196,6 +202,7 @@ fun HubScaffold(
     val pending by AppRouter.pending.collectAsState()
     LaunchedEffect(pending) {
         val link = pending ?: return@LaunchedEffect
+        if (router.tab == HubTab.AGENTBOT) router.select(HubTab.HOME)
         controller.open(link)
         AppRouter.consume(link)
     }
@@ -401,6 +408,7 @@ fun HubScaffold(
                 } else false
             }
             .onPreviewKeyEvent { e ->
+                if (tab == HubTab.AGENTBOT) return@onPreviewKeyEvent false
                 if (e.type != KeyEventType.KeyDown || switcherOpen || controller.prompt != null) return@onPreviewKeyEvent false
                 if (pushed != null || shortcutsOpen) return@onPreviewKeyEvent false
                 val command = e.isCtrlPressed || e.isMetaPressed
@@ -499,6 +507,7 @@ fun HubScaffold(
                             }
                         }
                         HubTab.ACTIVITY -> ActivityScreen(controller, stores, people, router)
+                        HubTab.AGENTBOT -> { if (agentEnabled && agent != null) AgentWorkspace(agent) }
                         HubTab.VOICE -> VoiceRoomsScreen(
                             owner = voice,
                             onOpenRoom = { roomId -> router.push(HubRoute.Room(roomId)) },
@@ -569,43 +578,50 @@ fun HubScaffold(
                         if (voiceLive) VoiceLivePill(owner = voice, onOpen = openVoiceRoom, calls = calls)
                     }
                     val layout = controller.hub.layout
-                    val tabs = remember(layout) {
-                        (layout.rail.mapNotNull {
+                    val tabs = remember(layout, agentEnabled) {
+                        (railGroups.flatMap(layout::ordered).mapNotNull {
                             when (it) {
                                 "home" -> HubTab.HOME
                                 "dms" -> HubTab.PEOPLE
                                 "activity" -> HubTab.ACTIVITY
+                                "agentbot" -> HubTab.AGENTBOT.takeIf { agentEnabled }
                                 "voice" -> HubTab.VOICE
                                 else -> null
                             }
-                        } + HubTab.entries).distinct()
+                        } + visibleHubTabs(agentEnabled)).distinct()
                     }
                     FloatingTabBar(
                         items = tabs.map { t ->
                             TabItem(
                                 title = com.kevinpostal.fiberirc.ui.settings.appLabel(t.title),
+                                badgeDescription = if (t == HubTab.AGENTBOT) agent?.hub?.attention?.takeIf { it > 0 }?.let {
+                                    if (it == 1L) "1 session needs you" else "$it sessions need you"
+                                } else null,
                                 icon = when (t) {
                                     HubTab.HOME -> Icons.Outlined.Home
                                     HubTab.PEOPLE -> Icons.Outlined.People
                                     HubTab.ACTIVITY -> Icons.Outlined.Notifications
+                                    HubTab.AGENTBOT -> Icons.Outlined.SmartToy
                                     HubTab.VOICE -> Icons.Outlined.Phone
                                 },
                                 selectedIcon = when (t) {
                                     HubTab.HOME -> Icons.Filled.Home
                                     HubTab.PEOPLE -> Icons.Filled.People
                                     HubTab.ACTIVITY -> Icons.Filled.Notifications
+                                    HubTab.AGENTBOT -> Icons.Filled.SmartToy
                                     HubTab.VOICE -> Icons.Filled.Phone
                                 },
                                 badge = when (t) {
                                     HubTab.HOME -> homeBadge
                                     HubTab.PEOPLE -> peopleBadge
                                     HubTab.ACTIVITY -> activityBadge
+                                    HubTab.AGENTBOT -> agent?.hub?.attention?.takeIf { it > 0 }?.toString()
                                     HubTab.VOICE -> "".takeIf { voiceLive }
                                 },
                                 testTag = t.testTag,
                             )
                         },
-                        selectedIndex = tabs.indexOf(tab),
+                        selectedIndex = tabs.indexOf(tab).coerceAtLeast(0),
                         onSelect = { i ->
                             val t = tabs[i]
                             controller.messenger = null
@@ -614,6 +630,7 @@ fun HubScaffold(
                                 membersFor = null
                                 onPopToRoot(t)
                                 router.popToRoot(t)
+                                if (t == HubTab.AGENTBOT) agent?.selected = null
                             } else {
                                 router.select(t)
                             }

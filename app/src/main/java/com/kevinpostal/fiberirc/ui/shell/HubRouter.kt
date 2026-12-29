@@ -28,6 +28,10 @@ class HubRouter(private val prefs: SharedPreferences? = null) {
     /** The current tab's top route, or null on its root. */
     fun top(which: HubTab = tab): HubRoute? = stacks[which]?.lastOrNull()
 
+    fun removeAgent() {
+        popToRoot(HubTab.AGENTBOT)
+        if (tab == HubTab.AGENTBOT) select(HubTab.HOME)
+    }
     fun select(t: HubTab) {
         tab = t
     }

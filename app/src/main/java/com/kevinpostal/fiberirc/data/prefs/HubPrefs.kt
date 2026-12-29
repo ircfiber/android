@@ -12,7 +12,7 @@ import kotlinx.serialization.json.*
 @Serializable
 data class HubFolder(val id: String, val name: String, val networkIds: List<String>, val expanded: Boolean = true)
 
-internal val railGroups = listOf(listOf("home", "dms", "activity"), listOf("fund", "settings", "voice"))
+internal val railGroups = listOf(listOf("home", "dms", "activity", "agentbot"), listOf("fund", "settings", "voice"))
 
 @Serializable
 internal data class HubLayout(

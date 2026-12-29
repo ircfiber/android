@@ -38,7 +38,7 @@ internal object PushNotifications {
     private const val ID = 1
     private const val AVATAR_PX = 192
 
-    /** The two channels, one per push category (iOS `PushRegistrar.categories`). */
+    /** Keep AgentBot progress separately mutable from conversations and invitations. */
     fun registerChannels(context: Context) {
         NotificationManagerCompat.from(context).createNotificationChannelsCompat(
             listOf(
@@ -50,6 +50,10 @@ internal object PushNotifications {
                     .setName("Channel invites")
                     .setDescription("Invitations to join a channel")
                     .build(),
+                NotificationChannelCompat.Builder(AgentBotPush.RUN, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                    .setName("AgentBot")
+                    .setDescription("Run progress and requests for your review")
+                    .build(),
             ),
         )
     }
@@ -60,6 +64,7 @@ internal object PushNotifications {
      */
     @SuppressLint("MissingPermission") // areNotificationsEnabled() is false without POST_NOTIFICATIONS
     fun post(context: Context, p: PushPayload, reply: CharSequence? = null, quiet: Boolean = false) {
+        if (p.agent != null) return
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return
         val time = p.timeMs.takeIf { it > 0 } ?: System.currentTimeMillis()

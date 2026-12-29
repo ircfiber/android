@@ -87,6 +87,9 @@ android {
 
     kotlin { jvmToolchain(21) }
 
+    // Exercise the same synthetic workspace contract in JVM and device tests.
+    sourceSets.getByName("test").resources.srcDir("src/androidTest/assets")
+
     testOptions {
         unitTests.isReturnDefaultValues = true
         managedDevices {

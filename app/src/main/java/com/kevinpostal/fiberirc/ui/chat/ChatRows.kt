@@ -30,7 +30,9 @@ data class MotdFoldGroup(val id: String, val lines: List<IrcLine>)
 /** One row of the chat list (IRCCloud `EventsTableView`). */
 sealed class ChatRow {
     /** A line; [header] starts a group (avatar and author line). */
-    data class Line(val line: IrcLine, val header: Boolean) : ChatRow()
+    data class Line(val line: IrcLine, val header: Boolean, val superseded: Boolean = false) : ChatRow() {
+        internal fun candidate(target: String) = if (superseded) null else line.candidate(target)
+    }
 
     /** Comes before the first row of each local calendar day. */
     data class Day(val date: LocalDate) : ChatRow()
@@ -122,13 +124,27 @@ object ChatRows {
     fun build(input: ChatRowsInput): List<ChatRow> {
         var lines = input.lines
         val thread = input.thread
-        if (thread != null) lines = lines.filter { it.msgid == thread || it.replyTo == thread }
+        var edits: MutableSet<String>? = null
+        var receipts: MutableSet<String>? = null
+        fun exclude(id: String) { (edits ?: HashSet<String>().also { edits = it }).add(id) }
         lines = lines.filter { l ->
+            l.editOf?.let(::exclude)
+            if (l.receipt != null && l.msgid != null) (receipts ?: HashSet<String>().also { receipts = it }).add(l.msgid)
+            if (thread != null && l.msgid != thread && l.replyTo != thread) return@filter false
             val sender = l.sender
             if (sender != null && (input.isBlocked(sender) || input.isIgnored(l))) return@filter false
             val kind = l.event?.kind
             if (!input.showJoinPart && kind != null && kind in membershipKinds) return@filter false
             !l.redacted || input.showDeleted
+        }
+
+        // A second row sharing a receipt's id is ambiguous even if it has no tag or is hidden.
+        receipts?.let { ids ->
+            val seen = HashSet<String>()
+            for (line in input.lines) {
+                val id = line.msgid ?: continue
+                if (id in ids && !seen.add(id)) exclude(id)
+            }
         }
 
         // Collapse Replies: a reply to a parent that is itself shown becomes part of that parent's count row.
@@ -221,7 +237,8 @@ object ChatRows {
                 i = end
                 continue
             }
-            rows += ChatRow.Line(l, isHeader(l, if (input.groupMessages) previous else null, input.separateNickLine))
+            val superseded = l.receipt != null && edits?.contains(l.msgid) == true
+            rows += ChatRow.Line(l, isHeader(l, if (input.groupMessages) previous else null, input.separateNickLine), superseded)
             previous = l
             if (l.kind == IrcLineKind.MESSAGE || l.kind == IrcLineKind.NOTICE) {
                 input.media(l).take(2).mapTo(rows) { ChatRow.Media(it, l) }

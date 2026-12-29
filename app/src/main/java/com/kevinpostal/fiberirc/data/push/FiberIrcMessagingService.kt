@@ -41,6 +41,11 @@ class FiberIrcMessagingService : FirebaseMessagingService() {
         }
         val p = PushPayload.parse(message.data) ?: return
         val registrar = PushRegistrarHolder.instance
+        // A run is not a chat unread. Process replacements even while its channel is open.
+        if (p.agent != null) {
+            registrar?.agentBots?.post(p)
+            return
+        }
         if (registrar?.isShowing(p) == true) return
         // Noted first: a background push folds into the hub tab badges even when its notification is off.
         registrar?.notePush(p)

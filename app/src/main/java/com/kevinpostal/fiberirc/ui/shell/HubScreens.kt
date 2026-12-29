@@ -41,6 +41,7 @@ fun HubHomeTab(
             else if (controller.holiday != null) androidx.compose.material3.TextButton(onClick = { controller.hubPage = "holiday" }) { androidx.compose.material3.Text("Seasonal card") }
             androidx.compose.material3.TextButton(onClick = { controller.hubPage = "layout" }) { androidx.compose.material3.Text("Layout") }
         })
+        AgentHomeAction(router)
         HubRail(controller, router)
         val device by controller.appearanceSettings.collectAsState()
         val config = androidx.compose.ui.platform.LocalConfiguration.current

@@ -1,13 +1,13 @@
 package com.kevinpostal.fiberirc.ui.shell
 
 /**
- * The hub's destinations, in rail order (the pitch: servers live in the Home strip, then these four tabs).
- * Ports the web hub's rail order (`Home · People · Activity · Voice`).
+ * AgentBot occupies its own slot only when the signed-in owner enabled it.
  */
 enum class HubTab {
     HOME,
     PEOPLE,
     ACTIVITY,
+    AGENTBOT,
     VOICE;
 
     /** Bottom-bar label. */
@@ -16,6 +16,7 @@ enum class HubTab {
             HOME -> "Home"
             PEOPLE -> "People"
             ACTIVITY -> "Activity"
+            AGENTBOT -> "AgentBot"
             VOICE -> "Voice"
         }
 
@@ -25,10 +26,12 @@ enum class HubTab {
             HOME -> "hubTabHome"
             PEOPLE -> "hubTabPeople"
             ACTIVITY -> "hubTabActivity"
+            AGENTBOT -> "hubTabAgentBot"
             VOICE -> "hubTabVoice"
         }
 }
 
+internal fun visibleHubTabs(agentEnabled: Boolean) = HubTab.entries.filter { it != HubTab.AGENTBOT || agentEnabled }
 /** A place a hub tab's back stack can hold: a buffer's thread, or a voice room. */
 sealed interface HubRoute {
     /** The full thread of [key]'s buffer (the pitch's second tap). */

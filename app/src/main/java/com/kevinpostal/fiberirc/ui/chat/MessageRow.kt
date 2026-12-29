@@ -498,14 +498,16 @@ private class BodyHit {
  * [flash] going true tints the row accent 30% for 1.2s, then fades back over 0.6s (a search result opened here).
  */
 @Composable
-fun MessageRow(
+internal fun MessageRow(
     row: ChatRow.Line,
     style: ChatRowStyle,
     callbacks: ChatRowCallbacks,
     modifier: Modifier = Modifier,
     flash: Boolean = false,
+    receipt: VerifiedReceipt? = null,
 ) {
     val line = row.line
+    if (receipt != null) { AgentQuickRun(receipt); return }
     val header = row.header
     val c = style.colors
     val prefs = style.display

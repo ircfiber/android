@@ -27,6 +27,8 @@ import com.kevinpostal.fiberirc.data.irc.IrcSessionState
 import com.kevinpostal.fiberirc.ui.login.LoginScreen
 import com.kevinpostal.fiberirc.ui.login.LoginViewModel
 import com.kevinpostal.fiberirc.ui.login.LoginViewModelFactory
+import com.kevinpostal.fiberirc.ui.shell.AgentBotReviewHost
+import com.kevinpostal.fiberirc.ui.shell.AgentHomeProvider
 import com.kevinpostal.fiberirc.ui.shell.AppRouter
 import com.kevinpostal.fiberirc.ui.shell.SessionActions
 import com.kevinpostal.fiberirc.ui.shell.SessionHost
@@ -172,7 +174,10 @@ private fun SessionRoot(deps: Deps) {
                             e2ee = screen.manager.e2ee,
                         )
                     }
-                    SessionHost(deps, screen.manager, actions)
+                    AgentHomeProvider(deps, screen) {
+                        SessionHost(deps, screen.manager, actions)
+                        AgentBotReviewHost(deps, screen)
+                    }
                 }
             }
             com.kevinpostal.fiberirc.ui.shell.SubscriptionAction(deps.api, state is IrcSessionState.Session) {

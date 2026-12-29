@@ -57,6 +57,11 @@
             android:name="io.sentry.auto-init"
             android:value="false" />
         <activity
+            android:name=".data.push.AgentBotLaunchActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
+        <activity
             android:name=".MainActivity"
             android:supportsPictureInPicture="true"
             android:exported="true"
@@ -95,6 +100,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="ircfiber.com" android:pathPrefix="/irc" />
+                <data android:scheme="https" android:host="ircfiber.com" android:pathPrefix="/r/" />
                 <data android:path="/" />
                 <data android:path="/invite" />
                 <data android:path="/unsubscribe" />

@@ -22,6 +22,7 @@ class PushReplyReceiver : BroadcastReceiver() {
         if (intent.action != PushNotifications.ACTION_REPLY) return
         val extras = intent.extras ?: return
         val p = PushPayload.parse(PushPayload.KEYS.mapNotNull { k -> extras.getString(k)?.let { k to it } }.toMap()) ?: return
+        if (p.category != PushPayload.CATEGORY_BUFFER_MESSAGE) return
         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(PushNotifications.KEY_REPLY)?.toString()
         val registrar = PushRegistrarHolder.instance
         if (text.isNullOrBlank() || registrar == null) {

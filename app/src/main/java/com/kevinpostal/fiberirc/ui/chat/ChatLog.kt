@@ -76,6 +76,8 @@ fun ChatLog(
     /** Height of what floats over the log's end (the composer and the tab bar): the last row rests above it. */
     bottomInset: Dp = 0.dp,
     flashKey: String? = null,
+    network: String = "",
+    target: String = "",
     onNearTop: () -> Unit = {},
     onMarkRead: () -> Unit = {},
     reactions: @Composable (IrcLine) -> Unit,
@@ -158,6 +160,7 @@ fun ChatLog(
         }
     }
 
+    val receipts = agentCards(network, target, rows, state)
     // Lazy keys must be unique; anchor keys can repeat (two msgid-less lines from one sender in the same instant).
     val keys = remember(rows) { uniqueKeys(rows) }
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -171,7 +174,8 @@ fun ChatLog(
             itemsIndexed(rows, key = { i, _ -> keys[i] }, contentType = { _, row -> row::class.simpleName }) { _, row ->
                 when (row) {
                     is ChatRow.Line -> {
-                        MessageRow(row, style, callbacks, flash = row.anchorKey == flashKey)
+                        val card = receipts[row.line.id]?.takeIf { row.candidate(target) != null }
+                        MessageRow(row, style, callbacks, flash = row.anchorKey == flashKey, receipt = card)
                         reactions(row.line)
                     }
                     is ChatRow.Day -> DaySeparator(row.date, style)

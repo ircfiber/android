@@ -2,6 +2,10 @@ package com.kevinpostal.fiberirc.ui.shell
 
 import android.content.Intent
 import com.kevinpostal.fiberirc.data.e2ee.E2eeDraftVault
+import com.kevinpostal.fiberirc.data.irc.IrcSessionState
+import com.kevinpostal.fiberirc.data.push.AgentBotPush
+import com.kevinpostal.fiberirc.data.push.PushPayload
+import com.kevinpostal.fiberirc.data.push.agentRunId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -9,6 +13,40 @@ import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.URISyntaxException
 
+/** Decisions are one-use, process-local and tied to the session present at the tap, never restored at login. */
+internal class AgentBotRoute private constructor(
+    val runId: String,
+    val origin: String,
+    val push: PushPayload?,
+    private var choice: String?,
+    private var session: IrcSessionState.Session?,
+    val actionRequested: Boolean,
+) {
+    fun takeAction(current: IrcSessionState.Session): String? {
+        val action = choice.takeIf { current === session && current.account?.id == push?.userId }
+        session = null
+        choice = null
+        return action
+    }
+
+    companion object {
+        fun notification(p: PushPayload, choice: String?, current: IrcSessionState.Session?, fresh: Boolean) =
+            AgentBotRoute(requireNotNull(p.agent).runId, p.apiOrigin, p,
+                choice?.takeIf { fresh && AgentBotPush.canPublish(p) && (it == "yes" || it == "no") },
+                current.takeIf { choice != null }, choice != null)
+
+        fun workspace(id: String, origin: String): AgentBotRoute {
+            require(agentRunId.matches(id))
+            return AgentBotRoute(id, origin, null, null, null, false)
+        }
+        fun link(uri: String): AgentBotRoute? {
+            val prefix = "https://ircfiber.com/r/"
+            if (!uri.startsWith(prefix)) return null
+            val id = uri.substring(prefix.length).takeIf(agentRunId::matches) ?: return null
+            return AgentBotRoute(id, "https://ircfiber.com", null, null, null, false)
+        }
+    }
+}
 /** A buffer to open from outside the chat (notifications, shortcuts, links in chat, web and IRC links). */
 sealed interface BufferLink {
     data class Buffer(val networkId: String, val name: String) : BufferLink
@@ -31,6 +69,12 @@ sealed interface BufferLink {
  * hand-off is not a buffer link: [isAuthRedirect] tells it apart so `MainActivity` gives it to the login screen.
  */
 object AppRouter {
+    private val _agentReview = MutableStateFlow<AgentBotRoute?>(null)
+    internal val agentReview = _agentReview.asStateFlow()
+
+    internal fun openAgent(route: AgentBotRoute) { _agentReview.value = route }
+    internal fun closeAgent(route: AgentBotRoute) { _agentReview.compareAndSet(route, null) }
+
     internal val pendingAccount = MutableStateFlow<AccountLink?>(null)
     internal val pendingSettings = MutableStateFlow<com.kevinpostal.fiberirc.ui.settings.SettingsRoute?>(null)
 
@@ -143,6 +187,10 @@ object AppRouter {
      */
     fun handle(intent: Intent?) {
         val uri = intent?.dataString ?: return
+        AgentBotRoute.link(uri)?.let {
+            openAgent(it)
+            return
+        }
         if (isAuthRedirect(uri)) {
             _pendingAuthRedirect.value = uri
             return
