@@ -637,9 +637,9 @@ private fun GalleryCard(draft: ComposeStyleDraft, entry: ArtFontEntry) {
         LaunchedEffect(entry.kind, entry.name, draft.gallerySample) {
             art = withContext(Dispatchers.Default) { draft.galleryLines(entry) }
         }
+        // StyleLines needs the card's bounded width to fit block art and scroll wide text itself.
         Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ArtBackground)
-                .horizontalScroll(rememberScrollState()).padding(8.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ArtBackground).padding(8.dp),
         ) {
             StyleLines(art, wrapText = false, modifier = Modifier.testTag("styleGalleryArt"))
         }
