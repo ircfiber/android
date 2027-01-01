@@ -11,7 +11,7 @@ Get the app at <https://ircfiber.com/downloads>. Support:
 
 - JDK 21 (CI uses Temurin 21).
 - Android SDK with `platforms;android-37.2` and `build-tools;36.0.0`.
-  The project builds with `compileSdk = 37`, `minSdk = 26`, `targetSdk = 36`.
+  The project compiles against Android API 37.2 with `minSdk = 26` and `targetSdk = 36`.
 - No Gradle install needed; use the wrapper (`gradle-9.6.0`).
 
 ## Build and test
