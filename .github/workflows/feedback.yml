@@ -1,12 +1,19 @@
 name: Pull request feedback
 
 on:
-  pull_request:
-    types: [opened, synchronize, ready_for_review]
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]
+
+# Close and draft events supersede queued/running reviews without taking a runner.
+concurrency:
+  group: pr-assistant-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   pull-requests: write
+  statuses: write
 
 jobs:
   feedback:
-    uses: ircfiber/.github/.github/workflows/pr-assistant.yml@7a4852f9fdc42a3751e46fdc3db42923660e5ac0
+    if: github.event.action != 'closed' && github.event.action != 'converted_to_draft'
+    uses: ircfiber/.github/.github/workflows/pr-assistant.yml@7ce8dbd10cf6de1aec78d2cb256257196cbc1f00
