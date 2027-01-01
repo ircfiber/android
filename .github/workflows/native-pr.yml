@@ -1,0 +1,33 @@
+name: Native PR
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Android validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Select the runner JDK and install the compile SDK
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          sdkmanager="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" 'platforms;android-37.2' 'build-tools;36.0.0' </dev/null
+          test -f "$ANDROID_SDK_ROOT/platforms/android-37.2/android.jar"
+      - name: Compile debug sources and run API and activity JVM tests without assembling an APK
+        run: |
+          ./gradlew --no-daemon :app:testDebugUnitTest \
+            --tests 'com.kevinpostal.fiberirc.data.api.*' \
+            --tests 'com.kevinpostal.fiberirc.data.activity.*'
